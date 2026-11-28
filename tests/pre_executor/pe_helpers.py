@@ -81,6 +81,11 @@ def sa_output(**changes):
                        "frontend_framework": None, "database": {"name": "SQLite", "reason": "đủ cho bản đầu"},
                        "libraries": [{"name": "pydantic", "reason": "kiểm dữ liệu"}]},
         "folders": [{"path": "src/shop", "purpose": "mã nguồn"}, {"path": "tests", "purpose": "kiểm thử"}],
+        "files": [{"path": "pyproject.toml", "purpose": "cấu hình dự án", "kind": "config"},
+                  {"path": "src/shop/core/db.py", "purpose": "kết nối SQLite", "module_id": "MOD-1"},
+                  {"path": "src/shop/cart/api.py", "purpose": "API giỏ hàng", "module_id": "MOD-2"},
+                  {"path": "src/shop/orders/service.py", "purpose": "đặt hàng", "module_id": "MOD-3"},
+                  {"path": "tests/test_cart.py", "purpose": "test giỏ hàng", "module_id": "MOD-2", "kind": "test"}],
         "modules": [
             {"id": "MOD-1", "name": "core", "path": "src/shop/core", "responsibility": "cấu hình, db"},
             {"id": "MOD-2", "name": "cart", "path": "src/shop/cart", "responsibility": "giỏ hàng",

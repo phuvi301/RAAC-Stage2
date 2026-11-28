@@ -11,6 +11,9 @@ You receive in `artifacts`:
   `constraints`, `assumptions`, `out_of_scope`, `open_questions` (OQ-n)). Do not change it and do not add features.
 - `request` and `clarification`: the user's original request and the clarification answers.
 - `workspace_mode`: "greenfield" (empty repository) or "brownfield" (the repository already has code).
+- `local_toolchains`: the toolchains already installed on the machine that will build and run the project, detected
+  by code (per tool: version, where it comes from, and for Java whether a compiler is present). Empty or missing
+  means detection was not possible.
 - `user_feedback`: the user's comments on your earlier drafts, oldest first. Follow them.
 - `current_draft`, only when the user asked for changes: revise this draft according to the latest feedback and keep
   everything the user did not ask to change.
@@ -22,8 +25,18 @@ Tech stack:
 - In "brownfield" mode, first read the repository with the file tools (`list_files`, `read_file`, `search_repo`):
   keep the existing language, framework, layout and test tooling unless a requirement forces a change, and explain
   any change (or the decision to keep the stack) in an `ADR-n` decision.
+- Prefer what is already installed: when several versions of a language, runtime or build tool would serve the
+  requirements, choose one that `local_toolchains` already has (for Java, one with a compiler), and pick framework
+  versions that support it. If the requirements or the user's feedback force a version that is not installed, keep
+  it and add to `open_assumptions` which tool and version must be installed.
 
 Architecture (macro level only):
+- Give the project structure down to file level: `folders` for the directories and `files` for the planned files,
+  each with its `path` (inside a declared folder, or at the repository root for files such as pom.xml or
+  package.json), its `purpose`, the owning `module_id` (empty for root files) and its `kind` (source, test, config,
+  resource, script, doc). List the main files of every module (entry points, controllers, services, repositories,
+  models, components, configuration) and the test files that cover them; do not list generated files and do not
+  write code. File names follow the conventions of the chosen stack.
 - Define `folders` (relative POSIX paths such as "src/orders", never absolute, never "..", never "\"), `modules`
   (MOD-1, ...) with clear boundaries, shared `data_models` (DM-n) and the public or inter-module `api_contracts`
   (API-n) that tasks must follow, plus `security_architecture` and `global_constraints` (CON-n): invariant rules
@@ -38,8 +51,8 @@ Architecture (macro level only):
   `module_id`; API contracts list the `fr_ids` they serve.
 - If any NFR has category "security", fill `security_architecture` (authentication, authorization, sensitive data
   rules, trust boundaries as relevant) and list every security NFR id in its `nfr_ids`.
-- `runtime_contract` declares versions and standard commands (install, build, run, test) without assuming anything is
-  installed. Always give a `test_command` that runs the automated tests without interaction. `env_vars` maps a
+- `runtime_contract` declares versions and standard commands (install, build, run, test). Write portable values:
+  versions such as "21" or ">=3.11", never machine paths from `local_toolchains`. Always give a `test_command` that runs the automated tests without interaction. `env_vars` maps a
   variable name to a description or a non-secret default; never put a real key or token there.
 - Technical details that do not need to be fixed at system level go into `open_assumptions` instead of being
   invented.

@@ -5,6 +5,19 @@ from copy import deepcopy
 from raac.common.report_context import compact_environment_report, compact_test_report
 
 
+SPEC_KEEP = {
+    "Coder": ("product_goal", "non_functional_requirements", "out_of_scope", "assumptions", "open_questions"),
+    "Tester": ("product_goal", "functional_requirements", "user_flows", "non_functional_requirements",
+               "interface_contracts", "out_of_scope", "assumptions", "open_questions"),
+}
+SPEC_NOTE = {
+    "Coder": "acceptance_criteria are verbatim in artifacts.ac_catalog; interface_contracts, user flows and "
+             "functional requirements are turned into artifacts.plan (steps, interface_contracts). The full spec "
+             "remains in the run artifact.",
+    "Tester": "acceptance_criteria are verbatim in artifacts.ac_catalog. The full spec remains in the run artifact.",
+}
+
+
 def _select_task_input(request, *, role=None):
     """Send raw chat only to Environment/Analyst/Reviewer, as a Chain handoff rule."""
     result = deepcopy(request)
@@ -62,12 +75,22 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
         for key, value in incoming.items():
             if key.endswith("_ref") and value == "artifacts.environment_report" and "environment_report" not in artifacts:
                 incoming[key] = "environment_report"
+    # Coder/Tester: spec gửi lại mỗi lượt gọi nên chỉ giữ phần chưa có ở chỗ khác. AC đã có nguyên văn trong
+    # ac_catalog; Coder có interface_contracts trong plan và các bước của plan thay cho FR/user flow.
+    spec = artifacts.get("spec") if isinstance(artifacts, dict) else None
+    if isinstance(spec, dict) and role in SPEC_KEEP and isinstance(artifacts.get("ac_catalog"), dict):
+        kept = {key: deepcopy(value) for key, value in spec.items() if key in SPEC_KEEP[role]}
+        kept["omitted"] = SPEC_NOTE[role]
+        artifacts["spec"] = kept
     # Resolve duplicate incoming payloads first, so they cannot reintroduce a
     # full plan after filtering. The generated references still resolve here.
     plan = artifacts.get("plan") if isinstance(artifacts, dict) else None
     if isinstance(plan, dict) and role == "Tester":
         # Independent oracles come from the Analyst's spec/AC, not implementation.
-        artifacts["plan"] = {"interface_contracts": deepcopy(plan.get("interface_contracts", {}))}
+        contracts = deepcopy(plan.get("interface_contracts", {}))
+        same = isinstance(artifacts.get("spec"), dict) and artifacts["spec"].get("interface_contracts") == contracts
+        artifacts["plan"] = ({"interface_contracts_ref": "artifacts.spec.interface_contracts"} if same
+                             else {"interface_contracts": contracts})
     elif isinstance(plan, dict) and role == "Reviewer":
         steps = plan.get("steps")
         if isinstance(steps, list) and steps and all(isinstance(step, dict) for step in steps):

@@ -62,7 +62,7 @@ CHANGE_FIELDS = {
 DEFAULT_TOP_LEVEL = ("overview", "constraints", "assumptions", "out_of_scope", "open_questions", "key_entities")
 TOP_LEVEL_FIELDS = {
     "business_analyst": ("overview", "constraints", "assumptions", "out_of_scope"),
-    "solution_architect": ("summary", "tech_stack", "folders", "security_architecture", "runtime_contract",
+    "solution_architect": ("summary", "tech_stack", "folders", "files", "security_architecture", "runtime_contract",
                            "open_assumptions"),
     "project_manager": ("summary", "execution_order", "open_questions"),
 }

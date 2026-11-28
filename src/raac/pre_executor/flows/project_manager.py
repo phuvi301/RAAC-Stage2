@@ -233,6 +233,7 @@ def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
         "edge_cases": _pick(ba_spec.get("edge_cases"), task["edge_case_ids"]),
         "non_functional_requirements": selected_nfrs,
         "modules": _pick(sa_data.get("modules"), task["module_ids"]),
+        "files": [f for f in sa_data.get("files") or [] if f.get("module_id") in set(task["module_ids"])],
         "api_contracts": _pick(sa_data.get("api_contracts"), task["api_contract_ids"]),
         "data_models": _pick(sa_data.get("data_models"), task["data_model_ids"]),
         "global_constraints": constraints,

@@ -53,7 +53,7 @@ class RaArtifacts(Artifacts):
 
 
 async def run_analyze(workspace: Path, task_id: str, *, model=None, observe="none", open_runtime=None,
-                      write=print) -> dict:
+                      write=print, event_handler=None) -> dict:
     if not prompt_in_sync(PROJECT / contracts.PROMPT_FILE, PROJECT / contracts.RUBRIC_FILE):
         raise ValueError(f"Rubric trong {contracts.PROMPT_FILE} lệch với {contracts.RUBRIC_FILE}: "
                          "chạy `python -m raac.ra sync-rubric`")
@@ -63,7 +63,7 @@ async def run_analyze(workspace: Path, task_id: str, *, model=None, observe="non
     contracts.register()
     if open_runtime is None:
         from raac.pre_executor.runtime import open_runtime
-    extra = {}
+    extra = {"event_handler": event_handler} if event_handler is not None else {}
     run_id = sources.run_id()
     if run_id:  # dùng chung run của workspace với pre_executor
         extra.update(run_id=run_id, usage_baseline=sources.usage_for_run(run_id))

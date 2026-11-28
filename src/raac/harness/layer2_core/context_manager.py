@@ -386,10 +386,59 @@ CONCISE_GUIDANCE = (
 )
 
 
+TEST_LOG_HEAD = 400  # ký tự đầu của log test giữ lại (lệnh, cấu hình)
+TEST_LOG_TAIL = 2400  # ký tự cuối: kết quả, test fail, BUILD SUCCESS/FAILURE
+
+
+def _tail_text(text, head=TEST_LOG_HEAD, tail=TEST_LOG_TAIL):
+    if not isinstance(text, str) or len(text) <= head + tail + 80:
+        return text
+    return (text[:head] + f"\n[... {len(text) - head - tail} ký tự giữa log đã lược; bản đầy đủ trong run audit ...]\n"
+            + text[-tail:])
+
+
+def compact_test_messages(messages, limit):
+    """Rút gọn tin nhắn kết quả run_tests cho model, kể cả khi context compaction tắt: giữ bộ đếm, test fail (mỗi
+    kiểu lỗi một ví dụ), danh sách test rút gọn, đầu + phần cuối log; bỏ stdout trùng báo cáo. Kết quả đầy đủ vẫn
+    nằm trong trace (observation_ref)."""
+    names = {}
+    output = []
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                names[call.get("id")] = call.get("function", {}).get("name")
+        if message.get("role") == "tool" and names.get(message.get("tool_call_id")) == "run_tests":
+            try:
+                observation = json.loads(message["content"])
+            except (ValueError, TypeError, KeyError):
+                output.append(message)
+                continue
+            result = observation.get("result") if isinstance(observation, dict) else None
+            if isinstance(result, dict) and len(message["content"]) > limit:
+                result = deepcopy(result)
+                execution = result.get("execution")
+                if isinstance(execution, dict):
+                    execution.pop("stdout", None)
+                    if isinstance(execution.get("stderr"), str):
+                        execution["stderr"] = _tail_text(execution["stderr"], 200, 1200)
+                if isinstance(result.get("summary"), str):
+                    result["summary"] = _tail_text(result["summary"])
+                result = compact_test_report(result, max(1024, limit - 200))
+                if isinstance(result.get("summary"), str) and len(result["summary"]) < 400 \
+                        and isinstance(observation["result"].get("summary"), str):
+                    result["summary"] = _tail_text(observation["result"]["summary"], 200, 1600)
+                observation = {**observation, "result": result}
+                message = {**message, "content": _json(observation)}
+        output.append(message)
+    return output
+
+
 def prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None):
     from .command_output import filter_messages
 
     source = filter_messages(messages) if policy.command_output_filter else deepcopy(messages)
+    if not policy.enabled:  # khi bật compaction, _observation đã nén run_tests cùng các tool khác
+        source = compact_test_messages(source, policy.max_tool_output_chars)
     if policy.enabled and len(source) > 1:
         try:
             task = json.loads(source[1]["content"])
