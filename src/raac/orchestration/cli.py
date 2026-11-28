@@ -1,0 +1,168 @@
+"""Lệnh dòng lệnh cho raac.orchestration (Macro -> Micro RA -> Controller -> MAS -> Task Gate)."""
+
+import argparse
+import asyncio
+import sys
+from pathlib import Path
+
+from raac.mas_cli import terminal_approval
+from raac.pre_executor import gate as macro_gate
+from raac.pre_executor.artifacts import FLOWS, Artifacts
+from raac.pre_executor.flows.base import FlowError
+from raac.pre_executor.runtime import PROJECT
+
+from . import config as cfg_mod
+from . import runner
+from .store import OrchestrationArtifacts, OrchestrationStateError
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m raac.orchestration", description="RAAC Macro-Micro Orchestrator")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run_cmd = commands.add_parser("run", help="chạy vòng lặp Micro theo tasks.json['execution_order']")
+    run_cmd.add_argument("--workspace", required=True)
+    run_cmd.add_argument("--model", help="model ghi đè cho RA và Micro")
+    run_cmd.add_argument("--force-level", choices=["L1", "L2", "L3"], help="ép level chạy đối chứng")
+    run_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"], help="topology khi chạy L3")
+    run_cmd.add_argument("--hub", choices=["rules", "llm"], help="chế độ Hub khi chạy L3 star")
+    run_cmd.add_argument("--auto-approve", action="store_true", help="tự duyệt tool/gate (benchmark/unattended)")
+    run_cmd.add_argument("--retry-failed", action="store_true", help="chạy lại task đang failed")
+    run_cmd.add_argument("--skip-task", action="append", default=[], help="bỏ qua task id (có thể truyền nhiều lần)")
+    run_cmd.add_argument("--no-gate", action="store_true", help="bỏ qua Task Gate test_command")
+    run_cmd.add_argument("--config", help="đường dẫn file orchestration.yaml tùy chỉnh")
+
+    status_cmd = commands.add_parser("status", help="xem trạng thái Macro và Micro")
+    status_cmd.add_argument("--workspace", required=True)
+
+    reset_cmd = commands.add_parser("reset", help="xóa state orchestration hoặc reset một task")
+    reset_cmd.add_argument("--workspace", required=True)
+    reset_cmd.add_argument("--task", help="chỉ reset một task id, ví dụ T2")
+
+    tui_cmd = commands.add_parser("tui", help="mở TUI trọn vòng đời Macro -> Micro")
+    tui_cmd.add_argument("--workspace", required=True)
+    prompts = tui_cmd.add_mutually_exclusive_group()
+    prompts.add_argument("--prompt")
+    prompts.add_argument("--prompt-file")
+    tui_cmd.add_argument("--model")
+    tui_cmd.add_argument("--force-level", choices=["L1", "L2", "L3"])
+    tui_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"])
+    return parser
+
+
+def _print_event(event: dict) -> None:
+    kind = event.get("event")
+    tid = event.get("task_id", "")
+    if kind == "task_ra_started":
+        print(f"[{tid}] Đang chấm Requirement Profile (C, T, S, A)...", flush=True)
+    elif kind == "task_decided":
+        dec = event["decision"]
+        topo = f" ({dec['topology']})" if dec.get("topology") else ""
+        print(f"[{tid}] Controller chọn {dec['level']}{topo}: {dec['rationale']}", flush=True)
+    elif kind == "task_mas_started":
+        print(f"[{tid}] Đang chạy MAS...", flush=True)
+    elif kind == "task_gate_started":
+        print(f"[{tid}] Đang chạy Task Gate...", flush=True)
+    elif kind == "task_passed":
+        print(f"[{tid}] PASS (run_id={event.get('mas_run_id')})", flush=True)
+    elif kind == "task_failed":
+        print(f"[{tid}] FAIL: {event.get('error')}", file=sys.stderr, flush=True)
+    elif kind == "task_skipped":
+        print(f"[{tid}] SKIPPED", flush=True)
+
+
+def _print_status(workspace: Path) -> None:
+    pre = Artifacts(workspace)
+    states = macro_gate.status(pre)
+    print("Macro (pre_executor):")
+    for flow in FLOWS:
+        print(f"  - {flow}: {states[flow]}")
+    store = OrchestrationArtifacts(workspace)
+    state = store.load_state()
+    if state is None:
+        print("Micro (orchestration): chưa chạy")
+        return
+    print(f"Micro (tasks_sha256={state.tasks_sha256[:12]}...):")
+    for tid in state.execution_order:
+        rec = state.tasks[tid]
+        lvl = (rec.decision or {}).get("level") or "-"
+        prof = ",".join(map(str, rec.profile)) if rec.profile else "-"
+        print(f"  - {tid} [{rec.status}] level={lvl} profile=({prof}) title={rec.title}")
+
+
+def _prepare_tui_prompt(workspace: Path, prompt: str | None, prompt_file: str | None) -> None:
+    text = Path(prompt_file).read_text(encoding="utf-8-sig") if prompt_file else prompt
+    if not text or not text.strip():
+        return
+    pre = Artifacts(workspace)
+    stored = pre.request()
+    cleaned = text.strip()
+    if stored and stored != cleaned:
+        raise ValueError(
+            "Workspace này đã có yêu cầu khác (.raac/pre_executor/request.md); "
+            "dùng workspace khác hoặc xóa thư mục đó để bắt đầu lại"
+        )
+    if not stored:
+        pre.save_request(cleaned)
+
+
+def _launch_tui(workspace: Path, **kwargs) -> int:
+    try:
+        import textual  # noqa: F401
+
+        from .tui import run_tui
+    except ModuleNotFoundError as exc:
+        if exc.name != "textual":
+            raise
+        print('Install the TUI extra: python -m pip install -e ".[tui]"', file=sys.stderr)
+        return 2
+    return run_tui(workspace, **kwargs)
+
+
+def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args(argv)
+    workspace = Path(args.workspace)
+    try:
+        if not workspace.is_dir():
+            raise ValueError(f"Workspace không tồn tại: {workspace}")
+        if args.command == "status":
+            _print_status(workspace)
+            return 0
+        if args.command == "reset":
+            OrchestrationArtifacts(workspace).reset(task_id=args.task)
+            print("Đã reset orchestration" + (f" task {args.task}" if args.task else "") + f" tại {workspace}")
+            return 0
+        if args.command == "tui":
+            _prepare_tui_prompt(workspace, args.prompt, args.prompt_file)
+            launcher = run_tui_fn or _launch_tui
+            return launcher(workspace, model=args.model, force_level=args.force_level, topology=args.topology)
+
+        cfg_path = Path(args.config) if args.config else PROJECT / "configs/orchestration.yaml"
+        cfg = cfg_mod.load_config(cfg_path)
+        if args.no_gate:
+            cfg.task_gate.run_test_command = False
+        pipeline = run_pipeline_fn or runner.run_pipeline
+        result = asyncio.run(pipeline(
+            workspace,
+            config=cfg,
+            config_path=cfg_path,
+            force_level=args.force_level,
+            topology=args.topology,
+            hub_mode=args.hub,
+            model=args.model,
+            retry_failed=args.retry_failed,
+            skip_tasks=tuple(args.skip_task),
+            approval_handler=None if args.auto_approve else terminal_approval,
+            auto_approve=args.auto_approve,
+            on_task_event=_print_event,
+        ))
+        print(f"Summary: {result['summary_path']}")
+        return 0 if result.get("status") == "completed" else 1
+    except KeyboardInterrupt:
+        return 130
+    except (ValueError, macro_gate.GateError, FlowError, OrchestrationStateError, OSError) as exc:
+        print(f"Lỗi: {exc}", file=sys.stderr)
+        return 2

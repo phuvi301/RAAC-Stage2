@@ -211,12 +211,27 @@ def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
                         or any(item["category"] == "security" for item in sa_data.get("global_constraints", [])
                                if item["id"] in task["constraint_ids"])
                         or bool(scoped_security & features))
+    requirements = {fr["id"]: fr for fr in ba_spec.get("functional_requirements", [])}
+    owner = {ac["id"]: fr_id for fr_id, fr in requirements.items() for ac in fr.get("acceptance_criteria", [])}
+    wanted_ac = set(task.get("acceptance_criteria_ids", []))
+    fr_ids = list(dict.fromkeys([*(owner[ac] for ac in task.get("acceptance_criteria_ids", []) if ac in owner),
+                                 *task.get("fr_ids", [])]))
+    selected_frs = []
+    for fr_id in fr_ids:
+        if fr_id not in requirements:
+            continue
+        fr = requirements[fr_id]
+        mine = [ac for ac in fr.get("acceptance_criteria", []) if ac["id"] in wanted_ac]
+        selected_frs.append({**fr, "acceptance_criteria": mine or fr.get("acceptance_criteria", [])})
+    nfr_ids = set(task.get("nfr_ids", []))
+    selected_nfrs = [nfr for nfr in ba_spec.get("non_functional_requirements", [])
+                     if nfr.get("id") in nfr_ids or bool(features & set(nfr.get("feature_ids") or []))]
     return {
         "features": _pick(ba_spec.get("features"), task["feature_ids"]),
-        "functional_requirements": _pick(ba_spec.get("functional_requirements"), task["fr_ids"]),
+        "functional_requirements": selected_frs,
         "business_rules": [rule for rule in ba_spec.get("business_rules", []) if rule.get("feature_id") in features],
         "edge_cases": _pick(ba_spec.get("edge_cases"), task["edge_case_ids"]),
-        "non_functional_requirements": _pick(ba_spec.get("non_functional_requirements"), task["nfr_ids"]),
+        "non_functional_requirements": selected_nfrs,
         "modules": _pick(sa_data.get("modules"), task["module_ids"]),
         "files": [f for f in sa_data.get("files") or [] if f.get("module_id") in set(task["module_ids"])],
         "api_contracts": _pick(sa_data.get("api_contracts"), task["api_contract_ids"]),

@@ -1,0 +1,63 @@
+"""Cấu hình cho raac.orchestration (RAAC v1 rule-based controller, snapshot, Task Gate)."""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from raac.pre_executor.runtime import PROJECT
+
+
+class ControllerRules(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = "raac-v1-rules"
+    l1_max_axis: int = Field(default=2, ge=1, le=5)
+    l1_max_sum: int = Field(default=6, ge=4, le=20)
+    l3_min_max_axis: int = Field(default=4, ge=1, le=5)
+    l3_min_sum: int = Field(default=12, ge=4, le=20)
+    l3_topology: Literal["chain", "chain_review_loop", "star"] = "star"
+    l3_hub_mode: Literal["rules", "llm"] = "llm"
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self):
+        if self.l1_max_axis >= self.l3_min_max_axis:
+            raise ValueError("l1_max_axis must be strictly less than l3_min_max_axis")
+        if self.l1_max_sum >= self.l3_min_sum:
+            raise ValueError("l1_max_sum must be strictly less than l3_min_sum")
+        return self
+
+
+class SnapshotConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_tree_entries: int = Field(default=200, ge=1, le=2000)
+    max_target_files: int = Field(default=30, ge=1, le=500)
+
+
+class TaskGateConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_test_command: bool = True
+    # Bounded by LocalExecutionPolicy.timeout_seconds (<= 300.0).
+    test_timeout_seconds: float = Field(default=120.0, gt=0, le=300.0)
+    max_output_tail_chars: int = Field(default=4000, ge=200, le=50000)
+
+
+class OrchestrationConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = "orchestration-v1"
+    model: str = ""
+    controller: ControllerRules = Field(default_factory=ControllerRules)
+    snapshot: SnapshotConfig = Field(default_factory=SnapshotConfig)
+    task_gate: TaskGateConfig = Field(default_factory=TaskGateConfig)
+
+
+def load_config(path: Path = PROJECT / "configs/orchestration.yaml") -> OrchestrationConfig:
+    path = Path(path)
+    if not path.is_file():
+        return OrchestrationConfig()
+    data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+    return OrchestrationConfig.model_validate(data)

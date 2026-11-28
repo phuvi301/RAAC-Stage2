@@ -21,29 +21,19 @@ python -m raac.ra sync-rubric
   role trong registry.
 - `--observe terminal|web|none`: xem agent gọi tool gì, giống bên MAS.
 
-Data mẫu để chạy tay nằm ở `data/ra/` (xem `data/ra/README.md`).
-
-## Đầu vào
-
-Đọc từ `W/.raac/pre_executor/`, đầu ra của pre_executor:
+Đọc từ `W/.raac/pre_executor/`, đầu ra đã duyệt của pre_executor (bắt buộc mọi flow Macro tới `project_manager` ở trạng thái `approved`, kiểm qua `gate`):
 
 - `tasks.json` (flow project_manager): chọn task theo `--task`. Báo lỗi và liệt kê các task đang có nếu không tìm
   thấy id. Gửi các trường của task (goal, kind, id FR/AC/EC/NFR, id MOD/API/DM/CON, target_paths,
   verification_scope...), bỏ `context_slice`.
-- `ba_spec.json` (flow business_analyst): phần liên quan được gom bằng code, không gửi cả file.
-  - Từ id AC của task (`FR-n.ACm`) và `fr_ids`, tra ra FR và chỉ giữ các AC của task.
-  - Kèm theo: các feature của task, BR, EC, user flow của các feature đó.
-  - NFR: chỉ các NFR task trỏ tới (`nfr_ids`) và NFR gắn với feature của task; NFR toàn hệ thống không gửi
-    (PM đã chọn vào `nfr_ids` nếu cần).
-  - Thực thể: chỉ ENT mà task chạm qua `data_model_ids` (`entity_ids` trong `solution_architecture.json`), không ra
-    gì thì qua module (`owns_entities`); không có file json thì gửi hết.
-  - Tích hợp ngoài, giả định, câu hỏi mở của các feature đó hoặc toàn hệ thống, cùng ràng buộc.
-  - Báo lỗi nếu task trỏ tới AC, FR, feature, EC hoặc NFR không có trong spec.
-- `solution_architecture.md` (flow solution_architect): không gửi nội dung. Agent chỉ nhận đường dẫn và outline
-  (tiêu đề + khoảng dòng). Tiêu đề module, data model, API bắt đầu bằng id (`MOD-2 · accounts ...`), nên agent dựa vào
-  id trong task để tự đọc đúng mục bằng tool harness `read_file` / `read_files` (role chỉ có hai tool này). Prompt
-  dặn đọc thêm mục kiến trúc bảo mật khi task đụng xác thực, token, bí mật, dữ liệu cá nhân. Các tiêu đề đã đọc ghi
-  vào `architecture_sections_read`.
+- `ba_spec.json` (flow business_analyst) & `solution_architecture.json` (flow solution_architect): phần liên quan
+  được cắt bằng code qua `project_manager.build_context_slice` (cùng chuẩn với `tasks.json`) rồi tách thành
+  `spec_context` (chỉ FR/AC của task, feature, BR, EC của task, user flow, NFR của task/feature, thực thể mà task
+  chạm qua data model hoặc module, tích hợp ngoài/giả định/câu hỏi mở theo phạm vi, ràng buộc) và
+  `architecture_context` (`summary`, `tech_stack`, `runtime_contract`, `MOD/DM/API/CON` của task,
+  `security_architecture`, `decisions`). Role không có tool (`tools: []`), chấm trực tiếp trong 1 lượt gọi LLM.
+- Báo lỗi nếu task trỏ tới AC, FR, feature, EC, NFR, MOD, API, DM hoặc CON không có trong `ba_spec.json` /
+  `solution_architecture.json`.
 - Rubric: các mục 2 đến 7 của `registry/prompts/requirement_analyzer/RAAC_Official_4Axis_Rubric_v1.0.md`, nằm ở cuối
   system prompt của role (không gửi trong `artifacts`). System prompt giống hệt nhau giữa các task, nên nếu provider
   có prompt cache thì phần này được cache khi chấm liên tiếp. `artifacts` chỉ còn danh sách khóa factor của từng trục.
@@ -58,35 +48,34 @@ Ghi vào `W/.raac/ra/`:
   Mỗi mục gồm:
   - `task_id` (code gán, model không ghi để khỏi nhầm với task_id của harness);
   - bốn trục, mỗi trục có `score`, `factors`, `evidence`, `confidence`;
-  - `profile` [C, T, S, A], `architecture_sections_read`, `summary`;
+  - `profile` [C, T, S, A], `summary`;
   - `checks` (cảnh báo mềm), `rubric_version`, `run_id`;
-  - `inputs` (hash của task, spec_context, architecture), `analyzed_at`;
+  - `inputs` (hash của task, spec_context, architecture_context, rubric_version, prompt), `analyzed_at`;
   - `human` (để trống, dành cho người chấm lại).
-- `requirement_profile.md`: bảng tổng hợp và chi tiết từng task.
+- `requirement_profile.md`: bảng tổng hợp và chi tiết từng task (sắp theo thứ tự số `T1, T2, ..., T10`).
 
-`show` đánh dấu `(cũ)` cho task có đầu vào đã đổi sau lần chấm.
+`show` đánh dấu `(đầu vào đã đổi: nên chấm lại)` khi Macro gate mất duyệt hoặc `inputs` (kể cả rubric/prompt) đổi.
 
 ## Luật
 
 Vi phạm luật thì agent được chạy lại kèm danh sách lỗi, tối đa `max_flow_retries` lần:
 
 - Factor phải thuộc đúng trục.
-- Nếu có `solution_architecture.md` thì phải đọc ít nhất một mục, và tên mục phải đúng tiêu đề trong outline.
 
 Cảnh báo mềm (chỉ ghi chú, không chặn):
 
 - `testability` thấp trong khi mô tả có từ mơ hồ, hoặc task không có AC (trừ task `bootstrap`/`hardening` hay đã có
   `verification_scope`).
 - `security` = 1 trong khi có từ khóa bảo mật.
-- `architecture_impact` = 1 trong khi có dấu hiệu đổi kiến trúc.
+- `architecture_impact` = 1 trong khi có dấu hiệu đổi kiến trúc hoặc có `api_contract_ids`/`data_model_ids`.
 
 ## Hạ tầng
 
-Dùng lại runtime của pre_executor: AgentRunner, LLMClient, trace, token, và cùng `run_id` với workspace. Role
-`requirement_analyzer` (group `ra`) nằm ở `registry/roles/ra/`, prompt ở `registry/prompts/ra/requirement_analyzer.md`.
-Mỗi lần `analyze` chạy với `work_id` riêng (`<task>:analyze:<id task>:<mã ngẫu nhiên>`), nên `previous_attempt`
-của harness chỉ chứa lượt vừa rồi khi chạy lại vì vi phạm luật, không lẫn lượt chấm task khác hay lần chấm cũ của
-chính task đó.
+Dùng lại runtime của pre_executor với `level="RA"`, `topology="requirement_analyzer"`, provenance ghi thêm hash của
+`configs/ra.yaml` và file rubric. Role `requirement_analyzer` (group `ra`) nằm ở `registry/roles/ra/`, prompt ở
+`registry/prompts/ra/requirement_analyzer.md`. Mỗi lần `analyze` chạy với `work_id` riêng
+(`<task>:analyze:<id task>:<mã ngẫu nhiên>`), nên `previous_attempt` của harness chỉ chứa lượt vừa rồi khi chạy lại vì
+vi phạm luật, không lẫn lượt chấm task khác hay lần chấm cũ của chính task đó.
 
 ## Chưa làm
 

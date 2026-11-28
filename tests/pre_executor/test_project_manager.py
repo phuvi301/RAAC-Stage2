@@ -231,6 +231,27 @@ def test_a_task_on_a_security_scoped_feature_gets_the_security_architecture(tmp_
         "sensitive_data_rules": [], "trust_boundaries": []}
 
 
+def test_context_slice_filters_acceptance_criteria_subset_and_scoped_nfrs(tmp_path):
+    spec = deepcopy(BA_SPEC)
+    spec["non_functional_requirements"].append(
+        {"id": "NFR-3", "category": "usability", "requirement": "rõ ràng", "metric": "< 2 bước", "feature_ids": ["F-1"]}
+    )
+    items = [
+        task("T1", "bootstrap", module_ids=["MOD-1"], constraint_ids=["CON-3"]),
+        task("T2", deps=["T1"], feature_ids=["F-1"], fr_ids=["FR-1"], acceptance_criteria_ids=["FR-1.AC1"],
+             edge_case_ids=["EC-1"], module_ids=["MOD-2"], api_contract_ids=["API-1"]),
+        task("T3", deps=["T2"], feature_ids=["F-1"], fr_ids=["FR-1", "FR-2"],
+             acceptance_criteria_ids=["FR-1.AC2", "FR-2.AC1"], module_ids=["MOD-2"]),
+        task("T4", deps=["T3"], feature_ids=["F-2", "F-3"], fr_ids=["FR-3", "FR-4"],
+             acceptance_criteria_ids=["FR-3.AC1", "FR-4.AC1"], nfr_ids=["NFR-2"], module_ids=["MOD-3"]),
+    ]
+    artifacts = ready(tmp_path, spec)
+    run(project_manager.run(artifacts, FakeRuntime(pm_output(items, milestones=[])), CONFIG))
+    t2 = next(item for item in artifacts.read_json("tasks.json")["tasks"] if item["id"] == "T2")
+    assert [ac["id"] for ac in t2["context_slice"]["functional_requirements"][0]["acceptance_criteria"]] == ["FR-1.AC1"]
+    assert [nfr["id"] for nfr in t2["context_slice"]["non_functional_requirements"]] == ["NFR-3"]
+
+
 def test_old_ba_spec_without_feature_scopes_still_slices(tmp_path):
     spec = deepcopy(BA_SPEC)
     spec["assumptions"] = [{"text": "giao hàng toàn quốc"}]

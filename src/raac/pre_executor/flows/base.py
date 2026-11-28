@@ -18,7 +18,8 @@ class FlowError(RuntimeError):
 
 
 async def run_role(runtime, flow: str, role_name: str, schema: type[BaseModel], artifacts: dict,
-                   check: Callable[[BaseModel], list[str]], *, retries: int = 2, round_number: int = 0):
+                   check: Callable[[BaseModel], list[str]], *, retries: int = 2, round_number: int = 0,
+                   level: str = "PRE"):
     problems: list[str] = []
     previous = None
     for attempt in range(1, retries + 2):
@@ -28,7 +29,7 @@ async def run_role(runtime, flow: str, role_name: str, schema: type[BaseModel], 
             payload["rule_violations"] = problems
         request = {
             "run_id": runtime.run_id, "task_id": runtime.task_id, "work_id": f"{runtime.task_id}:{flow}",
-            "scope": "task", "level": "PRE", "round": round_number,
+            "scope": "task", "level": level, "round": round_number,
             "incoming_message": {"from": "User", "flow": flow},
             "artifacts": payload, "output_format": "json", "output_schema": schema.model_json_schema(),
         }

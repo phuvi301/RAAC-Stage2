@@ -10,14 +10,17 @@ Log ghi vào cùng run của workspace với pre_executor (show-log --run-id <ru
 
 import argparse
 import asyncio
+import hashlib
 import sys
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from raac.pre_executor import gate
 from raac.pre_executor.artifacts import Artifacts
 from raac.pre_executor.cli import format_usage
+from raac.pre_executor.flows._checks import id_key
 from raac.pre_executor.flows.base import FlowError
 from raac.pre_executor.runtime import PROJECT
 
@@ -55,6 +58,7 @@ async def run_analyze(workspace: Path, task_id: str, *, model=None, observe="non
         raise ValueError(f"Rubric trong {contracts.PROMPT_FILE} lệch với {contracts.RUBRIC_FILE}: "
                          "chạy `python -m raac.ra sync-rubric`")
     sources, store = Artifacts(workspace), RaArtifacts(workspace)
+    analyzer.require_macro_approved(sources)
     config = load_config()
     contracts.register()
     if open_runtime is None:
@@ -64,7 +68,18 @@ async def run_analyze(workspace: Path, task_id: str, *, model=None, observe="non
     if run_id:  # dùng chung run của workspace với pre_executor
         extra.update(run_id=run_id, usage_baseline=sources.usage_for_run(run_id))
     request_text = sources.request() or f"Analyze task {task_id}"
-    runtime = await open_runtime(Path(workspace), request_text, "analyze", model=model or config.model or None, **extra)
+    rubric_sha = hashlib.sha256((PROJECT / contracts.RUBRIC_FILE).read_bytes()).hexdigest()
+    runtime = await open_runtime(
+        Path(workspace),
+        request_text,
+        "analyze",
+        model=model or config.model or None,
+        level="RA",
+        topology="requirement_analyzer",
+        extra_config_paths=(PROJECT / "configs/ra.yaml",),
+        extra_effective={"rubric_version": contracts.RUBRIC_VERSION, "rubric_sha256": rubric_sha},
+        **extra,
+    )
     if getattr(runtime, "run_id", None):
         sources.set_run_id(runtime.run_id, "previous run was interrupted" if getattr(runtime, "replaced_run_id", None)
                            else "")
@@ -106,7 +121,7 @@ def show(workspace: Path, task_id: str | None = None, write=print) -> None:
     if not profiles:
         write("Chưa có task nào được chấm.")
         return
-    for tid, entry in sorted(profiles.items()):
+    for tid, entry in sorted(profiles.items(), key=lambda item: id_key(item[0])):
         c, t, s, a = entry["profile"]
         flag = "  (đầu vào đã đổi: nên chấm lại)" if analyzer.stale(sources, entry, tid) else ""
         write(f"{tid}: C={c} T={t} S={s} A={a}{flag}")
@@ -145,7 +160,7 @@ def main(argv=None, *, open_runtime=None) -> int:
                                     open_runtime=open_runtime))
         else:
             show(Path(args.workspace), args.task)
-    except (ValueError, FlowError, OSError) as exc:
+    except (ValueError, gate.GateError, FlowError, OSError) as exc:
         print(f"Lỗi: {exc}", file=sys.stderr)
         return 2
     except RuntimeError as exc:
