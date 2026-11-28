@@ -90,7 +90,7 @@ def test_drafts_the_architecture_from_the_approved_ba_spec(tmp_path):
     assert role == "SolutionArchitect" and request["output_schema"]["title"] == "SolutionArchitectureOutput"
     sent = request["artifacts"]
     assert sent["ba_spec"] == BA_SPEC and sent["workspace_mode"] == "greenfield"
-    assert set(sent) == {"request", "clarification", "ba_spec", "workspace_mode", "user_feedback"}
+    assert set(sent) == {"request", "clarification", "ba_spec", "workspace_mode", "user_feedback", "local_toolchains"}
     assert artifacts.read_json("solution_architecture.json")["modules"][1]["id"] == "MOD-2"
     assert gate.state(artifacts, "solution_architect") == "draft" and result["changes"] == []
     assert "Python, 3 module, 1 data model, 2 hợp đồng API, 3 ràng buộc (greenfield)" in result["message"]

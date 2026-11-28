@@ -19,7 +19,7 @@ Analyzer ở tầng Micro (Proposal Mục 6.3), không dùng cho đặc tả BA.
   (FR-n.ACm Given/When/Then); edge_cases (EC-n); constraints; assumptions (gắn feature_ids); out_of_scope;
   open_questions (OQ-n, tối đa 5, gắn feature_ids). feature_ids rỗng = áp dụng toàn hệ thống; PM dùng nó để cắt
   context_slice đúng phạm vi từng task.
-- SolutionArchitectureOutput (flow solution_architect, role SolutionArchitect): tầng Macro chốt tech stack, thư mục,
+- SolutionArchitectureOutput (flow solution_architect, role SolutionArchitect): tầng Macro chốt tech stack, thư mục, file (FileSpec),
   module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc bảo mật, runtime/test contract, ràng buộc toàn cục CON-n
   (chỉ-đọc với tầng Micro L1–L3) và quyết định ADR-n.
 - ProjectManagerOutput (flow project_manager, role ProjectManager): DAG các task T1..Tn chỉ mang metadata khách quan
@@ -239,6 +239,17 @@ class FolderSpec(Strict):
     purpose: Text
 
 
+FileKind = Literal["source", "test", "config", "resource", "script", "doc"]
+
+
+class FileSpec(Strict):
+    """Một file dự kiến trong cấu trúc dự án (mức file, không viết nội dung code)."""
+    path: Text  # đường dẫn tương đối POSIX, vd. "backend/src/main/java/vn/app/cart/CartService.java"
+    purpose: Text  # file này chứa gì / làm gì
+    module_id: str = ""  # MOD-n sở hữu file; rỗng với file ở gốc dự án (pom.xml, package.json, README...)
+    kind: FileKind = "source"
+
+
 class ModuleSpec(Strict):
     id: str = Field(pattern=r"^MOD-\d+$")
     name: Text
@@ -317,6 +328,7 @@ class SolutionArchitectureOutput(Strict):
     summary: Text
     tech_stack: TechStack
     folders: list[FolderSpec] = Field(min_length=1)
+    files: list[FileSpec] = Field(min_length=1)  # cấu trúc mức file: file chính của từng module, test, cấu hình
     modules: list[ModuleSpec] = Field(min_length=1)
     data_models: list[DataModel] = Field(default_factory=list)
     api_contracts: list[ApiContract] = Field(default_factory=list)

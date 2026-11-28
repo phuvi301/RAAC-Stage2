@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAAC Studio</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">RAAC <span>Studio</span></div>
+    <form id="workspace-form" class="workspace">
+      <label for="workspace-input">Workspace</label>
+      <input id="workspace-input" type="text" placeholder="Đường dẫn repo dự án, ví dụ C:\work\shop" autocomplete="off">
+      <button type="submit" class="ghost">Mở</button>
+    </form>
+    <div id="tokens" class="tokens"></div>
+  </header>
+
+  <div class="layout">
+    <nav id="steps" class="steps" aria-label="Các bước"></nav>
+    <main id="view" class="view"></main>
+    <aside id="job" class="job" hidden>
+      <div class="job-head">
+        <div>
+          <div id="job-label" class="job-label"></div>
+          <div id="job-status" class="job-status"></div>
+        </div>
+        <button id="job-close" class="ghost small" type="button" title="Ẩn">✕</button>
+      </div>
+      <div id="approvals"></div>
+      <pre id="job-log" class="job-log"></pre>
+    </aside>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>

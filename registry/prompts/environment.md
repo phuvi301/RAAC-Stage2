@@ -10,6 +10,19 @@ runtime/build/test dependencies through run_command/run_commands. Use explicit i
 paths when creating or repairing a different environment. Never assume the MAS interpreter
 or the newest dependency versions are compatible with an old repository.
 
+## Toolchain already detected on this machine
+When the requirement has a section "Môi trường trên máy này" (machine environment detected by code), it is the
+source of truth for runtimes and build tools, and it takes precedence over the workflow below:
+- Use those installed tools as given. Do not search the disk for other versions and do not download or install a
+  runtime/build tool that the section already provides; only install what it lists as missing, after reporting it.
+- Only check versions quickly (for example `java -version`, `mvn -v`, `node --version`) in one run_commands call.
+  Do not run the project's test suite, a full build or `mvn test` yourself: Tester and the final check do that.
+- Call configure_environment once with the `env` object given in that section copied as is (it already holds the
+  full PATH with the tool folders first), the contract test command as `test_command`, and a version check as
+  `check_command`. Pass environment variables only through the `env` argument, never with `cmd /c set ...` or
+  `set "PATH=..."` inside a command.
+- Install project dependencies only when a later role really needs them before tests can run.
+
 ## Workflow
 0. If provision_environment (or execution_environment) says the environment is prebuilt or offline, nothing can be
    installed: verify it with configure_environment and stop. The steps below are for an environment you can change.

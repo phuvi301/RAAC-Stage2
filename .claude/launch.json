@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "raac-webui",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "raac.webui", "--port", "8790", "--no-open"],
+      "port": 8790
+    }
+  ]
+}

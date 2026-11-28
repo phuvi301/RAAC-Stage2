@@ -170,6 +170,73 @@ def _ids_line(label: str, values: list[str]) -> list[str]:
     return [f"- **{label}:** {', '.join(values)}"] if values else []
 
 
+FILE_KIND_LABELS = {"source": "", "test": "test", "config": "cấu hình", "resource": "tài nguyên", "script": "script",
+                    "doc": "tài liệu"}
+
+
+def _tree(paths: dict[str, str], dirs: set[str]) -> list[str]:
+    """Cây thư mục kiểu lệnh `tree`. paths: file -> nhãn hiện ở cuối dòng; dirs: thư mục khai báo (kể cả rỗng).
+    Thư mục chỉ có đúng một thư mục con và không có file được gộp (src/main/java/vn/app/)."""
+    root: dict = {}
+    for folder in dirs:
+        node = root
+        for part in folder.split("/"):
+            node = node.setdefault(part + "/", {})
+    for path in paths:
+        *parents, name = path.split("/")
+        node = root
+        for part in parents:
+            node = node.setdefault(part + "/", {})
+        node[name] = path
+
+    def collapse(name, node):
+        while isinstance(node, dict) and len(node) == 1:
+            (child, value), = node.items()
+            if not isinstance(value, dict):
+                break
+            name, node = name + child, value
+        return name, node
+
+    width = max((len(path) for path in paths), default=20)
+    lines = []
+
+    def walk(node, prefix):
+        items = sorted(node.items(), key=lambda item: (not isinstance(item[1], dict), item[0].lower()))
+        for index, (name, value) in enumerate(items):
+            last = index == len(items) - 1
+            branch, extend = ("└── ", "    ") if last else ("├── ", "│   ")
+            if isinstance(value, dict):
+                name, value = collapse(name, value)
+                lines.append(prefix + branch + name)
+                walk(value, prefix + extend)
+            else:
+                label = paths[value]
+                text = prefix + branch + name
+                lines.append(f"{text.ljust(min(width, 60))}  {label}" if label else text)
+    walk(root, "")
+    return lines
+
+
+def _file_label(file: dict) -> str:
+    kind = FILE_KIND_LABELS.get(file.get("kind", "source"), "")
+    return " · ".join(part for part in (file.get("module_id") or "", kind) if part)
+
+
+def _structure(data: dict) -> list[str]:
+    """Cây thư mục + file (nhãn module/loại), bảng mục đích thư mục, bảng file ở gốc/không thuộc module."""
+    files = data.get("files") or []
+    folders = {f["path"].strip("/"): f["purpose"] for f in data["folders"]}
+    lines = ["```text", ".", *_tree({f["path"]: _file_label(f) for f in files}, set(folders)), "```"]
+    lines += ["", "| Thư mục | Mục đích |", "|---|---|",
+              *[f"| `{folder}/` | {_cell(purpose)} |" for folder, purpose in sorted(folders.items())]]
+    shared = [f for f in files if not f.get("module_id")]
+    if shared:
+        lines += ["", "File ở gốc và dùng chung:", "", "| File | Loại | Mục đích |", "|---|---|---|",
+                  *[f"| `{f['path']}` | {FILE_KIND_LABELS.get(f.get('kind', 'source')) or 'mã nguồn'} | "
+                    f"{_cell(f['purpose'])} |" for f in shared]]
+    return lines
+
+
 def render_solution_architecture(data: dict) -> str:
     """solution_architecture.json -> .md để người dùng đọc, góp ý, duyệt (nguồn sự thật vẫn là json)."""
     stack = data["tech_stack"]
@@ -182,11 +249,15 @@ def render_solution_architecture(data: dict) -> str:
         if choice or label == "Ngôn ngữ":
             name, version, reason = _choice(choice)
             lines.append(f"| {label} | {_cell(name)} | {_cell(version or '—')} | {_cell(reason)} |")
-    lines += ["", "## 3. Cấu trúc thư mục", "", *[f"- `{folder['path']}`: {folder['purpose']}"
-                                                  for folder in data["folders"]]]
+    lines += ["", "## 3. Cấu trúc thư mục và file", "", *_structure(data)]
     lines += ["", "## 4. Module"]
     for module in data["modules"]:
         lines += ["", f"### {module['id']} · {module['name']} (`{module['path']}`)", "", module["responsibility"]]
+        owned = [f for f in data.get("files") or [] if f.get("module_id") == module["id"]]
+        if owned:
+            lines += ["", "| File | Loại | Mục đích |", "|---|---|---|",
+                      *[f"| `{f['path']}` | {FILE_KIND_LABELS.get(f.get('kind', 'source')) or 'mã nguồn'} | "
+                        f"{_cell(f['purpose'])} |" for f in owned], ""]
         lines += _ids_line("Chức năng", module.get("feature_ids", []))
         lines += _ids_line("Phụ thuộc", module.get("depends_on", []))
         lines += _ids_line("Thực thể", module.get("owns_entities", []))

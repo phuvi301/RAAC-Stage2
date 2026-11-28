@@ -2,11 +2,12 @@
 
 Thay cho tech_select + architecture + phần runtime/test mục tiêu của environment (các stub cũ).
 Vào:  đặc tả BA đã duyệt (artifacts.read_ba_spec(): ba_spec.json; requirement_profile.json của workspace cũ) + request +
-      Clarification + workspace_mode (greenfield/brownfield, tính bằng code) + góp ý; khi revise thêm bản nháp hiện tại.
-Ra:   solution_architecture.json (+ .md): tech stack, thư mục, module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc
+      Clarification + workspace_mode (greenfield/brownfield, tính bằng code) + local_toolchains (toolchain đã cài trên
+      máy, raac.toolchains) + góp ý; khi revise thêm bản nháp hiện tại.
+Ra:   solution_architecture.json (+ .md): tech stack, thư mục, file dự kiến (path, mục đích, module, loại), module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc
       bảo mật, runtime/test contract, ràng buộc toàn cục CON-n (chỉ-đọc với tầng Micro L1–L3), quyết định ADR-n.
       Không đi vào hàm helper nội bộ hay từng bước sửa file (việc của tầng Micro trên repo thật).
-Luật (bằng code): id MOD/DM/API/CON/ADR duy nhất; tên module/thư viện/data model không trùng; thư mục không trùng;
+Luật (bằng code): id MOD/DM/API/CON/ADR duy nhất; tên module/thư viện/data model không trùng; thư mục và file không trùng; file nằm trong thư mục khai báo hoặc ở gốc, trỏ module có thật; mọi module có ít nhất một file;
 đường dẫn tương đối POSIX; module chỉ phụ thuộc module có thật, không tự phụ thuộc, không vòng; mọi F-n có module phụ
 trách và module chỉ trỏ F-n có thật; data model/API trỏ module có thật; API trỏ FR-n có thật; NFR trong
 security_architecture có thật; có NFR security thì security_architecture phải nhắc đủ id và có nội dung; env_vars
@@ -56,13 +57,27 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
         problems += duplicates("library", [lib.name.lower() for lib in output.tech_stack.libraries])
         problems += duplicates("data model name", [d.name.lower() for d in output.data_models])
         problems += duplicates("folder path", [f.path.rstrip("/") for f in output.folders])
+        problems += duplicates("file path", [f.path for f in output.files])
         for label, item_path in ([("folder", f.path) for f in output.folders]
-                                 + [(f"module {m.id}", m.path) for m in output.modules]):
+                                 + [(f"module {m.id}", m.path) for m in output.modules]
+                                 + [(f"file {f.path}", f.path) for f in output.files]):
             error = validate_relative_path(item_path)
             if error:
                 problems.append(f"{label}: {error}")
 
         modules = {m.id for m in output.modules}
+        folders = [f.path.strip("/") for f in output.folders]
+        for file in output.files:
+            if file.path.endswith("/"):
+                problems.append(f"file {file.path} must be a file path, not a folder")
+            elif "/" in file.path and not any(file.path.startswith(folder + "/") for folder in folders):
+                problems.append(f"file {file.path} is not inside a declared folder; add its folder to `folders`")
+            if file.module_id and file.module_id not in modules:
+                problems.append(f"file {file.path} points to unknown module {file.module_id}")
+        owned = {file.module_id for file in output.files}
+        empty = [m.id for m in output.modules if m.id not in owned]
+        if empty:
+            problems.append(f"modules {empty} have no file in `files`; list their main files")
         graph = {}
         for module in output.modules:
             if module.id in module.depends_on:
@@ -127,6 +142,16 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
     return check
 
 
+def local_toolchains() -> dict:
+    """Toolchain đã cài trên máy (raac.toolchains, dò bằng code): SA ưu tiên phiên bản sẵn có. Lỗi dò thì để trống."""
+    try:
+        from raac import toolchains
+
+        return toolchains.summary(toolchains.detect_all(max_age=300))
+    except Exception:  # noqa: BLE001 -- không có thông tin máy thì SA vẫn chạy như trước
+        return {}
+
+
 async def run(artifacts: Artifacts, runtime, config, *, note: str | None = None) -> dict:
     gate.require_runnable(artifacts, FLOW)
     ba_spec = artifacts.read_ba_spec()
@@ -135,7 +160,8 @@ async def run(artifacts: Artifacts, runtime, config, *, note: str | None = None)
         artifacts.add_feedback(FLOW, note)
     current = artifacts.read_json(OUTPUT_FILE)
     payload = {"request": artifacts.request(), "clarification": artifacts.read_json("clarification.json") or [],
-               "ba_spec": ba_spec, "workspace_mode": mode, "user_feedback": artifacts.feedback_history(FLOW)}
+               "ba_spec": ba_spec, "workspace_mode": mode, "user_feedback": artifacts.feedback_history(FLOW),
+               "local_toolchains": local_toolchains()}
     if note and current:
         payload["current_draft"] = current  # sửa tiếp trên bản nháp, giữ phần người dùng không yêu cầu đổi
     output = await run_role(runtime, FLOW, ROLE, SolutionArchitectureOutput, payload, check_against(ba_spec, mode),
