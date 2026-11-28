@@ -36,5 +36,11 @@ How to split the work:
   `solution_architecture.open_assumptions`), record it in that task's `open_assumptions` instead of inventing a
   solution.
 - Optional `milestones` (M1, ...) group tasks; a task belongs to at most one milestone.
-The execution order and the per-task context are computed by code from your answer; do not write them. Use the
-language of the user's request for all text. Return only the JSON object that matches the output schema.
+The execution order and the per-task context are computed by code from your answer; do not write them.
+Language rule: write all descriptive text (summary, task titles, goals, verification_scope, integration_notes,
+open_assumptions, milestone names/descriptions) consistently in natural Vietnamese.
+Keep JSON field names, schema enum values (`kind`: bootstrap/feature/integration/hardening), IDs (`T1`, `M1`, `F-1`,
+`FR-1`, `FR-1.AC1`, `EC-1`, `NFR-1`, `MOD-1`, `DM-1`, `API-1`, `CON-1`, ...), file/folder paths (`target_paths`), and
+standard technical terms (e.g., API, CLI, CRUD, UI/UX, webhook, unit test, integration test, regression, CI/CD) in
+English where natural; do not mix English sentences with Vietnamese sentences.
+Return only the JSON object that matches the output schema.

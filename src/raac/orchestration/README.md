@@ -12,11 +12,13 @@ Package độc lập ngang hàng với `raac.pre_executor`, `raac.ra` và `raac.
 
 ## Lệnh CLI / TUI
 
+Sau khi cài editable (`pip install -e ".[tui]"`), có thể dùng trực tiếp `raac-orch` (tương đương `python -m raac.orchestration`):
+
 ```bash
-python -m raac.orchestration tui    --workspace <repo> [--prompt "..." | --prompt-file request.md] [--model ...]
-python -m raac.orchestration run    --workspace <repo> [--force-level L1|L2|L3] [--topology star|chain|chain_review_loop] [--auto-approve] [--retry-failed] [--no-gate]
-python -m raac.orchestration status --workspace <repo>
-python -m raac.orchestration reset  --workspace <repo> [--task T2]
+raac-orch tui    --workspace <repo> [--prompt "..." | --prompt-file request.md] [--model ...] [--force-level L1|L2|L3] [--topology star|chain|chain_review_loop]
+raac-orch run    --workspace <repo> [--force-level L1|L2|L3] [--topology star|chain|chain_review_loop] [--auto-approve] [--retry-failed] [--no-gate]
+raac-orch status --workspace <repo>
+raac-orch reset  --workspace <repo> [--task T2]
 ```
 
 ## Ranh giới

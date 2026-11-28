@@ -1,10 +1,8 @@
 # RAAC Agent
 
-TUI local: cài `python -m pip install -e ".[tui]"`, rồi chạy
-`raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter.
-TUI chọn được L1 Fixed, L2 Routing, L3 Collaboration (mặc định) và L4 Mock;
-L4 chỉ xem thử, không gọi model hoặc sửa workspace.
-Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
+TUI local (cài `python -m pip install -e ".[tui]"`):
+- **Trọn vòng đời Macro → RA → Micro (RAAC v1)**: chạy `raac-orch tui --workspace "C:/work/my-project"` (hoặc thêm `--force-level L1|L2|L3 --topology star|chain|chain_review_loop`). Xem thêm [hướng dẫn orchestration](src/raac/orchestration/README.md).
+- **Riêng tầng Micro (MAS)**: chạy `raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter. Chọn được L1 Fixed, L2 Routing, L3 Collaboration (mặc định) và L4 Mock (chỉ xem thử, không gọi model hoặc sửa workspace). Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
 
 Khung dự án Python >= 3.11 / LangGraph để xây dựng và so sánh bốn cấp điều phối agent.
 
@@ -79,9 +77,19 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   ├── ra/                           # Requirement Analyzer (python -m raac.ra)
 │   │   ├── cli.py                    # analyze, show, sync-rubric
 │   │   ├── analyze.py                # chấm task theo RAAC 4-Axis Rubric v1.0 (C/T/S/A)
-│   │   ├── context.py                # trích ngữ cảnh liên quan từ ba_spec và outline SA
+│   │   ├── context.py                # cắt lát ngữ cảnh từ ba_spec và solution_architecture
 │   │   ├── contracts.py              # schema requirement_profile và kiểm tra luật
 │   │   └── render.py                 # dựng requirement_profile.md
+│   ├── orchestration/                # bộ điều phối Macro → RA → Micro (raac-orch / python -m raac.orchestration)
+│   │   ├── cli.py                    # run, status, reset, tui
+│   │   ├── tui.py                    # Textual TUI thống nhất Macro → Micro, modal approval/lỗi
+│   │   ├── runner.py                 # chạy tuần tự DAG tasks.json qua RA -> Controller -> MAS -> Gate
+│   │   ├── controller.py             # RAAC v1 rule-based controller ánh xạ (C,T,S,A) -> L1/L2/L3
+│   │   ├── context.py                # chụp repo_snapshot, nạp handoff_notes, dựng prompt Micro
+│   │   ├── gate.py                   # Task Gate kiểm tra global_runtime_contract.test_command
+│   │   ├── store.py                  # lưu state, checkpoint và handoff tại .raac/orchestration/
+│   │   ├── config.py                 # đọc configs/orchestration.yaml
+│   │   └── README.md                 # tài liệu luồng thực thi và lệnh CLI/TUI orchestration
 │   ├── llm/                          # client 9router / Chat Completions dùng chung
 │   │   ├── config.py                 # endpoint, model/profile và secret từ môi trường
 │   │   ├── client.py                 # HTTPX, retry, usage guard và trace
@@ -146,7 +154,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   ├── VERSION
 │   ├── tools.yaml
 │   ├── roles/
-│   │   ├── core/                     # Analyst, Planner, Coder, Tester, Reviewer, Router, Hub, Environment
+│   │   ├── core/                     # Architect, Analyst, Planner, Coder, Tester, Reviewer, Router, Hub, Environment
 │   │   ├── extended/                 # thư mục dự phòng cho catalog mở rộng (hiện trống)
 │   │   ├── pre_executor/             # clarifier, business_analyst, solution_architect, project_manager
 │   │   └── ra/                       # requirement_analyzer
@@ -156,6 +164,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   ├── harness.yaml                  # budget, timeout, context, memory, execution
 │   ├── pre_executor.yaml             # cấu hình retry, số vòng clarify và model cho pre_executor
 │   ├── ra.yaml                       # cấu hình model và retry cho Requirement Analyzer
+│   ├── orchestration.yaml            # ngưỡng RAAC v1 controller, snapshot và task_gate
 │   ├── levels/                       # YAML cho L1, L2, L3, L4
 │   ├── repos/                        # profile môi trường/test theo repository
 │   ├── experiments/                  # preset thực nghiệm (gồm token_reduction/)
@@ -169,6 +178,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   │   └── web/                      # Node tests cho trace viewer
 │   ├── pre_executor/                 # kiểm thử các flow, sự kiện và TUI pre_executor
 │   ├── ra/                           # kiểm thử Requirement Analyzer
+│   ├── orchestration/                # kiểm thử controller, context, gate, store, runner, CLI và TUI
 │   └── fixtures/
 ├── scripts/                          # freeze, phân tích/profile, chấm local, chạy lại role, validation môi trường
 ├── docker/                           # Dockerfile.sandbox và Dockerfile.bench
@@ -176,11 +186,11 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 ├── results/                          # artifact benchmark/báo cáo; phần lớn gitignored
 ├── docs/
 │   ├── tui.md                        # thao tác TUI, streaming, approval và level mock
+│   ├── idea.md                       # tổng quan ý tưởng hệ thống MAS mục tiêu
 │   ├── architecture.md               # thiết kế harness và collaboration
 │   ├── two_tier_architecture_and_proposal_eval.md  # kiến trúc 2 tầng Macro/Micro và đối chiếu proposal
 │   ├── level_definitions.md
-│   ├── l1_fixed_workflow.md          # luồng cố định L1
-│   ├── l4_spec.md                    # đặc tả, không phải bằng chứng hiện thực
+│   ├── l4_spec.md                    # bản nháp đặc tả L4, không phải bằng chứng hiện thực
 │   ├── pre_executor_clarifier_ba_plan.md
 │   ├── pre_executor_sa_pm_plan.md
 │   ├── token_reduction.md
@@ -205,61 +215,3 @@ Cấu trúc thư mục không đồng nghĩa mọi scaffold/stub hoặc mọi le
 
 
 ## Pipeline repo và test
-
-```powershell
-.venv\Scripts\Activate.ps1
-raac sandbox check
-raac sandbox prepare --task-id psf__requests-6027
-raac sandbox run --task-id psf__requests-6027
-raac sandbox run --task-id psf__requests-6027 --patch candidate.patch
-```
-
-Cần Docker Desktop ở chế độ Linux containers. Cache Git nằm ở `data/repos/<owner>/<repo>.git`, kết quả ở `results/<run_id>/record.json`. Có profile cho 12 repo trong dataset; mức kiểm chứng thực tế được ghi trong báo cáo batch và checklist. Dùng `raac sandbox --help` để xem các lệnh hiện có.
-
-Dataset đi kèm project tại `data/tasks/cleaned_benchmark.json` (120 issue/12 repo); cấu hình mặc định không cần đường dẫn đến Stage1.
-
-Chạy baseline toàn dataset và tiếp tục sau khi ngắt:
-
-```powershell
-raac sandbox profiles check
-raac sandbox batch --batch-id baseline-all
-raac sandbox batch --batch-id baseline-all --resume
-```
-
-Xem `results/batches/<batch_id>/summary.json` và `summary.csv` để phân biệt test đã chạy với lỗi môi trường hoặc timeout. Profile hợp lệ cho 120 task chưa chứng minh 120 môi trường đã chạy thành công.
-
-
-Chế độ mặc định hiện đánh giá test theo issue từ SWE-bench Verified (F2P + P2P).
-Dữ liệu evaluator được tách khỏi Task/cleaned dataset; không đưa gold patch cho agent.
-Dùng `raac sandbox validate --config configs/benchmark.compatibility.yaml --batch-id issue-all`
-để kiểm chứng baseline + gold. Muốn chạy toàn bộ suite cũ, thêm `--test-mode suite`.
-Các profile compatibility đang được kiểm chứng; chưa mặc định 120/120 đã đạt.
-
-
-Sandbox có quy trình chuẩn bị nhanh: `raac sandbox preflight` → `raac sandbox validate --stage pilot` → `raac sandbox validate --stage full --reuse-validated`. Chỉ full đạt đủ F2P/P2P mới có trạng thái `validated`. Build dùng cache nội bộ của builder sandbox; batch tự retention theo ngân sách mềm 30 GiB. Tham số chi tiết có trong `raac sandbox validate --help`; tiến độ kiểm chứng nằm trong checklist.
-
-Record `validation_failed` cần xem kết quả từng F2P/P2P trong artifact của run; gold pass chưa đủ để đánh dấu task validated.
-
-Tập benchmark đã chốt là **105 task/12 repo**, phiên bản `swebench-verified-raac-105-v1`.
-Dùng `--config configs/benchmark105.yaml` cho các lệnh sandbox của tập này;
-`configs/benchmark.yaml` và `configs/benchmark.compatibility.yaml` cũng mặc định chọn 105 task để tránh build nhầm nhóm bị loại.
-Manifest 105 và danh sách 15 task bị loại nằm trong `data/tasks/`; dữ liệu gốc
-và evaluator không đổi. Điểm chính là `100 × resolved / 105`, không thu nhỏ mẫu
-số khi còn task chưa chạy.
-
-## MAS/L3 Chain
-
-L3 có các topology `chain`, `chain_review_loop` và `star`, bắt đầu từ Hub;
-Environment vẫn có trong Registry/API nhưng không được các graph L3 lên lịch.
-L1/L2 local dùng Engine chung; L3 dùng các builder trong `levels/l3_collaboration/`.
-Đã có đường benchmark L1–L3 tạo candidate trong Docker và chấm độc lập;
-kiểm tra cấu hình `configs/benchmark*.yaml`, `raac benchmark --help` và checklist
-để phân biệt khả năng hiện có với phạm vi thực nghiệm đã được nghiệm thu.
-Cấu hình nằm trong `configs/`, role/prompt trong
-`registry/roles/core/` và `registry/prompts/`; CLI sandbox hiện có giữ nguyên.
-
-Chạy `python -m raac.mas_cli run-chain --project-dir PATH` với `PYTHONPATH=src`,
-hoặc `raac-mas run-chain --project-dir PATH` sau khi cài editable.
-Để chỉnh trực tiếp project hiện có, dùng `raac-mas tui --workspace PATH`
-hoặc `raac-mas run-local --workspace PATH --prompt "Yêu cầu"`.
-Xem [hướng dẫn TUI/local, streaming và log viewer](docs/tui.md).

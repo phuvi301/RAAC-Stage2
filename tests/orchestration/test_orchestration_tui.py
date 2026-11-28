@@ -25,6 +25,90 @@ async def _wait_for_screen(pilot, screen_type, tries=80):
     raise AssertionError(f"{screen_type.__name__} did not appear (current: {type(pilot.app.screen).__name__})")
 
 
+def test_tui_command_palette_does_not_crash_when_screen_pushes(tmp_path: Path):
+    from textual.command import CommandPalette
+
+    _seed_approved_macro(tmp_path)
+    app = OrchestrationApp(tmp_path)
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.action_command_palette()
+            await _wait_for_screen(pilot, CommandPalette)
+            # Calling again while palette is already in stack must not raise DuplicateIds
+            app.action_command_palette()
+            await pilot.pause()
+            assert isinstance(app.screen, CommandPalette)
+            # Even if another screen is pushed on top, action_command_palette stays safe
+            app.push_screen(MessageScreen("hi", [("close", "Đóng")]))
+            await _wait_for_screen(pilot, MessageScreen)
+            app.action_command_palette()
+            await pilot.pause()
+            assert isinstance(app.screen, MessageScreen)
+
+    asyncio.run(scenario())
+
+
+def test_tui_shows_live_spinner_and_stream_progress_on_trace_events(tmp_path: Path):
+    from textual.widgets import LoadingIndicator, Static
+
+    _seed_approved_macro(tmp_path)
+    app = OrchestrationApp(tmp_path)
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            spinner = app.query_one("#spinner", LoadingIndicator)
+            detail = app.query_one("#task-detail", Static)
+            assert spinner.display is False
+
+            app.on_trace({"event": "llm_request", "role": "BusinessAnalyst", "turn": 1})
+            await pilot.pause()
+            assert spinner.display is True
+            assert "BusinessAnalyst" in str(detail.render())
+
+            app._last_stream_ui = 0.0
+            app.on_trace({"event": "llm_output_delta", "role": "BusinessAnalyst", "delta": "hello world"})
+            await pilot.pause()
+            assert "11 ký tự" in str(detail.render())
+
+            app._stop_activity("Done")
+            await pilot.pause()
+            assert spinner.display is False
+
+    asyncio.run(scenario())
+
+
+def test_tui_hides_micro_controls_during_macro_and_blocks_premature_micro_start(tmp_path: Path):
+    from textual.widgets import Button
+
+    artifacts = _seed_approved_macro(tmp_path)
+    macro_gate.invalidate_from(artifacts, "project_manager")
+
+    app = OrchestrationApp(tmp_path)
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await _wait_for_screen(pilot, DraftScreen)
+            main_screen = app.screen_stack[0]
+            assert app.phase == "macro"
+            assert main_screen.query_one("#tasks", DataTable).display is False
+            assert main_screen.query_one("#run-micro", Button).disabled is True
+            # Guard must prevent premature Micro start during Macro phase
+            app._start_micro_worker()
+            assert app.micro_worker is None
+            await pilot.click("#approve")
+            await _wait_for_screen(pilot, MessageScreen)
+            await pilot.click("#next")
+            await pilot.pause()
+            assert app.phase == "micro"
+            assert main_screen.query_one("#tasks", DataTable).display is True
+            assert main_screen.query_one("#run-micro", Button).disabled is False
+
+    asyncio.run(scenario())
+
+
 def test_tui_transitions_from_macro_approval_directly_into_micro_dashboard(tmp_path: Path):
     artifacts = _seed_approved_macro(tmp_path)
     macro_gate.invalidate_from(artifacts, "project_manager")

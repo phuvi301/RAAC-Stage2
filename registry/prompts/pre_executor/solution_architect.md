@@ -56,4 +56,11 @@ Architecture (macro level only):
   variable name to a description or a non-secret default; never put a real key or token there.
 - Technical details that do not need to be fixed at system level go into `open_assumptions` instead of being
   invented.
-Use the language of the user's request for all text. Return only the JSON object that matches the output schema.
+Language rule: write all descriptive text (summary, tech stack reasons, folder/module descriptions, data model
+descriptions, API contract descriptions, security architecture notes, global constraints, ADR decisions, env_vars
+descriptions, open_assumptions) consistently in natural Vietnamese.
+Keep JSON field names, schema enum values, IDs (`MOD-1`, `DM-1`, `API-1`, `CON-1`, `ADR-1`, `F-1`, `FR-1`, `ENT-1`,
+`INT-1`, `NFR-1`, ...), file/folder paths, CLI commands, env var names, API signatures, technology names, and standard
+technical terms (e.g., REST, JWT, OAuth, CORS, ORM, SQL, CLI, Docker, CI/CD, webhook, middleware) in English where
+natural; do not mix English sentences with Vietnamese sentences.
+Return only the JSON object that matches the output schema.

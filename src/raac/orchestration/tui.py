@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any, ClassVar
 
 from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
+from textual.command import CommandPalette
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
@@ -16,6 +18,7 @@ from textual.widgets import (
     Footer,
     Header,
     Label,
+    LoadingIndicator,
     RichLog,
     Select,
     Static,
@@ -28,6 +31,9 @@ from raac.pre_executor import gate as macro_gate
 from raac.pre_executor.artifacts import FLOWS, Artifacts
 from raac.pre_executor.flows import clarify as clarify_flow
 from raac.pre_executor.render import CATEGORY_LABELS, STATUS_LABELS
+from raac.pre_executor.tui import (
+    CSS as PRE_CSS,
+)
 from raac.pre_executor.tui import (
     DRAFT_FLOWS,
     DRAFT_TITLES,
@@ -54,7 +60,7 @@ APPROVAL_MODE_CHOICES = [
     ("Auto approve (Full access)", "auto"),
 ]
 
-CSS = """
+CSS = PRE_CSS + """
 ApprovalModal, TaskFailureModal { align: center middle; }
 #modal { width: 82%; max-width: 100; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
 #modal-body { max-height: 16; margin: 1 0; }
@@ -62,10 +68,10 @@ ApprovalModal, TaskFailureModal { align: center middle; }
 .controls Select { width: 26; margin-right: 1; }
 .controls Button { margin-right: 1; }
 #tasks { height: 10; margin: 0 1; }
-#task-detail { height: auto; margin: 0 1; color: $text-muted; }
+#status-bar { height: 1; margin: 0 1; }
+#spinner { width: 4; height: 1; margin-right: 1; display: none; }
+#task-detail { width: 1fr; height: 1; color: $text-muted; }
 #log { height: 1fr; margin: 0 1; border: round $primary; }
-.buttons { height: auto; margin-top: 1; }
-.buttons Button { margin-right: 1; }
 """
 
 
@@ -166,6 +172,11 @@ class OrchestrationApp(App):
         self.phase = "micro" if all(macro_gate.state(self.pre_artifacts, f) == "approved" for f in FLOWS) else "macro"
         self.micro_worker = None
         self._busy = False
+        self._activity_label: str = ""
+        self._activity_started: float | None = None
+        self._stream_chars: int = 0
+        self._stream_kind: str = ""
+        self._last_stream_ui: float = 0.0
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -175,12 +186,24 @@ class OrchestrationApp(App):
             yield Button("Chạy Micro", id="run-micro", variant="primary")
             yield Button("Dừng", id="stop-micro", variant="error", disabled=True)
         yield DataTable(id="tasks")
-        yield Static("Chọn task hoặc bấm Chạy Micro để bắt đầu.", id="task-detail", markup=False)
+        with Horizontal(id="status-bar"):
+            yield LoadingIndicator(id="spinner")
+            yield Static("Chọn task hoặc bấm Chạy Micro để bắt đầu.", id="task-detail", markup=False)
         yield RichLog(id="log", wrap=True, markup=True)
         yield Footer()
 
     def _main_screen(self):
         return self.screen_stack[0] if self.is_running and self.screen_stack else None
+
+    def action_command_palette(self) -> None:
+        if any(isinstance(scr, CommandPalette) for scr in self.screen_stack):
+            return
+        super().action_command_palette()
+
+    async def push_screen_wait(self, screen, *args, **kwargs):
+        while self.is_running and isinstance(self.screen, CommandPalette):
+            await asyncio.sleep(0.1)
+        return await super().push_screen_wait(screen, *args, **kwargs)
 
     def write(self, text: str) -> None:
         screen = self._main_screen()
@@ -207,20 +230,95 @@ class OrchestrationApp(App):
             f"Micro: {micro_tokens:,} tok ({micro_calls})"
         )
 
+    def _start_activity(self, label: str) -> None:
+        self._activity_label = label
+        self._activity_started = time.monotonic()
+        self._stream_chars = 0
+        self._stream_kind = ""
+        self._render_activity()
+
+    def _stop_activity(self, idle_text: str | None = None) -> None:
+        self._activity_label = ""
+        self._activity_started = None
+        self._stream_chars = 0
+        self._stream_kind = ""
+        screen = self._main_screen()
+        if screen is not None:
+            screen.query_one("#spinner", LoadingIndicator).display = False
+            if idle_text is not None:
+                screen.query_one("#task-detail", Static).update(idle_text)
+
+    def _render_activity(self) -> None:
+        if not self._activity_label or self._activity_started is None:
+            return
+        screen = self._main_screen()
+        if screen is None:
+            return
+        elapsed = int(time.monotonic() - self._activity_started)
+        extra = ""
+        if self._stream_chars > 0:
+            kind = "gọi tool" if self._stream_kind == "tool" else "sinh nội dung"
+            extra = f" · đang {kind} ({self._stream_chars:,} ký tự)"
+        screen.query_one("#spinner", LoadingIndicator).display = True
+        screen.query_one("#task-detail", Static).update(f"{self._activity_label}{extra} · {elapsed}s")
+
     def on_trace(self, record: dict[str, Any]) -> None:
+        event = record.get("event")
+        role = record.get("role") or "Agent"
+        if event == "llm_request":
+            turn = record.get("turn", "?")
+            self._start_activity(f"{role} · đang chờ model trả lời (lượt {turn})")
+        elif event == "llm_stream_started":
+            if not self._activity_label:
+                self._start_activity(f"{role} · đang nhận phản hồi từ model")
+            else:
+                self._render_activity()
+        elif event in ("llm_output_delta", "llm_tool_call_delta"):
+            delta = record.get("delta") or record.get("text") or ""
+            self._stream_chars += len(delta)
+            self._stream_kind = "tool" if event == "llm_tool_call_delta" else "output"
+            now = time.monotonic()
+            if now - self._last_stream_ui >= 0.25:
+                self._last_stream_ui = now
+                self._render_activity()
+            return
+        elif event == "tool_call_started":
+            tool_name = record.get("tool_name", "tool")
+            self._start_activity(f"{role} · đang chạy tool {tool_name}")
+        elif event == "agent_started":
+            self._start_activity(f"{role} · đang khởi động")
         line = pre_events.describe(record)
         if line:
             safe = escape(line)
             self.write(f"[dim]{safe}[/dim]" if line.startswith("   ") else safe)
 
+    def _sync_phase_ui(self) -> None:
+        screen = self._main_screen()
+        if screen is None:
+            return
+        in_micro = self.phase == "micro"
+        screen.query_one(".controls").display = in_micro
+        screen.query_one("#tasks", DataTable).display = in_micro
+        screen.query_one("#force-level", Select).disabled = (not in_micro) or self._busy
+        screen.query_one("#run-micro", Button).disabled = (not in_micro) or self._busy
+        screen.query_one("#stop-micro", Button).disabled = (not in_micro) or (not self._busy)
+
+    def _set_status(self, text: str) -> None:
+        screen = self._main_screen()
+        if screen is not None:
+            screen.query_one("#task-detail", Static).update(text)
+
     def on_mount(self) -> None:
         table = self.query_one("#tasks", DataTable)
         table.add_columns("Task", "Title", "Kind", "Profile (C,T,S,A)", "Level", "Status", "Run ID")
         table.cursor_type = "row"
+        self.set_interval(1.0, self._render_activity)
+        self._sync_phase_ui()
         self._refresh_usage_title()
         if self.phase == "micro":
             self._enter_micro()
         else:
+            self._set_status("Đang chạy pha Macro (Clarify → BA → SA → PM)... Vui lòng chờ agent tạo bản nháp.")
             if self.pre_artifacts.request():
                 self.run_worker(self._macro_session(), exclusive=True)
             else:
@@ -233,7 +331,8 @@ class OrchestrationApp(App):
 
     async def _run_macro_flow(self, flow: str, note: str | None = None) -> dict | None:
         while True:
-            self.write(f"[dim]{flow}: đang chạy agent...[/dim]")
+            self._start_activity(f"Macro · đang chạy {flow}")
+            self.write(f"[bold cyan]{flow}: đang chạy agent...[/bold cyan]")
             try:
                 result = await pre_cli._run_flow(
                     flow,
@@ -244,9 +343,11 @@ class OrchestrationApp(App):
                     model=self.model,
                     event_handler=self.on_trace,
                 )
+                self._stop_activity(f"Macro · {flow} đã hoàn tất.")
                 self._refresh_usage_title()
                 return result
             except Exception as exc:  # noqa: BLE001 -- keep UI responsive on runtime/provider errors
+                self._stop_activity()
                 detail = exc if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
                 self.write(f"[red]Lỗi: {detail}[/red]")
                 choice = await self.push_screen_wait(
@@ -328,6 +429,8 @@ class OrchestrationApp(App):
 
     def _enter_micro(self) -> None:
         self.phase = "micro"
+        self._sync_phase_ui()
+        self._set_status("Macro đã duyệt đủ 4 flow. Chọn task hoặc bấm Chạy Micro để bắt đầu.")
         self._reload_table()
         self._refresh_usage_title()
         if self.auto_start_micro:
@@ -380,6 +483,7 @@ class OrchestrationApp(App):
         kind = event.get("event")
         tid = escape(str(event.get("task_id", "")))
         if kind == "task_ra_started":
+            self._start_activity(f"{tid} · đang chấm Requirement Profile (C,T,S,A)")
             self.write(f"{tid} Đang chấm Requirement Profile (C,T,S,A)...")
         elif kind == "task_decided":
             dec = event["decision"]
@@ -387,14 +491,19 @@ class OrchestrationApp(App):
             rationale = escape(str(dec.get("rationale") or ""))
             self.write(f"{tid} Controller → {dec['level']} ({topo}): {rationale}")
         elif kind == "task_mas_started":
+            self._start_activity(f"{tid} · đang chạy MAS")
             self.write(f"{tid} Đang chạy MAS...")
         elif kind == "task_gate_started":
+            self._start_activity(f"{tid} · đang chạy Task Gate")
             self.write(f"{tid} Đang chạy Task Gate...")
         elif kind == "task_passed":
+            self._stop_activity()
             self.write(f"[green]{tid} PASS[/green] (run_id={escape(str(event.get('mas_run_id')))})")
         elif kind == "task_failed":
+            self._stop_activity()
             self.write(f"[red]{tid} FAIL: {escape(str(event.get('error')))}[/red]")
         elif kind == "task_skipped":
+            self._stop_activity()
             self.write(f"[yellow]{tid} SKIPPED[/yellow]")
         self._reload_table()
         self._refresh_usage_title()
@@ -405,7 +514,7 @@ class OrchestrationApp(App):
         return None if val in (None, "auto") else str(val)
 
     def _start_micro_worker(self) -> None:
-        if self._busy:
+        if self._busy or self.phase != "micro":
             return
         self._set_busy(True)
         self.micro_worker = self.run_worker(self._micro_session(), exclusive=True)
@@ -472,6 +581,7 @@ class OrchestrationApp(App):
             self.write(f"[red]{escape(msg)}[/red]")
             await self.push_screen_wait(MessageScreen(msg, [("close", "Đóng")]))
         finally:
+            self._stop_activity()
             self._reload_table()
             self._refresh_usage_title()
             self._set_busy(False)
