@@ -1,13 +1,9 @@
-"""Gom đầu vào cho Requirement Analyzer bằng code (không qua model), chỉ phần liên quan tới task để tiết kiệm token.
+"""Gom đầu vào cho Requirement Analyzer bằng code (không qua model), dùng chung chuẩn cắt lát với project_manager.
 
 - select_task: lấy task theo id trong tasks.json (+ tên các task nó phụ thuộc).
-- spec_context: từ id AC (và FR/feature/EC/NFR) của task tra ngược trong ba_spec.json sang FR, chức năng, quy tắc
-  nghiệp vụ, trường hợp biên, user flow; kèm NFR, tích hợp ngoài, giả định, câu hỏi mở của các chức năng đó (hoặc toàn
-  cục), thực thể chính và ràng buộc. Id không có trong spec thì báo lỗi rõ.
-- architecture_outline: mục lục của solution_architecture.md (tiêu đề + số dòng). Agent dựa vào đó để tự đọc đúng
-  mục bằng tool read_file/read_files, không gửi nguyên file.
-- rubric_text: phần chấm điểm của rubric (mục 2-7), bỏ phần mở đầu và tài liệu tham khảo.
-- prompt_with_rubric / prompt_in_sync: ghép rubric vào cuối prompt của role (system prompt) và kiểm còn khớp.
+- build_ra_context: kiểm tra mọi id BA/SA mà task trỏ tới, gọi project_manager.build_context_slice rồi tách thành
+  (spec_context, architecture_context) gửi thẳng ở lượt gọi LLM duy nhất.
+- rubric_text / prompt_with_rubric / prompt_in_sync / sync_prompt: đồng bộ rubric mục 2-7 vào system prompt.
 """
 
 import re
@@ -15,9 +11,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .contracts import RUBRIC_MARKER, TaskInput
+from raac.pre_executor.flows.project_manager import build_context_slice
 
-HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+from .contracts import RUBRIC_MARKER, TaskInput
 
 
 class ContextError(ValueError):
@@ -40,12 +36,6 @@ def select_task(tasks_data: dict | list, task_id: str) -> tuple[TaskInput, list[
     return task, dependencies
 
 
-def _scoped(items, features: set[str]) -> list:
-    """Mục toàn cục (feature_ids rỗng hoặc chuỗi) hoặc gắn với một chức năng của task."""
-    return [item for item in items or []
-            if not isinstance(item, dict) or not item.get("feature_ids") or features & set(item["feature_ids"])]
-
-
 def entity_ids(architecture: dict | None, task: TaskInput) -> set[str] | None:
     """ENT-n mà task chạm: theo data model của task (entity_ids), không ra gì thì theo module (owns_entities).
     None khi không có kiến trúc dạng json: khi đó gửi mọi thực thể."""
@@ -59,64 +49,71 @@ def entity_ids(architecture: dict | None, task: TaskInput) -> set[str] | None:
                      for eid in module.get("owns_entities", [])}
 
 
-def spec_context(spec: dict, task: TaskInput, entities: set[str] | None = None) -> dict:
-    """Phần của ba_spec.json liên quan tới task: chỉ FR/AC task phụ trách và chức năng của chúng.
-    NFR: các NFR task trỏ tới và NFR gắn với chức năng của task (NFR toàn hệ thống đã được PM chọn vào nfr_ids
-    nếu cần). Thực thể: chỉ các ENT task chạm qua data model/module (entities), hoặc tất cả khi không biết."""
-    requirements = {fr["id"]: fr for fr in spec.get("functional_requirements", [])}
-    owner = {ac["id"]: fr_id for fr_id, fr in requirements.items() for ac in fr.get("acceptance_criteria", [])}
-    known = {"AC": set(owner), "FR": set(requirements),
-             "feature": {f["id"] for f in spec.get("features", [])},
-             "EC": {c["id"] for c in spec.get("edge_cases", [])},
-             "NFR": {n["id"] for n in spec.get("non_functional_requirements", [])}}
+def build_ra_context(ba_spec: dict, sa_data: dict, task: TaskInput, *,
+                     include_security: bool = False) -> tuple[dict, dict]:
+    """Kiểm tra id BA/SA rồi dùng chung build_context_slice của PM để tạo (spec_context, architecture_context)."""
+    requirements = {fr["id"]: fr for fr in ba_spec.get("functional_requirements", [])}
+    ac_ids = {ac["id"] for fr in requirements.values() for ac in fr.get("acceptance_criteria", [])}
+    ba_known = {
+        "AC": ac_ids,
+        "FR": set(requirements),
+        "feature": {f["id"] for f in ba_spec.get("features", [])},
+        "EC": {c["id"] for c in ba_spec.get("edge_cases", [])},
+        "NFR": {n["id"] for n in ba_spec.get("non_functional_requirements", [])},
+    }
     for label, ids in (("AC", task.acceptance_criteria_ids), ("FR", task.fr_ids), ("feature", task.feature_ids),
                        ("EC", task.edge_case_ids), ("NFR", task.nfr_ids)):
-        unknown = [item for item in ids if item not in known[label]]
+        unknown = [item for item in ids if item not in ba_known[label]]
         if unknown:
             raise ContextError(f"Task {task.id} trỏ tới {label} không có trong ba_spec.json: {', '.join(unknown)}")
 
-    wanted = set(task.acceptance_criteria_ids)
-    fr_ids = list(dict.fromkeys([*(owner[ac] for ac in task.acceptance_criteria_ids), *task.fr_ids]))
-    selected = []
-    for fr_id in fr_ids:
-        fr = requirements[fr_id]
-        mine = [ac for ac in fr.get("acceptance_criteria", []) if ac["id"] in wanted]
-        selected.append({**fr, "acceptance_criteria": mine or fr.get("acceptance_criteria", [])})
-    features = {fr["feature_id"] for fr in selected} | set(task.feature_ids)
-    edge_ids, nfr_ids = set(task.edge_case_ids), set(task.nfr_ids)
-    return {
-        "features": [f for f in spec.get("features", []) if f.get("id") in features],
-        "functional_requirements": selected,
-        "business_rules": [r for r in spec.get("business_rules", []) if r.get("feature_id") in features],
-        "edge_cases": [c for c in spec.get("edge_cases", [])
-                       if c.get("id") in edge_ids or c.get("feature_id") in features],
-        "user_flows": [{"id": u["id"], "name": u.get("name", ""), "feature_ids": u.get("feature_ids", [])}
-                       for u in spec.get("user_flows", []) if features & set(u.get("feature_ids", []))],
-        "non_functional_requirements": [n for n in spec.get("non_functional_requirements", [])
-                                        if n.get("id") in nfr_ids or features & set(n.get("feature_ids") or [])],
-        "external_integrations": _scoped(spec.get("external_integrations"), features),
-        "key_entities": [e for e in spec.get("key_entities", [])
-                         if entities is None or e.get("id") in entities or e.get("name") in entities],
-        "constraints": spec.get("constraints", []),
-        "assumptions": _scoped(spec.get("assumptions"), features),
-        "open_questions": _scoped(spec.get("open_questions"), features),
+    sa_known = {
+        "module": {m["id"] for m in sa_data.get("modules", [])},
+        "API": {a["id"] for a in sa_data.get("api_contracts", [])},
+        "data model": {d["id"] for d in sa_data.get("data_models", [])},
+        "constraint": {c["id"] for c in sa_data.get("global_constraints", [])},
     }
+    for label, ids in (("module", task.module_ids), ("API", task.api_contract_ids),
+                       ("data model", task.data_model_ids), ("constraint", task.constraint_ids)):
+        unknown = [item for item in ids if item not in sa_known[label]]
+        if unknown:
+            raise ContextError(
+                f"Task {task.id} trỏ tới {label} không có trong solution_architecture.json: {', '.join(unknown)}"
+            )
 
-
-def architecture_outline(text: str) -> list[dict]:
-    """[{line, level, title}] của mọi tiêu đề Markdown (bỏ qua khối code), để agent đọc đúng khoảng dòng."""
-    outline, fenced = [], False
-    for number, line in enumerate(text.splitlines(), start=1):
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-            continue
-        match = None if fenced else HEADING.match(line)
-        if match:
-            outline.append({"line": number, "level": len(match.group(1)), "title": match.group(2)})
-    total = len(text.splitlines())
-    for index, item in enumerate(outline):  # mỗi mục kéo dài tới tiêu đề kế tiếp
-        item["end_line"] = (outline[index + 1]["line"] - 1) if index + 1 < len(outline) else total
-    return outline
+    sliced = build_context_slice(task.model_dump(), ba_spec, sa_data)
+    features = {f["id"] for f in sliced["features"]} | {fr["feature_id"] for fr in sliced["functional_requirements"]}
+    entities = entity_ids(sa_data, task)
+    spec_context = {
+        "features": sliced["features"],
+        "functional_requirements": sliced["functional_requirements"],
+        "business_rules": sliced["business_rules"],
+        "edge_cases": sliced["edge_cases"],
+        "user_flows": [{"id": u["id"], "name": u.get("name", ""), "feature_ids": u.get("feature_ids", [])}
+                       for u in ba_spec.get("user_flows", []) if features & set(u.get("feature_ids", []))],
+        "non_functional_requirements": sliced["non_functional_requirements"],
+        "external_integrations": sliced["external_integrations"],
+        "key_entities": [e for e in ba_spec.get("key_entities", [])
+                         if entities is None or e.get("id") in entities or e.get("name") in entities],
+        "constraints": ba_spec.get("constraints", []),
+        "assumptions": sliced["relevant_assumptions"],
+        "open_questions": sliced["relevant_open_questions"],
+    }
+    security = sliced["security_architecture"]
+    if security is None and include_security:
+        security = sa_data.get("security_architecture") or None
+    architecture_context = {
+        "summary": sa_data.get("summary", ""),
+        "tech_stack": sa_data.get("tech_stack", {}),
+        "runtime_contract": sa_data.get("runtime_contract", {}),
+        "modules": sliced["modules"],
+        "data_models": sliced["data_models"],
+        "api_contracts": sliced["api_contracts"],
+        "global_constraints": sliced["global_constraints"],
+        "security_architecture": security,
+        "decisions": sa_data.get("decisions", []),
+    }
+    return spec_context, architecture_context
 
 
 def rubric_text(path: Path) -> str:

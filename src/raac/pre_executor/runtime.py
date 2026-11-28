@@ -32,6 +32,7 @@ class FlowRuntime:
     runner: object
     client: object
     flow: str = ""
+    level: str = "PRE"
     usage_baseline: dict | None = None  # token đã có của run trước lần chạy này
     replaced_run_id: str | None = None  # run cũ bị bỏ vì dừng giữa chừng
 
@@ -48,11 +49,11 @@ class FlowRuntime:
 
     def note(self, event: str, **data) -> None:
         """Ghi một sự kiện của flow (vd. vi phạm luật, chạy lại) vào cùng trace để show-log/TUI thấy."""
-        self.client.trace.emit({"run_id": self.run_id, "task_id": self.task_id, "level": "PRE"}, event=event, **data)
+        self.client.trace.emit({"run_id": self.run_id, "task_id": self.task_id, "level": self.level}, event=event, **data)
 
     async def aclose(self, *, status: str = "completed") -> None:
         try:
-            self.client.trace.emit({"run_id": self.run_id, "task_id": self.task_id, "level": "PRE"},
+            self.client.trace.emit({"run_id": self.run_id, "task_id": self.task_id, "level": self.level},
                                    event="flow_completed", flow=self.flow, status=status, usage=self.usage())
         finally:
             await self.client.aclose()
@@ -68,6 +69,9 @@ async def _deny(request):
 async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: str | None = None,
                        approval_handler=None, stream: bool = True, event_handler=None,
                        run_id: str | None = None, usage_baseline: dict | None = None,
+                       level: str = "PRE", topology: str = "pre_executor",
+                       extra_config_paths: tuple[Path, ...] = (),
+                       extra_effective: dict | None = None,
                        project: Path = PROJECT, registry_dir: Path | None = None, results_dir: Path | None = None,
                        llm_config=None, transport=None) -> FlowRuntime:
     """Các tham số sau dấu * (trừ approval_handler/stream) chỉ để test thay hạ tầng thật."""
@@ -109,12 +113,16 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     task_id = "task-" + hashlib.sha256(request_text.encode("utf-8")).hexdigest()[:16]
     log_path = results / run_id / "llm.jsonl"
     continuing = log_path.is_file()
-    effective = {"llm": llm_config.model_dump(), "level": "PRE", "flow": flow, "stream": stream, "model": model,
+    effective = {"llm": llm_config.model_dump(), "level": level, "flow": flow, "stream": stream, "model": model,
                  "execution": policy.model_dump(), "context": context_policy.model_dump(),
-                 "memory": memory_policy.model_dump(), "token_limit": harness["token_limit"]}
-    provenance = collect_provenance(project, registry, [llm_path, harness_path, project / "configs/pre_executor.yaml"]
-                                    if (project / "configs/pre_executor.yaml").is_file() else [llm_path, harness_path],
-                                    effective)
+                 "memory": memory_policy.model_dump(), "token_limit": harness["token_limit"],
+                 **(extra_effective or {})}
+    candidates = [llm_path, harness_path]
+    if level == "PRE":
+        candidates.append(project / "configs/pre_executor.yaml")
+    candidates.extend(Path(path) for path in extra_config_paths)
+    config_paths = list(dict.fromkeys(path for path in candidates if path.is_file()))
+    provenance = collect_provenance(project, registry, config_paths, effective)
     provenance["workspace"] = {"mode": "in_place", "repo_dir": str(workspace_tools.root)}
 
     client = LLMClient(llm_config, log_path=log_path, transport=transport, trace_content=harness["trace_content"],
@@ -125,12 +133,12 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     runner = AgentRunner(registry, client, tools, provenance=provenance, token_limit=harness["token_limit"],
                          context_policy=context_policy, memory_policy=memory_policy, auto_approve=False,
                          approval_handler=approval_handler or _deny, approval_tools=APPROVAL_TOOLS)
-    context = {"run_id": run_id, "task_id": task_id, "level": "PRE"}
+    context = {"run_id": run_id, "task_id": task_id, "level": level}
     if continuing:
         runner._restore_trace_sequence()  # nối tiếp số thứ tự sự kiện của log đã có
     else:
-        client.trace.emit(context, event="run_started", decision={"topology": "pre_executor"},
+        client.trace.emit(context, event="run_started", decision={"topology": topology},
                           workspace=provenance["workspace"])
     client.trace.emit(context, event="flow_started", flow=flow, replaced_run_id=replaced)
     return FlowRuntime(run_id=run_id, task_id=task_id, log_path=log_path, runner=runner, client=client, flow=flow,
-                       usage_baseline=usage_baseline, replaced_run_id=replaced)
+                       level=level, usage_baseline=usage_baseline, replaced_run_id=replaced)
