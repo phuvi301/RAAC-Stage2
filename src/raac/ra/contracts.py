@@ -7,8 +7,7 @@
 
 Đầu ra (role RequirementAnalyzer, mỗi task một mục trong requirement_profile.json):
 - RequirementProfileOutput: complexity, testability, security, architecture_impact (mỗi trục AxisScore:
-  score 1-5, factors lấy từ bảng "Các yếu tố đánh giá" của trục đó trong rubric, evidence, confidence);
-  architecture_sections_read (các mục của solution_architecture.md agent đã đọc để lấy bằng chứng); summary.
+  score 1-5, factors lấy từ bảng "Các yếu tố đánh giá" của trục đó trong rubric, evidence, confidence); summary.
 """
 
 from typing import Annotated
@@ -88,7 +87,6 @@ class RequirementProfileOutput(Strict):
     testability: AxisScore
     security: AxisScore
     architecture_impact: AxisScore
-    architecture_sections_read: list[str] = Field(default_factory=list)  # tiêu đề mục của solution_architecture.md đã đọc
     summary: str = ""
 
 

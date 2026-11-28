@@ -1,13 +1,11 @@
-"""Chấm Requirement Profile (C, T, S, A) cho một task người dùng chọn chạy vào MAS.
+"""Chấm Requirement Profile (C, T, S, A) cho một task đã duyệt ở Tầng Macro.
 
-Vào:  tasks.json của project_manager (task + tên các task phụ thuộc), phần liên quan của ba_spec.json (gom bằng
-      code), mục lục solution_architecture.md (agent tự đọc đúng mục bằng read_file/read_files của harness).
-      Rubric nằm sẵn trong system prompt của role (xem contracts.PROMPT_FILE), không gửi trong artifacts.
+Vào:  tasks.json, ba_spec.json, solution_architecture.json trong .raac/pre_executor/ (đã duyệt đủ mọi flow Macro).
+      Code gom spec_context và architecture_context gửi thẳng ở lượt gọi LLM duy nhất; rubric nằm trong system prompt.
 Ra:   một mục trong <workspace>/.raac/ra/requirement_profile.json (+ requirement_profile.md).
-Luật cứng (sai thì gửi lại agent kèm lỗi): factors của mỗi trục chỉ lấy từ bảng yếu tố của trục đó;
-      có solution_architecture.md thì phải ghi các mục đã đọc và các mục đó có thật trong mục lục.
+Luật cứng (sai thì gửi lại agent kèm lỗi): factors của mỗi trục chỉ lấy từ bảng yếu tố của trục đó.
 Tín hiệu mềm (không chặn, ghi vào `checks` để người xem lại): weak phrase / thiếu metric mà T thấp; từ khóa bảo mật
-      mà S = 1; dấu hiệu đổi API/schema/hạ tầng mà A = 1.
+      mà S = 1; dấu hiệu đổi kiến trúc hoặc có API/DM trên task mà A = 1.
 """
 
 import hashlib
@@ -15,16 +13,19 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
+from raac.pre_executor import gate
+from raac.pre_executor.artifacts import FLOWS
 from raac.pre_executor.flows.base import run_role
+from raac.pre_executor.runtime import PROJECT
 
-from .context import architecture_outline, entity_ids, select_task, spec_context
-from .contracts import AXES, AXIS_FACTORS, RUBRIC_VERSION, RequirementProfileOutput
+from .context import build_ra_context, select_task
+from .contracts import AXES, AXIS_FACTORS, PROMPT_FILE, RUBRIC_VERSION, RequirementProfileOutput
 from .render import render_profiles
 
 FLOW = "analyze"
 ROLE = "RequirementAnalyzer"
-ARCHITECTURE = "solution_architecture.md"
 SPEC = "ba_spec.json"
 ARCHITECTURE_DATA = "solution_architecture.json"
 # Task không có AC theo thiết kế của PM: tín hiệu "thiếu AC" không áp dụng.
@@ -46,32 +47,55 @@ def _sha(data) -> str:
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def check_against(outline: list[dict]):
-    titles = {item["title"] for item in outline}
+def _task_spec_text(task, spec_ctx: dict) -> str:
+    return " ".join([
+        task.title,
+        task.goal,
+        task.verification_scope,
+        task.integration_notes,
+        *(f"{ac['given']} {ac['when']} {ac['then']}" for fr in spec_ctx["functional_requirements"]
+          for ac in fr.get("acceptance_criteria", [])),
+    ])
 
+
+def require_macro_approved(sources) -> None:
+    for flow in FLOWS:
+        current = gate.state(sources, flow)
+        if current != "approved":
+            raise gate.GateError(f"Cần duyệt flow {flow} trước khi chạy Requirement Analyzer (hiện: {current})")
+
+
+def _load_context(sources, task_id: str) -> tuple:
+    tasks = sources.read_json("tasks.json")
+    spec = sources.read_json(SPEC)
+    sa_data = sources.read_json(ARCHITECTURE_DATA)
+    if tasks is None:
+        raise ValueError(f"Chưa có tasks.json trong {sources.folder} (chạy flow project_manager trước)")
+    if spec is None:
+        raise ValueError(f"Chưa có {SPEC} trong {sources.folder} (chạy flow business_analyst trước)")
+    if sa_data is None:
+        raise ValueError(f"Chưa có {ARCHITECTURE_DATA} trong {sources.folder} (chạy flow solution_architect trước)")
+    task, dependencies = select_task(tasks, task_id)
+    spec_ctx, arch_ctx = build_ra_context(spec, sa_data, task)
+    if arch_ctx["security_architecture"] is None and SECURITY_WORDS.search(_task_spec_text(task, spec_ctx)):
+        spec_ctx, arch_ctx = build_ra_context(spec, sa_data, task, include_security=True)
+    return task, dependencies, spec_ctx, arch_ctx
+
+
+def check_against():
     def check(output: RequirementProfileOutput) -> list[str]:
         problems = []
         for axis in AXES:
             wrong = [f for f in getattr(output, axis).factors if f not in AXIS_FACTORS[axis]]
             if wrong:
                 problems.append(f"{axis}.factors {wrong} are not {axis} factors; use only {list(AXIS_FACTORS[axis])}")
-        if outline:
-            if not output.architecture_sections_read:
-                problems.append("read the relevant sections of the architecture document with read_file/read_files and list "
-                                "their headings in architecture_sections_read")
-            unknown = [s for s in output.architecture_sections_read if s not in titles]
-            if unknown:
-                problems.append(f"architecture_sections_read {unknown} are not headings of the architecture document; "
-                                "copy headings exactly from architecture_outline")
         return problems
     return check
 
 
 def soft_checks(output: RequirementProfileOutput, task, context: dict) -> list[str]:
     """Tín hiệu bằng code để người xem lại; không ép điểm vì rubric là phán đoán."""
-    text = " ".join([task.title, task.goal, task.verification_scope,
-                     *(f"{ac['given']} {ac['when']} {ac['then']}" for fr in context["functional_requirements"]
-                       for ac in fr.get("acceptance_criteria", []))])
+    text = _task_spec_text(task, context)
     notes = []
     weak = sorted({m.group(0).lower() for m in WEAK_PHRASES.finditer(text)})
     if weak and output.testability.score <= 2:
@@ -82,31 +106,37 @@ def soft_checks(output: RequirementProfileOutput, task, context: dict) -> list[s
     security = sorted({m.group(0).lower() for m in SECURITY_WORDS.finditer(text)})
     if security and output.security.score == 1:
         notes.append(f"security 1 nhưng có từ khóa bảo mật: {', '.join(security)}")
-    architecture = sorted({m.group(0).lower() for m in ARCHITECTURE_WORDS.finditer(" ".join([text, *task.target_paths, *task.api_contract_ids, *task.data_model_ids]))})
-    if architecture and output.architecture_impact.score == 1:
-        notes.append(f"architecture_impact 1 nhưng có dấu hiệu đổi kiến trúc: {', '.join(architecture)}")
+    arch_words = sorted({m.group(0).lower() for m in ARCHITECTURE_WORDS.finditer(
+        " ".join([text, *task.target_paths, *task.api_contract_ids, *task.data_model_ids]))})
+    arch_refs = [*task.api_contract_ids, *task.data_model_ids]
+    if (arch_words or arch_refs) and output.architecture_impact.score == 1:
+        notes.append(f"architecture_impact 1 nhưng có dấu hiệu đổi kiến trúc: {', '.join([*arch_words, *arch_refs])}")
     return notes
 
 
-async def run(sources, store, runtime, config, task_id: str) -> dict:
-    """sources: Artifacts của pre_executor (tasks.json, ba_spec.json, solution_architecture.md);
+def _input_hashes(task, spec_ctx: dict, arch_ctx: dict, prompt_path: Path | None = None) -> dict[str, str]:
+    prompt_file = Path(prompt_path) if prompt_path else (PROJECT / PROMPT_FILE)
+    prompt_text = prompt_file.read_text(encoding="utf-8-sig") if prompt_file.is_file() else ""
+    return {
+        "task": _sha(task.model_dump()),
+        "spec_context": _sha(spec_ctx),
+        "architecture_context": _sha(arch_ctx),
+        "rubric_version": RUBRIC_VERSION,
+        "prompt": _sha(prompt_text),
+    }
+
+
+async def run(sources, store, runtime, config, task_id: str, *, prompt_path: Path | None = None) -> dict:
+    """sources: Artifacts của pre_executor (tasks.json, ba_spec.json, solution_architecture.json);
     store: Artifacts của ra (requirement_profile.json)."""
-    tasks = sources.read_json("tasks.json")
-    spec = sources.read_json(SPEC)
-    if tasks is None:
-        raise ValueError(f"Chưa có tasks.json trong {sources.folder} (chạy flow project_manager trước)")
-    if spec is None:
-        raise ValueError(f"Chưa có {SPEC} trong {sources.folder} (chạy flow business_analyst trước)")
-    task, dependencies = select_task(tasks, task_id)
-    context = spec_context(spec, task, entity_ids(sources.read_json(ARCHITECTURE_DATA), task))
-    architecture = sources.read_text(ARCHITECTURE) or ""
-    outline = architecture_outline(architecture)
-    architecture_path = sources.path(ARCHITECTURE).relative_to(sources.workspace).as_posix() if architecture else None
+    require_macro_approved(sources)
+    task, dependencies, spec_ctx, arch_ctx = _load_context(sources, task_id)
 
     payload = {
-        "task": task.model_dump(), "dependencies": dependencies, "spec_context": context,
-        "architecture": ({"path": architecture_path, "total_lines": len(architecture.splitlines()),
-                          "outline": outline} if architecture else None),
+        "task": task.model_dump(),
+        "dependencies": dependencies,
+        "spec_context": spec_ctx,
+        "architecture_context": arch_ctx,
         "axis_factors": {axis: list(factors) for axis, factors in AXIS_FACTORS.items()},
         "rubric_version": RUBRIC_VERSION,
     }
@@ -114,15 +144,14 @@ async def run(sources, store, runtime, config, task_id: str) -> dict:
     # này (đầu vào có thể đã đổi), vào previous_attempt; các lần chạy lại vì vi phạm luật trong lần này vẫn dùng chung.
     attempt_id = uuid.uuid4().hex[:8]
     output = await run_role(runtime, f"{FLOW}:{task_id}:{attempt_id}", ROLE, RequirementProfileOutput, payload,
-                            check_against(outline),
-                            retries=config.max_flow_retries)
+                            check_against(), retries=config.max_flow_retries, level="RA")
     entry = {
         "task_id": task_id,
         **output.model_dump(),
         "profile": [getattr(output, axis).score for axis in AXES],
-        "checks": soft_checks(output, task, context),
+        "checks": soft_checks(output, task, spec_ctx),
         "rubric_version": RUBRIC_VERSION, "run_id": runtime.run_id,
-        "inputs": {"task": _sha(task.model_dump()), "spec_context": _sha(context), "architecture": _sha(architecture)},
+        "inputs": _input_hashes(task, spec_ctx, arch_ctx, prompt_path=prompt_path),
         "analyzed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "human": None,  # điểm người sửa (nếu có) để đối chiếu với analyzer
     }
@@ -134,19 +163,15 @@ async def run(sources, store, runtime, config, task_id: str) -> dict:
     return {"status": "done", "run_id": runtime.run_id, "path": str(store.path("requirement_profile.json")),
             "profile": profile, "checks": entry["checks"],
             "message": (f"{task_id}: (C={profile[0]}, T={profile[1]}, S={profile[2]}, A={profile[3]})"
-                        + (f" · đã đọc kiến trúc: {', '.join(output.architecture_sections_read)}"
-                           if output.architecture_sections_read else "")
                         + (f"\n  Cần xem lại: " + "; ".join(entry["checks"]) if entry["checks"] else "")
                         + f"\n  Kết quả: {store.path('requirement_profile.json')} (đọc: {path})")}
 
 
-def stale(sources, entry: dict, task_id: str) -> bool:
-    """Đầu vào (task, phần spec liên quan, solution_architecture.md) đã đổi kể từ lần chấm."""
+def stale(sources, entry: dict, task_id: str, *, prompt_path: Path | None = None) -> bool:
+    """Đầu vào (Macro gate, task, spec_context, architecture_context, rubric_version, prompt) đã đổi kể từ lần chấm."""
     try:
-        task, _ = select_task(sources.read_json("tasks.json") or {}, task_id)
-        context = spec_context(sources.read_json(SPEC) or {}, task, entity_ids(sources.read_json(ARCHITECTURE_DATA), task))
-    except ValueError:
+        require_macro_approved(sources)
+        task, _, spec_ctx, arch_ctx = _load_context(sources, task_id)
+    except (ValueError, gate.GateError):
         return True
-    current = {"task": _sha(task.model_dump()), "spec_context": _sha(context),
-               "architecture": _sha(sources.read_text(ARCHITECTURE) or "")}
-    return current != entry.get("inputs")
+    return _input_hashes(task, spec_ctx, arch_ctx, prompt_path=prompt_path) != entry.get("inputs")
