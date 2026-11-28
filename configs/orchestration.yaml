@@ -1,0 +1,18 @@
+version: orchestration-v1
+# Model ghi đè cho orchestration; để trống = dùng mặc định của RA / từng role.
+model: ""
+controller:
+  version: raac-v1-rules
+  l1_max_axis: 2
+  l1_max_sum: 6
+  l3_min_max_axis: 4
+  l3_min_sum: 12
+  l3_topology: star
+  l3_hub_mode: llm
+snapshot:
+  max_tree_entries: 200
+  max_target_files: 30
+task_gate:
+  run_test_command: true
+  test_timeout_seconds: 120.0
+  max_output_tail_chars: 4000

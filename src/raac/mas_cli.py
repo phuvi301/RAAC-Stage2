@@ -277,14 +277,18 @@ async def terminal_approval(request):
                               ("invocation_id", "revision", "operation_id", "arguments_hash")}, approve=approved)
 
 
-async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False, event_handler=None, run_handler=None):
+async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
+                    event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
+                    max_review_rounds=None, max_dispatches=None):
     """Run one local request. No handler means process execution is denied."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
                                   ("invocation_id", "revision", "operation_id", "arguments_hash")}, approve=False)
     args = SimpleNamespace(command="run-local", workspace=str(workspace), prompt=requirement,
-                           topology=topology, level=level, model=None, base_url=None, max_rounds=None, stream=stream)
+                           topology=topology, level=level, model=model, base_url=None,
+                           hub=hub, max_rounds=max_rounds, max_review_rounds=max_review_rounds,
+                           max_dispatches=max_dispatches, stream=stream)
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 
