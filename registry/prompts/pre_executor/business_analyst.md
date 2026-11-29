@@ -37,10 +37,10 @@ Write:
 - `business_rules` (BR-1, ...): rules the system must enforce (limits, validations, state changes, calculations),
   each linked to one `feature_id`, using the names of the key entities.
 - `functional_requirements` (FR-1, ...): each linked to one `feature_id`, with a `priority`, and a `description`
-  written as one clear, testable obligation in the style of EARS, for example "The system must ...", "When a customer
-  ..., the system must ...". One behaviour per requirement. `acceptance_criteria` are named FR-n.AC1, FR-n.AC2, ...
-  and written as Given / When / Then scenarios with concrete data. Cover the normal case and the important failure
-  cases. Every feature needs at least one functional requirement.
+  written as one clear, testable obligation in the style of EARS (in Vietnamese, e.g., "Hệ thống phải ...", "Khi khách
+  hàng ..., hệ thống phải ..."). One behaviour per requirement. `acceptance_criteria` are named FR-n.AC1, FR-n.AC2, ...
+  and written as Given / When / Then scenarios in Vietnamese with concrete data. Cover the normal case and the
+  important failure cases. Every feature needs at least one functional requirement.
 - `edge_cases` (EC-1, ...): boundary and error situations, each linked to one `feature_id`, with the `situation` and
   the `expected` handling. Every high-priority feature needs at least one.
 - `constraints`, `out_of_scope`.
@@ -53,4 +53,10 @@ Write:
 Scope with `feature_ids`: for `non_functional_requirements`, `external_integrations`, `assumptions` and
 `open_questions`, list the features an item concerns (for example ["F-2", "F-3"]); leave it empty only when the item
 applies to the whole system. The Project Manager uses this to give each task only the context it needs.
-Use the language of the user's request. Return only the JSON object that matches the output schema.
+Language rule: write all specification content (summary, goals, feature names/descriptions, success criteria, entity
+descriptions/attributes, NFR descriptions/metrics, user flows, business rules, functional requirements, acceptance
+criteria, edge cases, constraints, assumptions, out_of_scope, open questions) consistently in natural Vietnamese.
+Keep JSON field names, schema enum values (`priority`, `category`), IDs (`F-1`, `FR-1.AC1`, `NFR-1`, ...), and
+standard technical/domain terms (e.g., API, webhook, OAuth, latency, SLA, CRUD, UI/UX, token, checkout) in English
+where natural; do not mix English sentences with Vietnamese sentences.
+Return only the JSON object that matches the output schema.

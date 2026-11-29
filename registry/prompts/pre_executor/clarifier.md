@@ -56,4 +56,8 @@ Each round:
 4. Set `complete` to true only when no category is `missing`; then ask nothing more unless something is still
    important. In the last round ask only what truly blocks the next steps.
 5. `summary`: two or three sentences on what you understand so far.
-Use the language of the user's request. Return only the JSON object that matches the output schema.
+Language rule: write all questions, options, `default_answer`, `why`, coverage `note`, and `summary` consistently in
+natural Vietnamese. Keep JSON field names, enum values (`category`, `status`), IDs (`Q1`, ...), and standard technical
+terms (e.g., web, CLI, API, OAuth, SSO, SLA, latency, UI/UX) in English where natural; do not mix English sentences
+with Vietnamese sentences.
+Return only the JSON object that matches the output schema.
