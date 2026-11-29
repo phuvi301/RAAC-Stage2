@@ -25,6 +25,18 @@ async def _wait_for_screen(pilot, screen_type, tries=80):
     raise AssertionError(f"{screen_type.__name__} did not appear (current: {type(pilot.app.screen).__name__})")
 
 
+def test_win32_ime_key_filter_allows_vietnamese_with_numlock_and_shift():
+    from raac.orchestration.tui import _should_skip_win32_key
+
+    # UniKey/EVKey sends vk=0 with NumLock (0x20), CapsLock (0x80), or Shift (0x10) active
+    assert _should_skip_win32_key("ệ", 0, 0x0020) is False
+    assert _should_skip_win32_key("Đ", 0, 0x0030) is False
+    assert _should_skip_win32_key("ư", 0, 0x00A0) is False
+    # Empty NUL and Ctrl/Alt + ASCII vk=0 are still skipped
+    assert _should_skip_win32_key("\x00", 0, 0x0020) is True
+    assert _should_skip_win32_key("a", 0, 0x0008) is True
+
+
 def test_tui_header_palette_button_prompt_toggle_and_completion_summary(tmp_path: Path):
     from textual.command import CommandPalette
     from textual.widgets import Button, Static
@@ -104,7 +116,8 @@ def test_tui_command_palette_does_not_crash_when_screen_pushes(tmp_path: Path):
         async with app.run_test() as pilot:
             await pilot.pause()
             app.action_command_palette()
-            await _wait_for_screen(pilot, CommandPalette)
+            palette = await _wait_for_screen(pilot, CommandPalette)
+            assert "screen--selection" in palette.COMPONENT_CLASSES
             # Calling again while palette is already in stack must not raise DuplicateIds
             app.action_command_palette()
             await pilot.pause()
@@ -141,6 +154,15 @@ def test_tui_shows_live_spinner_and_stream_progress_on_trace_events(tmp_path: Pa
             app.on_trace({"event": "llm_output_delta", "role": "BusinessAnalyst", "delta": "hello world"})
             await pilot.pause()
             assert "11 ký tự" in str(detail.render())
+
+            # Backslash + bracket in Windows tool args must not raise MarkupError in #micro-live
+            app.on_trace({
+                "event": "tool_call_started",
+                "role": "Coder",
+                "tool_name": "run_command",
+                "arguments": {"command": r"C:\repo\[/red] test"},
+            })
+            await pilot.pause()
 
             app._stop_activity("Done")
             await pilot.pause()

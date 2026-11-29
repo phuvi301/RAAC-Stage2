@@ -2,12 +2,12 @@
 
 import asyncio
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any, ClassVar
 
 import yaml
-from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
 from textual.command import CommandPalette
@@ -85,17 +85,102 @@ Screen {
     background: $background;
     color: $text;
 }
+RequestScreen, QuestionScreen, MessageScreen {
+    align: center middle;
+    background: $background;
+}
+RequestScreen Header, DraftScreen Header {
+    height: 2;
+    background: $surface;
+    color: $text;
+    border-bottom: solid $panel-lighten-2;
+}
 #dialog, #modal {
     background: $surface;
-    border: thick $primary;
+    border: round $panel-lighten-2;
+    padding: 1 2;
+}
+#dialog Label, #modal Label {
+    color: $text;
+    text-style: bold;
+    margin-bottom: 1;
+}
+#request {
+    height: 10;
+    background: $background;
+    color: $text;
+    border: round $panel-lighten-2;
+}
+#request:focus {
+    border: round $primary;
 }
 DraftScreen #draft {
     background: $background;
     border: round $panel-lighten-2;
 }
+DraftScreen #note, QuestionScreen #answer {
+    background: $background;
+    border: round $panel-lighten-2;
+}
+#dialog Button, #modal Button, DraftScreen .buttons Button {
+    height: 1;
+    min-width: 10;
+    padding: 0 2;
+    border: none;
+}
 ApprovalModal, TaskFailureModal { align: center middle; }
-#modal { width: 82%; max-width: 100; height: auto; padding: 1 2; }
+#modal { width: 82%; max-width: 100; height: auto; }
 #modal-body { max-height: 16; margin: 1 0; }
+
+CommandPalette {
+    background: $background 65%;
+}
+CommandPalette > Vertical {
+    margin-top: 2;
+    background: $surface;
+}
+CommandPalette #--input {
+    background: $surface;
+    border: round $panel-lighten-2;
+    padding: 0 1;
+}
+CommandPalette #--input.--list-visible {
+    border-bottom: solid $panel-lighten-2;
+}
+CommandPalette SearchIcon {
+    display: none;
+}
+CommandPalette CommandInput {
+    background: $surface;
+    color: $text;
+    border: none;
+}
+CommandPalette #--input Button {
+    height: 1;
+    min-width: 5;
+    border: none;
+    background: transparent;
+    color: $text-muted;
+}
+CommandPalette #--input Button:hover {
+    background: $boost;
+    color: $text;
+}
+CommandPalette #--results {
+    background: $surface;
+    border: round $panel-lighten-2;
+    border-top: none;
+}
+CommandPalette CommandList {
+    background: $surface;
+    color: $text;
+    border: none;
+}
+CommandPalette CommandList > .option-list--option-highlighted {
+    background: $boost;
+    color: $primary;
+    text-style: bold;
+}
 
 #swarm-header {
     dock: top;
@@ -329,6 +414,13 @@ def _load_token_limit() -> int:
         return 500_000
 
 
+class _SafeCommandPalette(CommandPalette):
+    """Tránh bug Textual 6.x: kéo chuột chọn chữ trong CommandPalette thiếu 'screen--selection'."""
+
+    ALLOW_SELECT = False
+    COMPONENT_CLASSES = CommandPalette.COMPONENT_CLASSES | {"screen--selection"}
+
+
 class ApprovalModal(ModalScreen[bool]):
     """Xác nhận chạy lệnh/Gate khi chế độ approval đang là manual."""
 
@@ -503,7 +595,7 @@ class OrchestrationApp(App):
                     with Horizontal(id="status-bar"):
                         yield LoadingIndicator(id="spinner")
                         yield Static("Chọn task hoặc bấm Chạy Micro để bắt đầu.", id="task-detail", markup=False)
-                    yield Static("", id="micro-live")
+                    yield Static("Chờ tín hiệu Micro agent...", id="micro-live", markup=False)
 
         with Vertical(id="session-log"):
             with Horizontal(id="prompt-bar"):
@@ -518,9 +610,9 @@ class OrchestrationApp(App):
         return self.screen_stack[0] if self.is_running and self.screen_stack else None
 
     def action_command_palette(self) -> None:
-        if any(isinstance(scr, CommandPalette) for scr in self.screen_stack):
+        if not self.use_command_palette or any(isinstance(scr, CommandPalette) for scr in self.screen_stack):
             return
-        super().action_command_palette()
+        self.push_screen(_SafeCommandPalette(id="--command-palette"))
 
     async def push_screen_wait(self, screen, *args, **kwargs):
         while self.is_running and isinstance(self.screen, CommandPalette):
@@ -629,7 +721,7 @@ class OrchestrationApp(App):
         screen.query_one("#micro-topology", Static).update(
             render_topology_diagram(lvl, topo, active_role=self.telemetry.active_role, palette=p)
         )
-        live_text = "\n".join(self._micro_lines[-4:]) if self._micro_lines else "[dim]Chờ tín hiệu Micro agent...[/dim]"
+        live_text = "\n".join(self._micro_lines[-4:]) if self._micro_lines else "Chờ tín hiệu Micro agent..."
         screen.query_one("#micro-live", Static).update(live_text)
 
     def _refresh_dashboard(self) -> None:
@@ -752,7 +844,7 @@ class OrchestrationApp(App):
         if line:
             self.write(line, tag=tag)
             if self.phase == "micro":
-                self._micro_lines.append(escape(line))
+                self._micro_lines.append(line)
                 self._micro_lines = self._micro_lines[-12:]
         self._refresh_dashboard()
 
@@ -1115,6 +1207,69 @@ class OrchestrationApp(App):
         self._refresh_dashboard()
 
 
+def _should_skip_win32_key(key: str, vk_code: int, ctrl_state: int) -> bool:
+    """Giữ nguyên ký tự Unicode từ bộ gõ tiếng Việt (UniKey/EVKey/Telex) kể cả khi bật NumLock/CapsLock/Shift."""
+    if not key or key == "\x00":
+        return True
+    # Chỉ bỏ qua sự kiện vk=0 khi giữ Ctrl/Alt (0x000F) kèm ký tự ASCII; không chặn ký tự Unicode (>=128).
+    return bool(vk_code == 0 and (ctrl_state & 0x000F) and ord(key) < 128)
+
+
+def _patch_windows_ime_input() -> None:
+    """Sửa bug Textual win32 EventMonitor làm rơi ký tự Unicode từ UniKey/EVKey khi NumLock/CapsLock bật."""
+    if sys.platform != "win32":
+        return
+    try:
+        from ctypes import byref, wintypes
+
+        from textual.drivers import win32
+    except Exception:  # noqa: BLE001 -- never break startup on non-standard environments
+        return
+    if getattr(win32.EventMonitor, "_raac_ime_patched", False):
+        return
+
+    class _ImeEventMonitor(win32.EventMonitor):
+        _raac_ime_patched = True
+
+        def run(self) -> None:
+            exit_requested = self.exit_event.is_set
+            parser = win32.XTermParser(debug=win32.constants.DEBUG)
+            try:
+                read_count = wintypes.DWORD(0)
+                h_in = win32.GetStdHandle(win32.STD_INPUT_HANDLE)
+                input_records = (win32.INPUT_RECORD * 1024)()
+                read_console = win32.KERNEL32.ReadConsoleInputW
+                keys: list[str] = []
+                while not exit_requested():
+                    for event in parser.tick():
+                        self.process_event(event)
+                    if win32.wait_for_handles([h_in], 100) is None:
+                        continue
+                    read_console(h_in, byref(input_records), 1024, byref(read_count))
+                    del keys[:]
+                    new_size = None
+                    for rec in input_records[: read_count.value]:
+                        if rec.EventType == 0x0001:
+                            ke = rec.Event.KeyEvent
+                            if ke.bKeyDown and not _should_skip_win32_key(
+                                ke.uChar.UnicodeChar, ke.wVirtualKeyCode, ke.dwControlKeyState
+                            ):
+                                keys.append(ke.uChar.UnicodeChar * max(1, ke.wRepeatCount))
+                        elif rec.EventType == 0x0004:
+                            size = rec.Event.WindowBufferSizeEvent.dwSize
+                            new_size = (size.X, size.Y)
+                    if keys:
+                        decoded = "".join(keys).encode("utf-16", "surrogatepass").decode("utf-16")
+                        for event in parser.feed(decoded):
+                            self.process_event(event)
+                    if new_size is not None:
+                        self.on_size_change(*new_size)
+            except Exception as error:  # noqa: BLE001 -- match Textual's EventMonitor error handling
+                self.app.log.error(f"EVENT MONITOR ERROR: {error}")
+
+    win32.EventMonitor = _ImeEventMonitor
+
+
 def run_tui(
     workspace: Path,
     *,
@@ -1122,6 +1277,7 @@ def run_tui(
     force_level: str | None = None,
     topology: str | None = None,
 ) -> int:
+    _patch_windows_ime_input()
     OrchestrationApp(
         workspace,
         model=model,

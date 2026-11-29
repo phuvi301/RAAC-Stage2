@@ -36,8 +36,9 @@ code may be incomplete or unrelated to the request; do not assume a problem or m
   test; choose its command, cwd and env explicitly.
 - Do not author execution evidence: the framework attaches the actual command and test observations and the revision
   hashes for the Tester and Reviewer.
-- Prefer read_files to inspect several files or ranges in one call, and batch related commands with run_commands
-  instead of spending a separate turn on every check.
+- Prefer read_files to inspect several files or ranges in one call, batch independent edit_file/replace_text calls in the
+  same turn (or use one apply_patch for related multi-file edits) instead of one file per turn, and batch related
+  commands with run_commands instead of spending a separate turn on every check.
 - Make the smallest change that satisfies the requirements. Do not refactor, reformat or rename unrelated code.
 - Follow the existing style and conventions of the repository.
 - Add or update tests when the plan asks for it.
