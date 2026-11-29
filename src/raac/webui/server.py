@@ -1,5 +1,5 @@
 """Web UI cục bộ cho cả chuỗi: pre_executor (clarify, business_analyst, solution_architect, project_manager) ->
-Requirement Analyzer (raac.ra) -> chạy task qua MAS (raac.micro).
+Requirement Analyzer (raac.ra) -> chạy task qua MAS (raac.orchestration).
 
 Chỉ nghe 127.0.0.1, kiểm Host như trace viewer của MAS. Không thêm dependency: http.server + HTML/JS tĩnh trong
 assets/. Mọi việc gọi model chạy nền qua JobRunner (mỗi lúc một việc); trình duyệt hỏi trạng thái định kỳ.
@@ -12,8 +12,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from raac.micro.requirement import render_requirement
-from raac.micro.task_run import LEVELS, MicroArtifacts, MicroError, run_task, status_rows
+from raac.orchestration import config as orch_cfg
+from raac.orchestration import runner as orch_runner
+from raac.orchestration.context import build_micro_prompt, snapshot_repo
+from raac.orchestration.controller import LevelDecision, decide
+from raac.orchestration.store import OrchestrationArtifacts, OrchestrationStateError
 from raac.pre_executor import cli as pe_cli
 from raac.pre_executor import gate
 from raac.pre_executor.artifacts import FLOWS, Artifacts
@@ -23,9 +26,11 @@ from raac.ra import analyze as ra_analyze
 from raac.ra import cli as ra_cli
 from raac.ra.contracts import AXES
 
+from . import envvars
 from .jobs import JobBusy, JobRunner
 from .mas_live import MasLive, handoffs, inputs
 
+LEVELS = ("auto", "L1", "L2", "L3")
 RESULTS = Path(__file__).resolve().parents[3] / "results"
 
 ASSETS = Path(__file__).with_name("assets")
@@ -43,24 +48,60 @@ class ApiError(ValueError):
         self.status = status
 
 
-def _micro_usage(progress: dict) -> dict:
+def _orch_usage(state) -> dict:
     """Token của các lần chạy MAS (mỗi task một hoặc nhiều run), tách khỏi token tầng Macro."""
     total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
-    for entry in progress.values():
-        for attempt in entry.get("attempts", []):
+    if not state:
+        return total
+    for rec in state.tasks.values():
+        for attempt in rec.attempts:
             for key in total:
-                total[key] += (attempt.get("usage") or {}).get(key) or 0
+                total[key] += (attempt.usage or {}).get(key) or 0
     return total
+
+
+def _attempt_view(attempt, changed_files: list[str]) -> dict:
+    gate_dict = attempt.gate_result or {}
+    skipped = gate_dict.get("summary") if gate_dict.get("status") == "skipped" else None
+    cmd = gate_dict.get("command")
+    return {
+        "level": (attempt.decision or {}).get("level") or "?",
+        "verdict": attempt.mas_verdict or attempt.mas_status or "?",
+        "run_id": attempt.mas_run_id,
+        "started_at": attempt.started_at,
+        "finished_at": attempt.finished_at or "",
+        "files_changed": changed_files,
+        "gate": {
+            "command": " ".join(cmd) if isinstance(cmd, list) else (cmd or ""),
+            "exit_code": gate_dict.get("exit_code"),
+            "passed": bool(gate_dict.get("passed", True)),
+            "skipped": skipped or (None if gate_dict else "no_gate"),
+            "output_tail": gate_dict.get("output_tail") or "",
+        },
+    }
+
+
+def _record_view(rec, handoff) -> dict | None:
+    if rec is None:
+        return None
+    changed = list(handoff.changed_files) if handoff else []
+    return {
+        "status": rec.status,
+        "level": (rec.decision or {}).get("level"),
+        "run_id": rec.mas_run_id,
+        "attempts": [_attempt_view(a, changed if a.mas_run_id == rec.mas_run_id else []) for a in rec.attempts],
+    }
 
 
 class WebState:
     """Workspace đang mở + việc nền + các trace viewer đã mở cho run MAS."""
 
-    def __init__(self, workspace: Path | None, *, mas=None, open_runtime=None):
+    def __init__(self, workspace: Path | None, *, mas=None, open_runtime=None, run_ra=None):
         self.workspace = Path(workspace).resolve() if workspace else None
         self.jobs = JobRunner()
         self.mas = mas  # thay MAS thật trong test
         self.open_runtime = open_runtime  # thay runtime thật trong test
+        self.run_ra = run_ra  # thay RA thật trong test
         self.trace_servers: dict[str, str] = {}
         self.live: dict[str, MasLive] = {}
 
@@ -78,12 +119,13 @@ class WebState:
         flows = {flow: {"state": gate.state(artifacts, flow), "usage": usage.get(flow),
                         "feedback": len(artifacts.feedback_history(flow))} for flow in FLOWS}
         profiles = (ra_cli.RaArtifacts(self.workspace).read_json("requirement_profile.json") or {}).get("profiles", {})
-        micro = (MicroArtifacts(self.workspace).read_json("progress.json") or {}).get("tasks", {})
+        state = OrchestrationArtifacts(self.workspace).load_state()
         job = self.jobs.current.snapshot(10 ** 9) if self.jobs.current else None
+        passed = sum(1 for r in state.tasks.values() if r.status == "passed") if state else 0
         return {"workspace": str(self.workspace), "request": artifacts.request(), "run_id": artifacts.run_id(),
                 "flows": flows, "usage_total": artifacts.usage_total(),
-                "ra_usage": ra_cli.RaArtifacts(self.workspace).usage_total(), "micro_usage": _micro_usage(micro),
-                "profiles_count": len(profiles), "micro_passed": sum(1 for e in micro.values() if e.get("status") == "passed"),
+                "ra_usage": ra_cli.RaArtifacts(self.workspace).usage_total(), "micro_usage": _orch_usage(state),
+                "profiles_count": len(profiles), "micro_passed": passed,
                 "task_count": len((artifacts.read_json("tasks.json") or {}).get("tasks", [])), "job": job}
 
     def clarify_view(self) -> dict:
@@ -104,17 +146,20 @@ class WebState:
         artifacts = self.artifacts()
         plan = artifacts.read_json("tasks.json") or {}
         profiles = (ra_cli.RaArtifacts(self.workspace).read_json("requirement_profile.json") or {}).get("profiles", {})
-        rows = {row["id"]: row for row in status_rows(self.workspace)}
+        state = OrchestrationArtifacts(self.workspace).load_state()
         items = []
         by_id = {task["id"]: task for task in plan.get("tasks", [])}
         for task_id in plan.get("execution_order") or list(by_id):
             task = by_id.get(task_id, {})
             entry = profiles.get(task_id)
+            rec = state.tasks.get(task_id) if state else None
+            micro_row = {"status": rec.status, "level": (rec.decision or {}).get("level"),
+                         "run_id": rec.mas_run_id} if rec and rec.status != "pending" else None
             items.append({"id": task_id, "title": task.get("title", ""), "kind": task.get("kind", ""),
                           "depends_on": task.get("depends_on", []),
                           "profile": entry and entry["profile"],
                           "stale": bool(entry) and ra_analyze.stale(artifacts, entry, task_id),
-                          "micro": rows.get(task_id)})
+                          "micro": micro_row})
         return {"state": gate.state(artifacts, "project_manager"), "tasks": items, "levels": list(LEVELS),
                 "summary": plan.get("summary", ""), "test_command": (plan.get("global_runtime_contract") or {}).get(
                     "test_command", "")}
@@ -127,11 +172,29 @@ class WebState:
             raise ApiError(f"Không có task {task_id}", 404)
         profile = ((ra_cli.RaArtifacts(self.workspace).read_json("requirement_profile.json") or {})
                    .get("profiles", {}).get(task_id))
-        progress = ((MicroArtifacts(self.workspace).read_json("progress.json") or {}).get("tasks", {}).get(task_id))
-        sent = MicroArtifacts(self.workspace).read_text(f"{task_id}/requirement.md")
-        preview = sent or render_requirement(task, plan, [])
+        store = OrchestrationArtifacts(self.workspace)
+        state = store.load_state()
+        rec = state.tasks.get(task_id) if state else None
+        handoff = store.load_handoffs([task_id])
+        progress = _record_view(rec, handoff[0] if handoff else None)
+        cfg = orch_cfg.load_config()
+        if rec and rec.decision:
+            decision = LevelDecision.model_validate(rec.decision)
+        elif profile and profile.get("profile"):
+            decision = decide(profile["profile"], cfg.controller)
+        else:
+            decision = LevelDecision(level="L2", profile=[2, 2, 2, 2], profile_max=2, profile_sum=8,
+                                     rule_matched="preview", rationale="Xem trước (chưa chấm RA)",
+                                     controller_version=cfg.controller.version)
+        snap = snapshot_repo(self.workspace, task.get("target_paths") or [],
+                             max_tree_entries=cfg.snapshot.max_tree_entries,
+                             max_target_files=cfg.snapshot.max_target_files)
+        dep_handoffs = store.load_handoffs(task.get("depends_on") or [])
+        preview = build_micro_prompt(task, plan, repo_snapshot=snap, dependency_handoffs=dep_handoffs,
+                                     decision=decision, profile_entry=profile)
         return {"task": {k: v for k, v in task.items() if k != "context_slice"}, "profile": profile,
-                "axes": list(AXES), "progress": progress, "requirement": preview, "requirement_sent": bool(sent)}
+                "axes": list(AXES), "progress": progress, "requirement": preview,
+                "requirement_sent": bool(rec and rec.attempts)}
 
     # ------------------------------------------------------------------ ghi / chạy
     def set_workspace(self, path: str) -> dict:
@@ -189,46 +252,70 @@ class WebState:
         return self.jobs.start("analyze", f"Chấm {task_id}", work).snapshot()
 
     def start_task(self, task_id: str | None, level: str, approve: str, force: bool, gate_enabled: bool) -> dict:
-        """Một task (task_id) hoặc cả chuỗi (task_id=None) ở level chọn thủ công L1/L2/L3."""
-        from raac.micro.task_run import run_all
-
+        """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1/L2/L3)."""
         workspace = self.workspace or self.artifacts().workspace
         if level not in LEVELS:
             raise ApiError(f"Level phải là một trong {', '.join(LEVELS)}")
-        from raac.micro import envvars
-
         missing = envvars.check(workspace)["missing"]
         if missing:  # báo ngay, người dùng điền ở khối "Biến môi trường bắt buộc" rồi chạy lại
             raise ApiError(f"Thiếu biến môi trường bắt buộc: {', '.join(missing)}. Điền ở khối Biến môi trường "
                            "bắt buộc (trang task) rồi chạy lại.")
-        label = f"MAS {level} · {task_id or 'cả chuỗi'}"
+        label = f"Orchestration {level} · {task_id or 'cả chuỗi'}"
+        force_level = None if level == "auto" else level
 
         async def work(job):
             job.log(f"▶ {label}" + (" · tự duyệt mọi lệnh" if approve == "all" else ""))
+            cfg = orch_cfg.load_config()
+            cfg.task_gate.run_test_command = gate_enabled
             mas = self.mas or self._mas_runner(job, approve)
-            options = {"force": force, "gate": gate_enabled}
 
-            def report(result):
-                attempt = result["attempt"]
-                job.log(f"{'✔ PASSED' if result['passed'] else '✖ FAILED'} {result['task_id']} ở {attempt['level']} · "
-                        f"verdict {attempt['verdict']} · run {attempt['run_id']} · {len(attempt['files_changed'])} file")
-                gate_info = attempt["gate"]
-                if gate_info.get("command"):
-                    job.log(f"Task Gate: {gate_info['command']} → mã {gate_info['exit_code']}")
-            if task_id is None:
-                results = await run_all(workspace, level=level, mas=mas, log=job.log, **options)
-                for result in results:
-                    report(result)
-                return {"tasks": [r["task_id"] for r in results], "passed": all(r["passed"] for r in results)}
-            result = await run_task(workspace, task_id, level, mas=mas, **options)
-            report(result)
-            return result
+            def on_event(event: dict) -> None:
+                kind, tid = event.get("event"), event.get("task_id", "")
+                if kind == "task_ra_started":
+                    job.log(f"[{tid}] Đang chấm Requirement Profile (C,T,S,A)...")
+                elif kind == "task_decided":
+                    dec = event["decision"]
+                    topo = f" ({dec['topology']})" if dec.get("topology") else ""
+                    job.log(f"[{tid}] Controller → {dec['level']}{topo}: {dec['rationale']}")
+                elif kind == "task_mas_started":
+                    job.log(f"[{tid}] Đang chạy MAS...")
+                elif kind == "task_gate_started":
+                    job.log(f"[{tid}] Đang chạy Task Gate...")
+                elif kind == "task_passed":
+                    job.log(f"✔ PASSED {tid} ở {event.get('level')} · run {event.get('mas_run_id')}")
+                elif kind == "task_failed":
+                    job.log(f"✖ FAILED {tid}: {event.get('error')}")
+
+            with envvars.exported(workspace):
+                if task_id is None:
+                    res = await orch_runner.run_pipeline(
+                        workspace, config=cfg, force_level=force_level, retry_failed=True,
+                        auto_approve=(approve == "all"),
+                        approval_handler=None if approve == "all" else job.approve,
+                        event_handler=job.on_trace, on_task_event=on_event,
+                        run_ra=self.run_ra, run_mas=mas,
+                    )
+                    return {"tasks": res["completed_tasks"], "passed": res["status"] == "completed", **res}
+
+                if not force:
+                    plan = self.artifacts().read_json("tasks.json") or {}
+                    task_obj = next((t for t in plan.get("tasks", []) if t.get("id") == task_id), None)
+                    state = OrchestrationArtifacts(workspace).load_state()
+                    for dep in (task_obj or {}).get("depends_on") or []:
+                        if not state or dep not in state.tasks or state.tasks[dep].status != "passed":
+                            raise ValueError(f"{task_id} phụ thuộc {dep} chưa passed (bật 'Cho chạy khi task phụ thuộc chưa passed' để bỏ qua)")
+
+                return await orch_runner.run_single_task(
+                    workspace, task_id, config=cfg, force_level=force_level,
+                    auto_approve=(approve == "all"),
+                    approval_handler=None if approve == "all" else job.approve,
+                    event_handler=job.on_trace, on_task_event=on_event,
+                    run_ra=self.run_ra, run_mas=mas,
+                )
         return self.jobs.start("task", label, work).snapshot()
 
     def _mas_runner(self, job, approve: str):
-        from types import SimpleNamespace
-
-        from raac.mas_cli import execute
+        from raac import mas_cli
 
         async def approve_all(request):
             from raac.harness.layer1_lifecycle import ApprovalDecision
@@ -236,14 +323,16 @@ class WebState:
             return ApprovalDecision(**{k: request[k] for k in ("invocation_id", "revision", "operation_id",
                                                                "arguments_hash")}, approve=True)
 
-        async def run(workspace, requirement, level, topology=None):
-            args = SimpleNamespace(command="run-local", workspace=str(workspace), prompt=requirement, level=level,
-                                   topology=topology, model=None, base_url=None, max_rounds=None, stream=True,
-                                   observe="none")
+        async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=True,
+                      event_handler=None, model=None, hub=None, **_kwargs):
             def started(info):  # MAS báo run_id/log/topology ngay khi bắt đầu: web vẽ graph trực tiếp
                 job.meta["run"] = {key: info.get(key) for key in ("run_id", "level", "topology")}
-            return await execute(args, approval_handler=approve_all if approve == "all" else job.approve,
-                                 return_record=True, event_handler=job.on_trace, run_handler=started)
+            return await mas_cli.run_local(
+                workspace, requirement, topology=topology,
+                approval_handler=approve_all if approve == "all" else (approval_handler or job.approve),
+                level=level, stream=True, event_handler=event_handler or job.on_trace,
+                run_handler=started, model=model, hub=hub,
+            )
         return run
 
     def mas_handoffs(self, run_id: str, agent: str) -> dict:
@@ -255,15 +344,11 @@ class WebState:
 
     def env_status(self) -> dict:
         """Biến môi trường bắt buộc của dự án: tên, file dùng, có/thiếu, có phải bí mật (không trả giá trị)."""
-        from raac.micro import envvars
-
         check = envvars.check(self.artifacts().workspace)
         return {**check, "secret": {name: envvars.is_secret(name) for name in check["required"]},
                 "dotenv": str(self.artifacts().workspace / ".env")}
 
     def save_env(self, values: dict) -> dict:
-        from raac.micro import envvars
-
         envvars.save_values(self.artifacts().workspace, {str(k): str(v) for k, v in (values or {}).items()})
         return self.env_status()
 
@@ -402,7 +487,7 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                 self.json(exc.status, {"error": str(exc)})
             except JobBusy as exc:
                 self.json(409, {"error": str(exc)})
-            except (ValueError, MicroError, gate.GateError) as exc:
+            except (ValueError, OrchestrationStateError, gate.GateError) as exc:
                 self.json(400, {"error": str(exc)})
             except OSError as exc:
                 self.json(500, {"error": f"{type(exc).__name__}: {exc}"})

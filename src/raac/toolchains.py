@@ -2,8 +2,7 @@
 
 Dùng ở hai chỗ:
 - pre_executor/solution_architect: đưa danh sách đã có vào đầu vào để SA ưu tiên phiên bản sẵn có.
-- raac.micro: trước mỗi task, ghép với global_runtime_contract (resolve) thành toolchain.json gồm đường dẫn,
-  biến môi trường và PATH cần thêm, để MAS Environment chỉ kiểm lại thay vì tự dò, và Task Gate chạy đúng môi trường.
+- webui: ghép với global_runtime_contract (resolve) để hiển thị trạng thái toolchain trên máy.
 
 Đường dẫn ở đây chỉ đúng trên máy này nên không ghi vào hợp đồng kiến trúc (solution_architecture.json).
 Ưu tiên đọc file (JDK `release`, tên jar maven-core) thay vì chạy lệnh; lệnh `--version` có timeout ngắn.

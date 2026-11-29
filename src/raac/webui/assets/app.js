@@ -302,7 +302,7 @@ async function renderTasks(view) {
   }
   const running = isRunning();
   const opts = app.runOptions;
-  const allLevel = h("select", { class: "small", title: "Level cho cả chuỗi" }, data.levels.map((l) => h("option", { value: l, selected: l === "L2" }, l)));
+  const allLevel = h("select", { class: "small", title: "Level cho cả chuỗi" }, data.levels.map((l) => h("option", { value: l, selected: l === "auto" }, l)));
   const optionBar = h("div", { class: "options" },
     h("label", {}, h("input", { type: "checkbox", checked: opts.approve === "all", onchange: (e) => { opts.approve = e.target.checked ? "all" : "ask"; } }), " Tự duyệt mọi lệnh của agent"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.gate, onchange: (e) => { opts.gate = e.target.checked; } }), " Task Gate (chạy ", h("code", {}, data.test_command || "test_command"), ")"),
@@ -314,7 +314,7 @@ async function renderTasks(view) {
   const rows = data.tasks.map((task) => {
     const micro = task.micro || {};
     const level = h("select", { class: "small", onclick: (e) => e.stopPropagation() },
-      data.levels.map((l) => h("option", { value: l, selected: (micro.level || "L2") === l }, l)));
+      data.levels.map((l) => h("option", { value: l, selected: (micro.level || "auto") === l }, l)));
     return h("tr", { class: app.selectedTask === task.id ? "sel" : "", onclick: () => { app.selectedTask = task.id; app.scrollToDetail = true; renderView(); } },
       h("td", {}, h("b", {}, task.id)),
       h("td", {}, task.title, h("div", { class: "muted", style: "font-size:12px" }, [task.kind, task.depends_on.length ? `sau ${task.depends_on.join(", ")}` : ""].filter(Boolean).join(" · "))),

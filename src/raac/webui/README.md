@@ -4,7 +4,7 @@ Giao diện web cục bộ cho cả chuỗi, thay cho việc gõ từng lệnh:
 
 ```
 Yêu cầu → làm rõ (clarify) → đặc tả nghiệp vụ (business_analyst) → kiến trúc (solution_architect)
-        → kế hoạch task (project_manager) → chấm task (Requirement Analyzer) → chạy task qua MAS (raac.micro)
+        → kế hoạch task (project_manager) → chấm task (Requirement Analyzer) → chạy task qua MAS (raac.orchestration)
 ```
 
 ## Chạy
@@ -60,7 +60,7 @@ Mỗi lúc chỉ chạy một việc. Kết quả vẫn ghi đúng các file nh�
 
 - `.raac/pre_executor/`
 - `.raac/ra/requirement_profile.json`
-- `.raac/micro/progress.json`
+- `.raac/orchestration/state.json`
 
 Vì vậy dùng web hay CLI xen kẽ đều được.
 

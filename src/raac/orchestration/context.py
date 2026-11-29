@@ -97,6 +97,7 @@ def build_micro_prompt(
         "api_contracts": ctx.get("api_contracts") or [],
         "data_models": ctx.get("data_models") or [],
         "modules": ctx.get("modules") or [],
+        "files": ctx.get("files") or [],
         "security_architecture": ctx.get("security_architecture"),
     }
     scoped_requirements = {
