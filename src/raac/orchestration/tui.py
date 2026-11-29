@@ -1,4 +1,4 @@
-"""Unified Macro -> Micro Textual TUI cho raac.orchestration."""
+"""Unified Swarm Orchestrator Textual TUI cho raac.orchestration (Macro -> RA -> Micro)."""
 
 import asyncio
 import json
@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, ClassVar
 
+import yaml
 from rich.markup import escape
 from textual import on
 from textual.app import App, ComposeResult
@@ -16,7 +17,6 @@ from textual.widgets import (
     Button,
     DataTable,
     Footer,
-    Header,
     Label,
     LoadingIndicator,
     RichLog,
@@ -31,9 +31,8 @@ from raac.pre_executor import gate as macro_gate
 from raac.pre_executor.artifacts import FLOWS, Artifacts
 from raac.pre_executor.flows import clarify as clarify_flow
 from raac.pre_executor.render import CATEGORY_LABELS, STATUS_LABELS
-from raac.pre_executor.tui import (
-    CSS as PRE_CSS,
-)
+from raac.pre_executor.runtime import PROJECT
+from raac.pre_executor.tui import CSS as PRE_CSS
 from raac.pre_executor.tui import (
     DRAFT_FLOWS,
     DRAFT_TITLES,
@@ -48,6 +47,17 @@ from raac.tui.state import redactor
 from . import config as cfg_mod
 from . import runner
 from .store import OrchestrationArtifacts, macro_only_usage
+from .tui_view import (
+    TuiTelemetry,
+    format_elapsed,
+    format_log_line,
+    format_tokens,
+    render_collab_divider,
+    render_four_axis_profile,
+    render_phase_badge,
+    render_topology_diagram,
+    resolve_palette,
+)
 
 FORCE_LEVEL_CHOICES = [
     ("Auto (RAAC v1)", "auto"),
@@ -57,22 +67,266 @@ FORCE_LEVEL_CHOICES = [
 ]
 APPROVAL_MODE_CHOICES = [
     ("Ask each time", "manual"),
-    ("Auto approve (Full access)", "auto"),
+    ("Auto approve", "auto"),
 ]
 
 CSS = PRE_CSS + """
+* {
+    scrollbar-size: 1 1;
+    scrollbar-color: $panel-lighten-2 45%;
+    scrollbar-color-hover: $primary 75%;
+    scrollbar-color-active: $primary;
+    scrollbar-background: transparent;
+    scrollbar-background-hover: transparent;
+    scrollbar-background-active: transparent;
+    scrollbar-corner-color: transparent;
+}
+Screen {
+    background: $background;
+    color: $text;
+}
+#dialog, #modal {
+    background: $surface;
+    border: thick $primary;
+}
+DraftScreen #draft {
+    background: $background;
+    border: round $panel-lighten-2;
+}
 ApprovalModal, TaskFailureModal { align: center middle; }
-#modal { width: 82%; max-width: 100; height: auto; border: thick $primary; padding: 1 2; background: $surface; }
+#modal { width: 82%; max-width: 100; height: auto; padding: 1 2; }
 #modal-body { max-height: 16; margin: 1 0; }
-.controls { height: auto; margin: 0 1; }
-.controls Select { width: 26; margin-right: 1; }
-.controls Button { margin-right: 1; }
-#tasks { height: 10; margin: 0 1; }
-#status-bar { height: 1; margin: 0 1; }
-#spinner { width: 4; height: 1; margin-right: 1; display: none; }
-#task-detail { width: 1fr; height: 1; color: $text-muted; }
-#log { height: 1fr; margin: 0 1; border: round $primary; }
+
+#swarm-header {
+    dock: top;
+    height: 2;
+    background: $surface;
+    border-bottom: solid $panel-lighten-2;
+    padding: 0 1;
+}
+#cmd-palette {
+    min-width: 3;
+    width: 3;
+    height: 1;
+    margin: 0 1 0 0;
+    padding: 0;
+    background: transparent;
+    color: $text-muted;
+    border: none;
+}
+#cmd-palette:hover, #cmd-palette:focus {
+    background: $boost;
+    color: $text;
+}
+#hdr-title {
+    width: auto;
+    color: $text;
+    text-style: bold;
+    padding: 0 1 0 0;
+}
+#hdr-phase {
+    width: auto;
+    color: $accent;
+    text-style: bold;
+    padding: 0 1;
+}
+#hdr-spacer { width: 1fr; }
+#hdr-elapsed {
+    width: auto;
+    color: $text-muted;
+    padding: 0 1;
+}
+#hdr-tokens {
+    width: auto;
+    color: $primary;
+    text-style: bold;
+    padding: 0 0 0 1;
+}
+
+#main-body {
+    height: 1fr;
+    padding: 0 1;
+}
+#flightdeck {
+    width: 34;
+    height: 1fr;
+    background: $surface;
+    border: round $panel-lighten-2;
+    padding: 0 1;
+    margin-right: 1;
+}
+.fd-title {
+    color: $text-muted;
+    text-style: bold;
+    border-bottom: solid $panel-lighten-2;
+}
+.fd-block {
+    height: auto;
+    margin-bottom: 1;
+}
+.controls {
+    width: 100%;
+    height: auto;
+    margin: 1 0;
+}
+.controls Select {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+}
+.controls SelectCurrent {
+    background: $panel;
+    color: $text;
+    border: none;
+    padding: 0 1;
+}
+.controls SelectCurrent:hover,
+.controls Select:focus > SelectCurrent {
+    background: $boost;
+}
+.ctrl-buttons {
+    width: 100%;
+    height: 1;
+}
+.ctrl-buttons Button {
+    min-width: 0;
+    width: 1fr;
+    height: 1;
+    padding: 0 1;
+    border: none;
+}
+#run-micro {
+    margin-right: 1;
+}
+#stop-micro {
+    margin-right: 0;
+}
+
+#phase-panels {
+    width: 1fr;
+    height: 1fr;
+}
+.panel {
+    height: auto;
+    background: $surface;
+    border: round $panel-lighten-2;
+    padding: 0 1;
+    margin-bottom: 0;
+}
+.panel-title {
+    color: $accent;
+    text-style: bold;
+}
+#macro-checklist {
+    height: auto;
+    margin-bottom: 0;
+}
+#tasks {
+    height: 5;
+    background: $background;
+}
+#ra-body {
+    height: auto;
+}
+#collab-divider {
+    height: 1;
+    content-align: center middle;
+    color: $accent;
+    background: $boost;
+    margin-bottom: 0;
+}
+#micro-topology {
+    height: auto;
+    padding: 0 1;
+    color: $primary;
+}
+#status-bar {
+    height: 1;
+    margin-top: 0;
+}
+#spinner {
+    width: 4;
+    height: 1;
+    margin-right: 1;
+    display: none;
+    color: $warning;
+}
+#task-detail {
+    width: 1fr;
+    height: 1;
+    color: $text-muted;
+}
+#micro-live {
+    height: auto;
+    color: $text-muted;
+    padding-top: 0;
+}
+#panel-summary {
+    display: none;
+    border: round $success;
+}
+#summary-body {
+    height: auto;
+    margin: 1 0;
+}
+
+#fd-agents-scroll {
+    height: auto;
+    max-height: 5;
+}
+#session-log {
+    height: 30%;
+    min-height: 8;
+    max-height: 13;
+    background: $surface;
+    border-top: solid $panel-lighten-2;
+    padding: 0 1;
+}
+#prompt-bar {
+    height: 1;
+    margin-bottom: 0;
+}
+#toggle-prompt {
+    min-width: 5;
+    width: 5;
+    height: 1;
+    padding: 0;
+    margin-right: 1;
+    background: $panel;
+    color: $primary;
+    border: none;
+}
+#toggle-prompt:hover {
+    background: $primary;
+    color: $background;
+}
+#prompt-preview {
+    width: 1fr;
+    height: 1;
+    color: $text-muted;
+}
+#prompt-full {
+    display: none;
+    height: 1fr;
+    background: $background;
+    border: round $primary;
+    padding: 0 1;
+}
+#log {
+    height: 1fr;
+    background: $background;
+    border: round $panel-lighten-2;
+}
 """
+
+
+def _load_token_limit() -> int:
+    try:
+        raw = yaml.safe_load((PROJECT / "configs/harness.yaml").read_text(encoding="utf-8-sig")) or {}
+        limit = int(raw.get("token_limit") or 0)
+        return limit if limit > 0 else 500_000
+    except OSError:
+        return 500_000
 
 
 class ApprovalModal(ModalScreen[bool]):
@@ -138,9 +392,12 @@ class TaskFailureModal(ModalScreen[tuple[str, str | None]]):
 
 
 class OrchestrationApp(App):
-    TITLE = "RAAC Orchestration (Macro → Micro)"
+    TITLE = "RAAC v1.0"
     CSS = CSS
-    BINDINGS: ClassVar = [("ctrl+q", "quit", "Thoát")]
+    BINDINGS: ClassVar = [
+        ("ctrl+p", "command_palette", "Palette"),
+        ("ctrl+q", "quit", "Thoát"),
+    ]
 
     def __init__(
         self,
@@ -170,26 +427,91 @@ class OrchestrationApp(App):
         self.pre_artifacts = Artifacts(self.workspace)
         self.orch_store = OrchestrationArtifacts(self.workspace)
         self.phase = "micro" if all(macro_gate.state(self.pre_artifacts, f) == "approved" for f in FLOWS) else "macro"
+        self.active_stage = ""
+        self.selected_task_id: str | None = None
         self.micro_worker = None
         self._busy = False
+        self._summary_override = False
+        self._prompt_expanded = False
+        self._token_limit = _load_token_limit()
+        self.telemetry = TuiTelemetry()
         self._activity_label: str = ""
         self._activity_started: float | None = None
         self._stream_chars: int = 0
         self._stream_kind: str = ""
         self._last_stream_ui: float = 0.0
+        self._micro_lines: list[str] = []
 
     def compose(self) -> ComposeResult:
-        yield Header()
-        with Horizontal(classes="controls"):
-            yield Select(FORCE_LEVEL_CHOICES, value=self.force_level or "auto", allow_blank=False, id="force-level")
-            yield Select(APPROVAL_MODE_CHOICES, value="manual", allow_blank=False, id="approval-mode")
-            yield Button("Chạy Micro", id="run-micro", variant="primary")
-            yield Button("Dừng", id="stop-micro", variant="error", disabled=True)
-        yield DataTable(id="tasks")
-        with Horizontal(id="status-bar"):
-            yield LoadingIndicator(id="spinner")
-            yield Static("Chọn task hoặc bấm Chạy Micro để bắt đầu.", id="task-detail", markup=False)
-        yield RichLog(id="log", wrap=True, markup=True)
+        with Horizontal(id="swarm-header"):
+            yield Button("≡", id="cmd-palette", tooltip="Command Palette (Ctrl+P)")
+            yield Static("RAAC v1.0", id="hdr-title")
+            yield Static("[ MACRO ]", id="hdr-phase")
+            yield Static("", id="hdr-spacer")
+            yield Static("00:00", id="hdr-elapsed")
+            yield Static("0/500k", id="hdr-tokens")
+
+        with Horizontal(id="main-body"):
+            with VerticalScroll(id="flightdeck"):
+                yield Static("FLIGHTDECK", classes="fd-title")
+                with Vertical(classes="controls"):
+                    with Horizontal(classes="ctrl-buttons"):
+                        yield Button("Run Micro", id="run-micro", variant="primary")
+                        yield Button("Stop", id="stop-micro", variant="error", disabled=True)
+                    yield Select(
+                        FORCE_LEVEL_CHOICES,
+                        value=self.force_level or "auto",
+                        allow_blank=False,
+                        compact=True,
+                        id="force-level",
+                    )
+                    yield Select(
+                        APPROVAL_MODE_CHOICES,
+                        value="manual",
+                        allow_blank=False,
+                        compact=True,
+                        id="approval-mode",
+                    )
+                yield Static("METRICS", classes="fd-title")
+                yield Static("", id="fd-metrics", classes="fd-block")
+                yield Static("PERMISSIONS", classes="fd-title")
+                yield Static("", id="fd-gate", classes="fd-block")
+                yield Static("AGENTS", classes="fd-title")
+                with VerticalScroll(id="fd-agents-scroll"):
+                    yield Static("", id="fd-agents")
+
+            with VerticalScroll(id="phase-panels"):
+                with Vertical(id="panel-summary", classes="panel"):
+                    yield Static("RUN SUMMARY · COMPLETED", classes="panel-title")
+                    yield Static("", id="summary-body")
+                    yield Button("Xem chi tiết panels", id="toggle-summary")
+
+                with Vertical(id="panel-macro", classes="panel"):
+                    yield Static("1. MACRO (PLANNING)", classes="panel-title")
+                    yield Static("", id="macro-checklist")
+                    yield DataTable(id="tasks")
+
+                with Vertical(id="panel-ra", classes="panel"):
+                    yield Static("2. REQUIREMENT ANALYST (4-AXIS PROFILE)", classes="panel-title")
+                    yield Static("", id="ra-body")
+
+                yield Static(render_collab_divider(None), id="collab-divider")
+
+                with Vertical(id="panel-micro", classes="panel"):
+                    yield Static("4. MICRO (EXECUTION)", classes="panel-title")
+                    yield Static(render_topology_diagram(None, None), id="micro-topology")
+                    with Horizontal(id="status-bar"):
+                        yield LoadingIndicator(id="spinner")
+                        yield Static("Chọn task hoặc bấm Chạy Micro để bắt đầu.", id="task-detail", markup=False)
+                    yield Static("", id="micro-live")
+
+        with Vertical(id="session-log"):
+            with Horizontal(id="prompt-bar"):
+                yield Button("[+]", id="toggle-prompt")
+                yield Static("Prompt: (chưa có yêu cầu)", id="prompt-preview", markup=False)
+            with VerticalScroll(id="prompt-full"):
+                yield Static("", id="prompt-full-text", markup=False)
+            yield RichLog(id="log", wrap=True, markup=True)
         yield Footer()
 
     def _main_screen(self):
@@ -205,12 +527,29 @@ class OrchestrationApp(App):
             await asyncio.sleep(0.1)
         return await super().push_screen_wait(screen, *args, **kwargs)
 
-    def write(self, text: str) -> None:
+    def _current_log_phase(self) -> str:
+        if self.phase == "macro":
+            return "macro"
+        if self.active_stage == "ra":
+            return "ra"
+        return "micro"
+
+    def _palette(self) -> dict[str, str]:
+        return resolve_palette(self.get_css_variables())
+
+    def watch_theme(self, _old_theme: str, _new_theme: str) -> None:
+        if self.is_running:
+            self._refresh_dashboard()
+
+    def write(self, text: str, *, phase: str | None = None, tag: str | None = None, raw: bool = False) -> None:
         screen = self._main_screen()
         if screen is not None:
-            screen.query_one("#log", RichLog).write(text)
+            line = text if raw else format_log_line(
+                phase or self._current_log_phase(), text, tag=tag, palette=self._palette()
+            )
+            screen.query_one("#log", RichLog).write(line)
 
-    def _refresh_usage_title(self) -> None:
+    def _usage_totals(self) -> tuple[dict[str, int], dict[str, int], int, int]:
         macro = macro_only_usage(self.pre_artifacts)
         ra = RaArtifacts(self.workspace).usage_total()
         state = self.orch_store.load_state()
@@ -222,13 +561,132 @@ class OrchestrationApp(App):
                     u = att.usage or {}
                     micro_calls += u.get("calls") or 0
                     micro_tokens += (u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0)
+        return macro, ra, micro_tokens, micro_calls
+
+    def _is_completed(self, state) -> bool:
+        return bool(state and state.tasks and all(r.status in {"passed", "skipped"} for r in state.tasks.values()))
+
+    def _refresh_prompt_bar(self) -> None:
+        screen = self._main_screen()
+        if screen is None:
+            return
+        req = (self.pre_artifacts.request() or "").strip()
+        one_line = " ".join(req.split())
+        preview = f"Prompt: {one_line[:96]}{'…' if len(one_line) > 96 else ''}" if one_line else "Prompt: (chưa có yêu cầu)"
+        screen.query_one("#prompt-preview", Static).update(preview)
+        screen.query_one("#prompt-full-text", Static).update(req or "(chưa có yêu cầu)")
+
+    def _refresh_macro_checklist(self, p: dict[str, str]) -> None:
+        screen = self._main_screen()
+        if screen is None:
+            return
+        labels = (
+            ("clarify", "Clarifier"),
+            ("business_analyst", "BA"),
+            ("solution_architect", "SA"),
+            ("project_manager", "PM"),
+        )
+        chips = []
+        for flow, name in labels:
+            st = macro_gate.state(self.pre_artifacts, flow)
+            if self.phase == "macro" and self.active_stage == flow:
+                chips.append(f"[bold {p['primary']}]{self.telemetry.spin_icon()} {name}[/bold {p['primary']}]")
+            elif st == "approved":
+                chips.append(f"[{p['success']}]✓ {name}[/{p['success']}]")
+            elif st in {"draft", "stale"}:
+                chips.append(f"[{p['warning']}]~ {name}[/{p['warning']}]")
+            else:
+                chips.append(f"[dim]· {name}[/dim]")
+        screen.query_one("#macro-checklist", Static).update("   ".join(chips))
+
+    def _refresh_ra_and_micro_panels(self, state, p: dict[str, str]) -> None:
+        screen = self._main_screen()
+        if screen is None:
+            return
+        tasks_data = self.pre_artifacts.read_json("tasks.json") or {}
+        by_id = {t["id"]: t for t in tasks_data.get("tasks", [])}
+        order = tasks_data.get("execution_order") or []
+        tid = self.selected_task_id if self.selected_task_id in by_id else (order[0] if order else None)
+        if state and not self.selected_task_id:
+            for candidate in order:
+                if candidate in state.tasks and state.tasks[candidate].status in {"running", "failed"}:
+                    tid = candidate
+                    break
+        rec = state.tasks.get(tid) if (state and tid) else None
+        ra_profiles = (RaArtifacts(self.workspace).read_json("requirement_profile.json") or {}).get("profiles", {})
+        ra_entry = ra_profiles.get(tid) if tid else None
+        profile = (rec.profile if rec and rec.profile else None) or (ra_entry.get("profile") if ra_entry else None)
+        title = by_id.get(tid, {}).get("title", "") if tid else ""
+        label = f"{tid} · {title}" if tid else "—"
+        summary = (ra_entry or {}).get("summary", "")
+        screen.query_one("#ra-body", Static).update(
+            render_four_axis_profile(profile, task_label=label, summary=summary, palette=p)
+        )
+        decision = rec.decision if rec else None
+        screen.query_one("#collab-divider", Static).update(render_collab_divider(decision, palette=p))
+        lvl = (decision or {}).get("level")
+        topo = (decision or {}).get("topology")
+        screen.query_one("#micro-topology", Static).update(
+            render_topology_diagram(lvl, topo, active_role=self.telemetry.active_role, palette=p)
+        )
+        live_text = "\n".join(self._micro_lines[-4:]) if self._micro_lines else "[dim]Chờ tín hiệu Micro agent...[/dim]"
+        screen.query_one("#micro-live", Static).update(live_text)
+
+    def _refresh_dashboard(self) -> None:
+        screen = self._main_screen()
+        if screen is None:
+            return
+        p = self._palette()
+        self.telemetry.spin_tick += 1
+        macro, ra, micro_tokens, micro_calls = self._usage_totals()
         macro_tokens = (macro.get("prompt_tokens") or 0) + (macro.get("completion_tokens") or 0)
         ra_tokens = (ra.get("prompt_tokens") or 0) + (ra.get("completion_tokens") or 0)
-        self.sub_title = (
-            f"Phase: {self.phase} | Macro: {macro_tokens:,} tok ({macro.get('calls', 0)}) | "
-            f"RA: {ra_tokens:,} tok ({ra.get('calls', 0)}) | "
-            f"Micro: {micro_tokens:,} tok ({micro_calls})"
+        total_tokens = macro_tokens + ra_tokens + micro_tokens
+        state = self.orch_store.load_state()
+        completed = self._is_completed(state)
+
+        screen.query_one("#hdr-phase", Static).update(
+            render_phase_badge(self.phase, self.active_stage, completed=completed)
         )
+        screen.query_one("#hdr-elapsed", Static).update(format_elapsed(self.telemetry.elapsed_seconds()))
+        screen.query_one("#hdr-tokens", Static).update(
+            f"{format_tokens(total_tokens)}/{format_tokens(self._token_limit)}"
+        )
+
+        lvl_sel = self._selected_force_level() or "auto"
+        appr_sel = screen.query_one("#approval-mode", Select).value
+        effort = 4 if (self._busy or self.telemetry.active_role) else (2 if self.phase == "macro" else 1)
+        screen.query_one("#fd-metrics", Static).update(
+            self.telemetry.render_metrics(
+                mode=f"{lvl_sel}/{appr_sel}",
+                effort_level=effort,
+                total_tokens=total_tokens,
+                token_limit=self._token_limit,
+                palette=p,
+            )
+        )
+        screen.query_one("#fd-gate", Static).update(self.telemetry.render_gate(palette=p))
+        screen.query_one("#fd-agents", Static).update(self.telemetry.render_agents(palette=p))
+        self._refresh_macro_checklist(p)
+        self._refresh_ra_and_micro_panels(state, p)
+
+        show_summary = completed and not self._summary_override
+        screen.query_one("#panel-summary").display = show_summary
+        for panel_id in ("#panel-macro", "#panel-ra", "#collab-divider", "#panel-micro"):
+            screen.query_one(panel_id).display = not show_summary
+        if show_summary and state:
+            passed = sum(1 for r in state.tasks.values() if r.status == "passed")
+            skipped = sum(1 for r in state.tasks.values() if r.status == "skipped")
+            screen.query_one("#summary-body", Static).update("\n".join([
+                f"[{p['success']}]✓ Hoàn tất {passed}/{len(state.tasks)} task[/{p['success']}]"
+                + (f" [{p['warning']}](skip {skipped})[/{p['warning']}]" if skipped else ""),
+                f"[dim]Elapsed :[/dim] {format_elapsed(self.telemetry.elapsed_seconds())}",
+                (f"[dim]Tokens  :[/dim] [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}] "
+                 f"(Macro {format_tokens(macro_tokens)} · RA {format_tokens(ra_tokens)} · Micro {format_tokens(micro_tokens)} / {micro_calls} calls)"),
+                f"[dim]Cost    :[/dim] [{p['success']}]n/a[/{p['success']}]",
+                (f"[dim]Tools   :[/dim] allowed={self.telemetry.perm_allowed}, denied={self.telemetry.perm_denied} "
+                 f"(file={self.telemetry.tool_types['file']}, shell={self.telemetry.tool_types['shell']}, other={self.telemetry.tool_types['other']})"),
+            ]))
 
     def _start_activity(self, label: str) -> None:
         self._activity_label = label
@@ -249,6 +707,7 @@ class OrchestrationApp(App):
                 screen.query_one("#task-detail", Static).update(idle_text)
 
     def _render_activity(self) -> None:
+        self._refresh_dashboard()
         if not self._activity_label or self._activity_started is None:
             return
         screen = self._main_screen()
@@ -263,6 +722,7 @@ class OrchestrationApp(App):
         screen.query_one("#task-detail", Static).update(f"{self._activity_label}{extra} · {elapsed}s")
 
     def on_trace(self, record: dict[str, Any]) -> None:
+        tag = self.telemetry.record_trace(record)
         event = record.get("event")
         role = record.get("role") or "Agent"
         if event == "llm_request":
@@ -287,10 +747,14 @@ class OrchestrationApp(App):
             self._start_activity(f"{role} · đang chạy tool {tool_name}")
         elif event == "agent_started":
             self._start_activity(f"{role} · đang khởi động")
+
         line = pre_events.describe(record)
         if line:
-            safe = escape(line)
-            self.write(f"[dim]{safe}[/dim]" if line.startswith("   ") else safe)
+            self.write(line, tag=tag)
+            if self.phase == "micro":
+                self._micro_lines.append(escape(line))
+                self._micro_lines = self._micro_lines[-12:]
+        self._refresh_dashboard()
 
     def _sync_phase_ui(self) -> None:
         screen = self._main_screen()
@@ -314,7 +778,8 @@ class OrchestrationApp(App):
         table.cursor_type = "row"
         self.set_interval(1.0, self._render_activity)
         self._sync_phase_ui()
-        self._refresh_usage_title()
+        self._refresh_prompt_bar()
+        self._refresh_dashboard()
         if self.phase == "micro":
             self._enter_micro()
         else:
@@ -327,12 +792,14 @@ class OrchestrationApp(App):
     def _request_entered(self, text: str | None) -> None:
         if text:
             self.pre_artifacts.save_request(text)
+            self._refresh_prompt_bar()
             self.run_worker(self._macro_session(), exclusive=True)
 
     async def _run_macro_flow(self, flow: str, note: str | None = None) -> dict | None:
         while True:
+            self.active_stage = flow
             self._start_activity(f"Macro · đang chạy {flow}")
-            self.write(f"[bold cyan]{flow}: đang chạy agent...[/bold cyan]")
+            self.write(f"{flow}: đang chạy agent...", phase="macro")
             try:
                 result = await pre_cli._run_flow(
                     flow,
@@ -344,12 +811,12 @@ class OrchestrationApp(App):
                     event_handler=self.on_trace,
                 )
                 self._stop_activity(f"Macro · {flow} đã hoàn tất.")
-                self._refresh_usage_title()
+                self._refresh_dashboard()
                 return result
             except Exception as exc:  # noqa: BLE001 -- keep UI responsive on runtime/provider errors
                 self._stop_activity()
                 detail = exc if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
-                self.write(f"[red]Lỗi: {detail}[/red]")
+                self.write(f"Lỗi: {detail}", phase="macro", tag="error")
                 choice = await self.push_screen_wait(
                     MessageScreen(f"Lỗi: {detail}", [("retry", "Thử lại"), ("quit", "Thoát")])
                 )
@@ -370,7 +837,7 @@ class OrchestrationApp(App):
                     f"{result['answered']} câu trả lời, {result['assumed']} câu giả định.\n"
                     + (f"Độ phủ: {coverage}" if coverage else "")
                 )
-                self.write(msg)
+                self.write(msg, phase="macro", tag="pass")
                 choice = await self.push_screen_wait(
                     MessageScreen(msg, [("next", "Tiếp: Business Analyst"), ("close", "Đóng")])
                 )
@@ -380,19 +847,20 @@ class OrchestrationApp(App):
             for item in history[-1].get("coverage", []):
                 if item["status"] in ("partial", "missing"):
                     self.write(
-                        f"[yellow]{CATEGORY_LABELS.get(item['category'], item['category'])}: "
-                        f"{STATUS_LABELS.get(item['status'], item['status'])}[/yellow]"
+                        f"{CATEGORY_LABELS.get(item['category'], item['category'])}: "
+                        f"{STATUS_LABELS.get(item['status'], item['status'])}",
+                        phase="macro",
                     )
             for idx, question in enumerate(questions, start=1):
                 answer = await self.push_screen_wait(QuestionScreen(question, idx, len(questions), len(history)))
-                self.write(f"{question['id']}. {question['text']} → [b]{answer}[/b]")
+                self.write(f"{question['id']}. {question['text']} → {answer}", phase="macro")
                 clarify_flow.save_answers(self.pre_artifacts, {question["id"]: answer})
 
     async def _macro_draft(self, flow: str, next_label: str) -> bool:
         title, summary = DRAFT_TITLES[flow]
         state = macro_gate.state(self.pre_artifacts, flow)
         if state == "approved":
-            self.write(f"[dim]{flow}: đã duyệt trước đó, bỏ qua.[/dim]")
+            self.write(f"{flow}: đã duyệt trước đó, bỏ qua.", phase="macro")
             return True
         if state == "missing" and await self._run_macro_flow(flow) is None:
             return False
@@ -402,21 +870,22 @@ class OrchestrationApp(App):
                 DraftScreen(f"{title} (bản nháp): góp ý hoặc Approve", md)
             )
             if action == "feedback":
-                self.write(f"{flow} · góp ý: {note}")
+                self.write(f"{flow} · góp ý: {note}", phase="macro")
                 if await self._run_macro_flow(flow, note) is None:
                     return False
             elif action == "approve":
-                pre_cli._approve(flow, self.pre_artifacts, write=self.write)
+                pre_cli._approve(flow, self.pre_artifacts, write=lambda t: self.write(t, phase="macro", tag="pass"))
                 break
             else:
                 return False
         data = self.pre_artifacts.read_json(macro_gate.APPROVED_FILE[flow])
         message = f"Đã duyệt {title.lower()}: {summary(data)}.\nKết quả: {self.pre_artifacts.path(macro_gate.APPROVED_FILE[flow])}"
-        self.write(message)
+        self.write(message, phase="macro", tag="pass")
         return await self.push_screen_wait(MessageScreen(message, [("next", next_label), ("close", "Đóng")])) == "next"
 
     async def _macro_session(self) -> None:
-        self.write(f"[b]Yêu cầu:[/b] {escape(self.pre_artifacts.request() or '')}")
+        self._refresh_prompt_bar()
+        self.write(f"Yêu cầu: {self.pre_artifacts.request() or ''}", phase="macro")
         if macro_gate.state(self.pre_artifacts, "clarify") != "approved" and not await self._macro_clarify():
             self.exit(0)
             return
@@ -425,14 +894,16 @@ class OrchestrationApp(App):
             if not await self._macro_draft(flow, label):
                 self.exit(0)
                 return
+        self.active_stage = ""
         self._enter_micro()
 
     def _enter_micro(self) -> None:
         self.phase = "micro"
+        self.active_stage = ""
         self._sync_phase_ui()
         self._set_status("Macro đã duyệt đủ 4 flow. Chọn task hoặc bấm Chạy Micro để bắt đầu.")
         self._reload_table()
-        self._refresh_usage_title()
+        self._refresh_dashboard()
         if self.auto_start_micro:
             self._start_micro_worker()
 
@@ -460,17 +931,19 @@ class OrchestrationApp(App):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        screen = self._main_screen()
-        if screen is None:
-            return
-        screen.query_one("#force-level", Select).disabled = busy
-        screen.query_one("#run-micro", Button).disabled = busy
-        screen.query_one("#stop-micro", Button).disabled = not busy
+        self._sync_phase_ui()
 
     async def _approval_handler(self, request: dict[str, Any]) -> ApprovalDecision:
         screen = self._main_screen()
         mode = screen.query_one("#approval-mode", Select).value if screen is not None else "manual"
-        approved = True if mode == "auto" else await self.push_screen_wait(ApprovalModal(request))
+        if mode == "auto":
+            approved = True
+        else:
+            self.telemetry.perm_pending += 1
+            self._refresh_dashboard()
+            approved = bool(await self.push_screen_wait(ApprovalModal(request)))
+        self.telemetry.record_approval(approved)
+        self._refresh_dashboard()
         return ApprovalDecision(
             invocation_id=request["invocation_id"],
             revision=request["revision"],
@@ -481,32 +954,40 @@ class OrchestrationApp(App):
 
     def _on_task_event(self, event: dict[str, Any]) -> None:
         kind = event.get("event")
-        tid = escape(str(event.get("task_id", "")))
+        tid = str(event.get("task_id", ""))
+        if tid:
+            self.selected_task_id = tid
         if kind == "task_ra_started":
+            self.active_stage = "ra"
             self._start_activity(f"{tid} · đang chấm Requirement Profile (C,T,S,A)")
-            self.write(f"{tid} Đang chấm Requirement Profile (C,T,S,A)...")
+            self.write(f"{tid} Đang chấm Requirement Profile (C,T,S,A)...", phase="ra")
         elif kind == "task_decided":
             dec = event["decision"]
-            topo = escape(str(dec.get("topology") or "fixed"))
-            rationale = escape(str(dec.get("rationale") or ""))
-            self.write(f"{tid} Controller → {dec['level']} ({topo}): {rationale}")
+            topo = str(dec.get("topology") or "fixed")
+            rationale = str(dec.get("rationale") or "")
+            self.write(f"{tid} Controller → {dec['level']} ({topo}): {rationale}", phase="ra", tag="pass")
         elif kind == "task_mas_started":
+            self.active_stage = "mas"
             self._start_activity(f"{tid} · đang chạy MAS")
-            self.write(f"{tid} Đang chạy MAS...")
+            self.write(f"{tid} Đang chạy MAS...", phase="micro")
         elif kind == "task_gate_started":
+            self.active_stage = "gate"
             self._start_activity(f"{tid} · đang chạy Task Gate")
-            self.write(f"{tid} Đang chạy Task Gate...")
+            self.write(f"{tid} Đang chạy Task Gate...", phase="micro", tag="gate")
         elif kind == "task_passed":
+            self.active_stage = ""
             self._stop_activity()
-            self.write(f"[green]{tid} PASS[/green] (run_id={escape(str(event.get('mas_run_id')))})")
+            self.write(f"{tid} PASS (run_id={event.get('mas_run_id')})", phase="micro", tag="pass")
         elif kind == "task_failed":
+            self.active_stage = ""
             self._stop_activity()
-            self.write(f"[red]{tid} FAIL: {escape(str(event.get('error')))}[/red]")
+            self.write(f"{tid} FAIL: {event.get('error')}", phase="micro", tag="error")
         elif kind == "task_skipped":
+            self.active_stage = ""
             self._stop_activity()
-            self.write(f"[yellow]{tid} SKIPPED[/yellow]")
+            self.write(f"{tid} SKIPPED", phase="micro", tag="gate")
         self._reload_table()
-        self._refresh_usage_title()
+        self._refresh_dashboard()
 
     def _selected_force_level(self) -> str | None:
         screen = self._main_screen()
@@ -516,6 +997,7 @@ class OrchestrationApp(App):
     def _start_micro_worker(self) -> None:
         if self._busy or self.phase != "micro":
             return
+        self._summary_override = False
         self._set_busy(True)
         self.micro_worker = self.run_worker(self._micro_session(), exclusive=True)
 
@@ -542,7 +1024,7 @@ class OrchestrationApp(App):
                 retry_failed = False
                 skip_tasks = []
                 if result["status"] == "completed":
-                    self.write(f"[green]Hoàn tất toàn bộ DAG ({result['total_tasks']} task).[/green]")
+                    self.write(f"Hoàn tất toàn bộ DAG ({result['total_tasks']} task).", phase="micro", tag="pass")
                     break
                 failed_tid = result.get("failed_task")
                 if not failed_tid:
@@ -551,7 +1033,7 @@ class OrchestrationApp(App):
                     TaskFailureModal(failed_tid, str(result.get("reason") or ""))
                 )
                 if action == "stop":
-                    self.write(f"[yellow]Đã dừng tại {escape(str(failed_tid))}.[/yellow]")
+                    self.write(f"Đã dừng tại {failed_tid}.", phase="micro", tag="gate")
                     break
                 if action == "skip":
                     skip_tasks = [failed_tid]
@@ -572,20 +1054,39 @@ class OrchestrationApp(App):
                 )
                 if single["status"] != "passed":
                     self.write(
-                        f"[red]Retry {escape(str(failed_tid))} vẫn thất bại: {escape(str(single.get('error')))}[/red]"
+                        f"Retry {failed_tid} vẫn thất bại: {single.get('error')}", phase="micro", tag="error"
                     )
         except asyncio.CancelledError:
-            self.write("[yellow]Đã hủy phiên Micro; tiến trình đã lưu.[/yellow]")
+            self.write("Đã hủy phiên Micro; tiến trình đã lưu.", phase="micro", tag="gate")
         except Exception as exc:  # noqa: BLE001 -- surface runtime/state errors instead of failing silently
             msg = f"Lỗi Micro ({type(exc).__name__}): {exc}"
-            self.write(f"[red]{escape(msg)}[/red]")
+            self.write(msg, phase="micro", tag="error")
             await self.push_screen_wait(MessageScreen(msg, [("close", "Đóng")]))
         finally:
+            self.active_stage = ""
             self._stop_activity()
             self._reload_table()
-            self._refresh_usage_title()
+            self._refresh_dashboard()
             self._set_busy(False)
             self.micro_worker = None
+
+    @on(Button.Pressed, "#cmd-palette")
+    def _on_cmd_palette(self) -> None:
+        self.action_command_palette()
+
+    @on(Button.Pressed, "#toggle-prompt")
+    def _on_toggle_prompt(self) -> None:
+        self._prompt_expanded = not self._prompt_expanded
+        screen = self._main_screen()
+        if screen is not None:
+            screen.query_one("#prompt-full").display = self._prompt_expanded
+            screen.query_one("#log", RichLog).display = not self._prompt_expanded
+            screen.query_one("#toggle-prompt", Button).label = "[-]" if self._prompt_expanded else "[+]"
+
+    @on(Button.Pressed, "#toggle-summary")
+    def _on_toggle_summary(self) -> None:
+        self._summary_override = True
+        self._refresh_dashboard()
 
     @on(Button.Pressed, "#run-micro")
     def _on_run_micro(self) -> None:
@@ -599,16 +1100,19 @@ class OrchestrationApp(App):
     @on(DataTable.RowSelected, "#tasks")
     def _on_row_selected(self, event: DataTable.RowSelected) -> None:
         tid = str(event.row_key.value)
+        self.selected_task_id = tid
         state = self.orch_store.load_state()
         rec = state.tasks.get(tid) if state else None
         detail = self.query_one("#task-detail", Static)
         if not rec:
             detail.update(f"Task {tid}: chưa chạy.")
+            self._refresh_dashboard()
             return
         rationale = (rec.decision or {}).get("rationale") or "Chưa có quyết định."
         gate_info = (rec.gate_result or {}).get("summary") or "—"
         err = f" | Error: {rec.error}" if rec.error else ""
         detail.update(f"{tid} [{rec.status}]: {rationale} | Gate: {gate_info}{err}")
+        self._refresh_dashboard()
 
 
 def run_tui(
