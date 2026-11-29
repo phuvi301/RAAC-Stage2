@@ -2,7 +2,8 @@
 
 from pe_helpers import BA_SPEC, pm_output, sa_output
 
-from raac.micro.requirement import render_requirement
+from raac.orchestration.context import build_micro_prompt
+from raac.orchestration.controller import LevelDecision
 from raac.pre_executor.contracts import BusinessAnalystOutput, ProjectManagerOutput, SolutionArchitectureOutput
 from raac.pre_executor.flows import solution_architect
 from raac.pre_executor.flows.project_manager import hydrate
@@ -53,5 +54,7 @@ def test_task_slice_and_mas_requirement_carry_the_module_files():
                    SolutionArchitectureOutput.model_validate(sa_output()).model_dump(), "greenfield")
     task = next(t for t in plan["tasks"] if t["id"] == "T2")  # module MOD-2
     assert [f["path"] for f in task["context_slice"]["files"]] == ["src/shop/cart/api.py", "tests/test_cart.py"]
-    text = render_requirement(task, plan, [])
-    assert "## File dự kiến của các module này" in text and "- `tests/test_cart.py` (test, MOD-2): test giỏ hàng" in text
+    decision = LevelDecision(level="L2", profile=[2, 2, 2, 2], profile_max=2, profile_sum=8,
+                             rule_matched="l2_moderate", rationale="test", controller_version="v1")
+    text = build_micro_prompt(task, plan, repo_snapshot={}, dependency_handoffs=[], decision=decision)
+    assert "src/shop/cart/api.py" in text and "tests/test_cart.py" in text

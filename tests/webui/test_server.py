@@ -1,7 +1,6 @@
 """raac.webui: API cục bộ (Host, chỉ nhận JSON), chạy flow/MAS nền với runtime và MAS giả, duyệt lệnh qua web."""
 
 import asyncio
-import hashlib
 import sys
 import threading
 import time
@@ -41,10 +40,20 @@ class FakeMas:
     def __init__(self):
         self.calls = []
 
-    async def __call__(self, ws, requirement, level):
+    async def __call__(self, ws, requirement, topology="chain", approval_handler=None, *, level="L3", **_kwargs):
         self.calls.append(level)
         return {"run_id": "chain-mas", "status": "completed", "verdict": "PASS", "diff": "+++ b/app.py\n",
                 "usage": {"prompt_tokens": 50, "completion_tokens": 5}}
+
+
+async def fake_ra(workspace, task_id, **_kwargs):
+    from raac.ra.cli import RaArtifacts
+
+    store = RaArtifacts(workspace)
+    data = store.read_json("requirement_profile.json") or {"profiles": {}}
+    data["profiles"][task_id] = {"task_id": task_id, "profile": [1, 1, 1, 1], "summary": "Simple", "inputs": {}}
+    store.write_json("requirement_profile.json", data)
+    return {"status": "done", "profile": [1, 1, 1, 1]}
 
 
 @pytest.fixture
@@ -125,23 +134,29 @@ def test_flow_errors_are_reported(server, tmp_path):
 
 
 def plan_workspace(path: Path) -> Path:
+    from raac.pre_executor import gate as macro_gate
+
     sources = Artifacts(path)
-    plan = hydrate(ProjectManagerOutput.model_validate(pm_output()).model_dump(),
-                   BusinessAnalystOutput.model_validate(BA_SPEC).model_dump(),
-                   SolutionArchitectureOutput.model_validate(sa_output()).model_dump(), "greenfield")
+    ba = BusinessAnalystOutput.model_validate(BA_SPEC).model_dump()
+    sa = SolutionArchitectureOutput.model_validate(sa_output()).model_dump()
+    plan = hydrate(ProjectManagerOutput.model_validate(pm_output()).model_dump(), ba, sa, "greenfield")
+    sources.write_text("answers.md", "# Answers\n")
+    sources.write_json("clarification.json", [{"id": "Q1", "answer": "ok"}])
+    sources.write_json("ba_spec.json", ba)
+    sources.write_json("solution_architecture.json", sa)
     sources.write_json("tasks.json", plan)
-    digest = hashlib.sha256(sources.path("tasks.json").read_bytes()).hexdigest()
-    sources.write_json("approvals.json", {"project_manager": {"sha256": digest, "approved_at": "now"}})
+    for flow in ("clarify", "business_analyst", "solution_architect", "project_manager"):
+        macro_gate.approve(sources, flow)
     return path
 
 
 def test_tasks_detail_and_mas_run(server, tmp_path):
     mas = FakeMas()
-    client = server(WebState(plan_workspace(tmp_path), mas=mas))
+    client = server(WebState(plan_workspace(tmp_path), mas=mas, run_ra=fake_ra))
     tasks = client.get("/api/tasks").json()
     assert [t["id"] for t in tasks["tasks"]] == ["T1", "T2", "T3", "T4"] and tasks["test_command"] == "python -m pytest -q"
     detail = client.get("/api/task", params={"id": "T2"}).json()
-    assert detail["requirement"].startswith("# T2:") and not detail["requirement_sent"] and "context_slice" not in detail["task"]
+    assert detail["requirement"].startswith("# Task T2:") and not detail["requirement_sent"] and "context_slice" not in detail["task"]
     assert client.get("/api/task", params={"id": "T9"}).status_code == 404
     assert "Level phải là" in client.post("/api/micro/run", json={"task": "T1", "level": "L9"}).json()["error"]
 
@@ -221,11 +236,11 @@ def test_failed_job_keeps_the_error():
 
 def test_run_all_from_the_web(server, tmp_path):
     mas = FakeMas()
-    client = server(WebState(plan_workspace(tmp_path), mas=mas))
-    assert "Level phải là" in client.post("/api/micro/run", json={"level": "auto"}).json()["error"]
-    client.post("/api/micro/run", json={"level": "L2", "gate": False})  # cả chuỗi
+    client = server(WebState(plan_workspace(tmp_path), mas=mas, run_ra=fake_ra))
+    assert "Level phải là" in client.post("/api/micro/run", json={"level": "L9"}).json()["error"]
+    client.post("/api/micro/run", json={"level": "auto", "gate": False})  # cả chuỗi qua RAAC v1 controller
     job = wait_job(client)
-    assert job["status"] == "done" and job["result"]["tasks"] == ["T1", "T2", "T3", "T4"] and mas.calls == ["L2"] * 4
+    assert job["status"] == "done" and job["result"]["tasks"] == ["T1", "T2", "T3", "T4"] and mas.calls == ["L1"] * 4
 
 
 def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatch):
@@ -233,7 +248,7 @@ def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatc
     ws = plan_workspace(tmp_path)
     (ws / "src/main/resources").mkdir(parents=True)
     (ws / "src/main/resources/application.yml").write_text("pw: ${DB_PASSWORD}\n", encoding="utf-8")
-    client = server(WebState(ws, mas=FakeMas()))
+    client = server(WebState(ws, mas=FakeMas(), run_ra=fake_ra))
     status = client.get("/api/env").json()
     assert status["missing"] == ["DB_PASSWORD"] and status["secret"]["DB_PASSWORD"] and "values" not in status
     assert "Thiếu biến môi trường bắt buộc: DB_PASSWORD" in client.post(
