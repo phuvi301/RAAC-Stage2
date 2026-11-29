@@ -127,8 +127,10 @@ def render_ba_spec(data: dict) -> str:
         lines += ["", f"**{flow['id']} · {flow['name']}** — {flow['actor']} ({', '.join(flow['feature_ids'])})",
                   *[f"{number}. {step}" for number, step in enumerate(flow["steps"], start=1)]]
     if data.get("success_criteria"):
-        lines += ["", "## Tiêu chí thành công", "", "| ID | Kết quả | Đo bằng |", "|---|---|---|"]
-        lines += [f"| {sc['id']} | {_cell(sc['outcome'])} | {_cell(sc['metric'])} |" for sc in data["success_criteria"]]
+        lines += ["", "## Tiêu chí thành công", ""]
+        for sc in data["success_criteria"]:
+            lines.append(f"- **{sc['id']}**: {sc['outcome']}")
+            lines.append(f"  - _Đo bằng:_ {sc['metric']}")
     if data.get("key_entities"):
         lines += ["", "## Thực thể chính", ""]
         for entity in data["key_entities"]:
@@ -138,14 +140,18 @@ def render_ba_spec(data: dict) -> str:
                          + (f" ({detail})" if detail else ""))
     nfrs = data.get("non_functional_requirements", [])
     if nfrs:
-        lines += ["", "## Yêu cầu phi chức năng", "", "| ID | Loại | Yêu cầu | Đo bằng | Chức năng |",
-                  "|---|---|---|---|---|"]
-        lines += [f"| {n['id']} | {n['category']} | {_cell(n['requirement'])} | {_cell(n['metric'])} | "
-                  f"{', '.join(n.get('feature_ids', [])) or 'toàn hệ thống'} |" for n in nfrs]
+        lines += ["", "## Yêu cầu phi chức năng", ""]
+        for n in nfrs:
+            scope = ", ".join(n.get("feature_ids", [])) or "toàn hệ thống"
+            lines.append(f"- **{n['id']}** (`{n['category']}` · {scope}): {n['requirement']}")
+            lines.append(f"  - _Đo bằng:_ {n['metric']}")
     if data.get("external_integrations"):
-        lines += ["", "## Tích hợp ngoài", "", "| ID | Dịch vụ | Mục đích | Khi lỗi | Chức năng |", "|---|---|---|---|---|"]
-        lines += [f"| {i['id']} | {_cell(i['name'])} | {_cell(i['purpose'])} | {_cell(i.get('failure_behavior') or '—')} | "
-                  f"{', '.join(i.get('feature_ids', [])) or 'toàn hệ thống'} |" for i in data["external_integrations"]]
+        lines += ["", "## Tích hợp ngoài", ""]
+        for i in data["external_integrations"]:
+            scope = ", ".join(i.get("feature_ids", [])) or "toàn hệ thống"
+            lines.append(f"- **{i['id']} · {i['name']}** ({scope}): {i['purpose']}")
+            if i.get("failure_behavior"):
+                lines.append(f"  - _Khi lỗi:_ {i['failure_behavior']}")
     for title, key in (("Ràng buộc", "constraints"), ("Ngoài phạm vi", "out_of_scope")):
         if data.get(key):
             lines += ["", f"## {title}", "", *[f"- {item}" for item in data[key]]]
@@ -237,6 +243,57 @@ def _structure(data: dict) -> list[str]:
     return lines
 
 
+def _mermaid_id(text: str) -> str:
+    cleaned = re.sub(r"\W+", "_", str(text).strip()).strip("_")
+    return f"N_{cleaned}" if not cleaned or cleaned[0].isdigit() else cleaned
+
+
+def _mermaid_label(text: str) -> str:
+    return " ".join(str(text).replace('"', "'").split())
+
+
+def _module_uml(modules: list[dict]) -> list[str]:
+    """Sơ đồ thành phần / phụ thuộc giữa các module (Mermaid flowchart)."""
+    lines = ["```mermaid", "flowchart LR"]
+    known = {m["id"]: _mermaid_id(m["id"]) for m in modules}
+    for m in modules:
+        label = _mermaid_label(f"{m['id']} · {m['name']}")
+        lines.append(f'    {known[m["id"]]}["{label}"]')
+    for m in modules:
+        src = known[m["id"]]
+        for dep in m.get("depends_on") or []:
+            if dep in known:
+                lines.append(f"    {src} --> {known[dep]}")
+    lines.append("```")
+    return lines
+
+
+def _data_model_uml(models: list[dict]) -> list[str]:
+    """Sơ đồ lớp UML cho các DataModel (Mermaid classDiagram)."""
+    lines = ["```mermaid", "classDiagram"]
+    by_name = {m["name"]: _mermaid_id(m["name"]) for m in models}
+    for m in models:
+        cid = by_name[m["name"]]
+        lines.append(f"    class {cid} {{")
+        for f in m.get("fields") or []:
+            ftype = _mermaid_label(f.get("field_type", "")).replace("<", "~").replace(">", "~")
+            fname = _mermaid_label(f.get("name", ""))
+            lines.append(f"        +{ftype} {fname}" if ftype else f"        +{fname}")
+        lines.append("    }")
+    seen_edges: set[tuple[str, str]] = set()
+    for m in models:
+        src = by_name[m["name"]]
+        rel_text = " ".join(m.get("relations") or [])
+        for other_name, dst in by_name.items():
+            if dst == src or (src, dst) in seen_edges:
+                continue
+            if re.search(rf"\b{re.escape(other_name)}\b", rel_text, re.IGNORECASE):
+                seen_edges.add((src, dst))
+                lines.append(f"    {src} --> {dst}")
+    lines.append("```")
+    return lines
+
+
 def render_solution_architecture(data: dict) -> str:
     """solution_architecture.json -> .md để người dùng đọc, góp ý, duyệt (nguồn sự thật vẫn là json)."""
     stack = data["tech_stack"]
@@ -251,6 +308,8 @@ def render_solution_architecture(data: dict) -> str:
             lines.append(f"| {label} | {_cell(name)} | {_cell(version or '—')} | {_cell(reason)} |")
     lines += ["", "## 3. Cấu trúc thư mục và file", "", *_structure(data)]
     lines += ["", "## 4. Module"]
+    if data.get("modules"):
+        lines += ["", *_module_uml(data["modules"])]
     for module in data["modules"]:
         lines += ["", f"### {module['id']} · {module['name']} (`{module['path']}`)", "", module["responsibility"]]
         owned = [f for f in data.get("files") or [] if f.get("module_id") == module["id"]]
@@ -262,7 +321,7 @@ def render_solution_architecture(data: dict) -> str:
         lines += _ids_line("Phụ thuộc", module.get("depends_on", []))
         lines += _ids_line("Thực thể", module.get("owns_entities", []))
     if data.get("data_models"):
-        lines += ["", "## 5. Mô hình dữ liệu"]
+        lines += ["", "## 5. Mô hình dữ liệu", "", *_data_model_uml(data["data_models"])]
         for model in data["data_models"]:
             lines += ["", f"### {model['id']} · {model['name']} ({model['module_id']})", "", model["description"], "",
                       "| Trường | Kiểu | Ràng buộc |", "|---|---|---|"]

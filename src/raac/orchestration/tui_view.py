@@ -284,8 +284,8 @@ class TuiTelemetry:
             if self.perm_denied else f"[dim]× Denied :[/dim] {self.perm_denied}"
         )
         return "\n".join([
-            f"[dim]+ Allowed:[/dim] {self.perm_allowed}",
             pending,
+            f"[dim]+ Allowed:[/dim] {self.perm_allowed}",
             denied,
             (f"[dim]file:{self.tool_types['file']}  shell:{self.tool_types['shell']}  "
              f"other:{self.tool_types['other']}[/dim]"),

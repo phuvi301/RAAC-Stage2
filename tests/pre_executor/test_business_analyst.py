@@ -89,8 +89,10 @@ def test_writes_the_ba_spec_from_the_clarification(tmp_path):
                  "- FR-1.AC2: **Cho** bối cảnh FR-1.AC2, **khi** thao tác, **thì** kết quả FR-1.AC2",
                  "- BR-1: tối đa 10 món", "- EC-1: hết hàng → báo lỗi", "**UF-1 · Mua hàng**",
                  "- **ENT-2 · Đơn hàng**: đơn của khách",
-                 "| NFR-2 | security | chỉ admin xử lý đơn | 100% route admin | F-3 |",
-                 "| INT-1 | Dịch vụ giao hàng | tính phí ship | dùng phí cố định | F-2 |",
+                 "- **NFR-2** (`security` · F-3): chỉ admin xử lý đơn",
+                 "  - _Đo bằng:_ 100% route admin",
+                 "- **INT-1 · Dịch vụ giao hàng** (F-2): tính phí ship",
+                 "  - _Khi lỗi:_ dùng phí cố định",
                  "- admin là nhân viên nội bộ _(F-3)_", "- OQ-2: có voucher? _(toàn hệ thống)_"):
         assert text in markdown, text
 

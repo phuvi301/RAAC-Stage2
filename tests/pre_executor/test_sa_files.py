@@ -47,6 +47,8 @@ def test_render_shows_files_under_their_folder_and_per_module():
     assert any(line.startswith("└── pyproject.toml") or line.startswith("├── pyproject.toml") for line in tree)
     assert "| `src/shop/` | mã nguồn |" in text and "| `pyproject.toml` | cấu hình | cấu hình dự án |" in text
     assert "| `src/shop/cart/api.py` | mã nguồn | API giỏ hàng |" in text  # bảng file trong mục module
+    assert "```mermaid\nflowchart LR" in text and "MOD_2 --> MOD_1" in text
+    assert "```mermaid\nclassDiagram" in text and "class " in text
 
 
 def test_task_slice_and_mas_requirement_carry_the_module_files():
