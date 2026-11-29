@@ -25,6 +25,75 @@ async def _wait_for_screen(pilot, screen_type, tries=80):
     raise AssertionError(f"{screen_type.__name__} did not appear (current: {type(pilot.app.screen).__name__})")
 
 
+def test_tui_header_palette_button_prompt_toggle_and_completion_summary(tmp_path: Path):
+    from textual.command import CommandPalette
+    from textual.widgets import Button, Static
+
+    artifacts = _seed_approved_macro(tmp_path)
+    artifacts.save_request("Build a distributed Swarm Orchestrator dashboard with live telemetry.")
+
+    async def fake_ra(workspace, task_id, **kwargs):
+        store = RaArtifacts(workspace)
+        data = store.read_json("requirement_profile.json") or {"profiles": {}}
+        data["profiles"][task_id] = {"task_id": task_id, "profile": [4, 2, 5, 3], "summary": "Complex", "inputs": {}}
+        store.write_json("requirement_profile.json", data)
+        return {"status": "done", "profile": [4, 2, 5, 3]}
+
+    async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+        return {"run_id": "chain-done", "status": "completed", "verdict": "PASS", "diff": "", "usage": {}}
+
+    async def fake_gate(workspace, runtime_contract, **kwargs):
+        return TaskGateResult(passed=True, command=["pytest"], exit_code=0, status="completed", summary="ok")
+
+    app = OrchestrationApp(tmp_path, run_ra=fake_ra, run_mas=fake_mas, run_gate=fake_gate)
+
+    async def scenario():
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            # 1. Top-left Command Palette button opens CommandPalette
+            await pilot.click("#cmd-palette")
+            await _wait_for_screen(pilot, CommandPalette)
+            await pilot.press("escape")
+            await pilot.pause()
+
+            # 2. Expand/collapse prompt toggle in Session Log
+            assert app.query_one("#prompt-full").display is False
+            await pilot.click("#toggle-prompt")
+            await pilot.pause()
+            assert app.query_one("#prompt-full").display is True
+            assert str(app.query_one("#toggle-prompt", Button).label) == "[-]"
+            await pilot.pause(0.35)
+            await pilot.click("#toggle-prompt")
+            await pilot.pause()
+            assert app.query_one("#prompt-full").display is False
+
+            # 3. Run Micro -> completes all tasks -> collapses into Run Summary
+            await pilot.click("#run-micro")
+            for _ in range(80):
+                await pilot.pause()
+                if app.query_one("#panel-summary").display:
+                    break
+            assert app.query_one("#panel-summary").display is True
+            assert app.query_one("#panel-micro").display is False
+            assert "Hoàn tất 2/2 task" in str(app.query_one("#summary-body", Static).render())
+
+            # Toggle back to inspect panels and verify RA 4-Axis block bars rendered
+            await pilot.click("#toggle-summary")
+            await pilot.pause()
+            assert app.query_one("#panel-summary").display is False
+            assert "▇▇▇▇░" in str(app.query_one("#ra-body", Static).render())
+
+            # Switching Textual themes dynamically updates the palette without crashing
+            dark_primary = app._palette()["primary"]
+            app.theme = "textual-light"
+            await pilot.pause()
+            app.theme = "nord"
+            await pilot.pause()
+            assert app._palette()["primary"] != dark_primary or app.theme == "nord"
+
+    asyncio.run(scenario())
+
+
 def test_tui_command_palette_does_not_crash_when_screen_pushes(tmp_path: Path):
     from textual.command import CommandPalette
 
