@@ -32,14 +32,14 @@ def test_changes_list_added_edited_and_removed_items():
 
 
 def test_business_analyst_changes_cover_the_new_ids_and_top_level_fields():
-    old = {"features": [], "key_entities": [{"id": "ENT-1", "name": "Giỏ"}],
+    old = {"features": [{"id": "F-1", "name": "Giỏ"}],
            "external_integrations": [], "open_questions": [{"id": "OQ-1", "text": "có voucher?"}],
            "overview": {"summary": "a"}, "assumptions": []}
-    new = {"features": [], "key_entities": [{"id": "ENT-1", "name": "Giỏ hàng"}],
+    new = {"features": [{"id": "F-1", "name": "Giỏ hàng"}],
            "external_integrations": [{"id": "INT-1", "name": "Giao hàng"}], "open_questions": [],
            "overview": {"summary": "b"}, "assumptions": []}
     assert summarize_changes(old, new, "business_analyst") == [
-        "~ thực thể ENT-1 Giỏ hàng", "+ tích hợp ngoài INT-1 Giao hàng", "- câu hỏi mở OQ-1 có voucher?", "~ overview"]
+        "~ chức năng F-1 Giỏ hàng", "+ tích hợp ngoài INT-1 Giao hàng", "- câu hỏi mở OQ-1 có voucher?", "~ overview"]
 
 
 def test_a_rule_violation_is_noted_in_the_trace():

@@ -36,19 +36,6 @@ def select_task(tasks_data: dict | list, task_id: str) -> tuple[TaskInput, list[
     return task, dependencies
 
 
-def entity_ids(architecture: dict | None, task: TaskInput) -> set[str] | None:
-    """ENT-n mà task chạm: theo data model của task (entity_ids), không ra gì thì theo module (owns_entities).
-    None khi không có kiến trúc dạng json: khi đó gửi mọi thực thể."""
-    if not architecture:
-        return None
-    # data model chỉ đúng hơn module (kiểu MVC: một module model sở hữu mọi thực thể); data model không gắn thực thể
-    # nào thì mới dựa vào module.
-    found = {eid for model in architecture.get("data_models", []) if model.get("id") in task.data_model_ids
-             for eid in model.get("entity_ids", [])}
-    return found or {eid for module in architecture.get("modules", []) if module.get("id") in task.module_ids
-                     for eid in module.get("owns_entities", [])}
-
-
 def build_ra_context(ba_spec: dict, sa_data: dict, task: TaskInput, *,
                      include_security: bool = False) -> tuple[dict, dict]:
     """Kiểm tra id BA/SA rồi dùng chung build_context_slice của PM để tạo (spec_context, architecture_context)."""
@@ -58,11 +45,10 @@ def build_ra_context(ba_spec: dict, sa_data: dict, task: TaskInput, *,
         "AC": ac_ids,
         "FR": set(requirements),
         "feature": {f["id"] for f in ba_spec.get("features", [])},
-        "EC": {c["id"] for c in ba_spec.get("edge_cases", [])},
         "NFR": {n["id"] for n in ba_spec.get("non_functional_requirements", [])},
     }
     for label, ids in (("AC", task.acceptance_criteria_ids), ("FR", task.fr_ids), ("feature", task.feature_ids),
-                       ("EC", task.edge_case_ids), ("NFR", task.nfr_ids)):
+                       ("NFR", task.nfr_ids)):
         unknown = [item for item in ids if item not in ba_known[label]]
         if unknown:
             raise ContextError(f"Task {task.id} trỏ tới {label} không có trong ba_spec.json: {', '.join(unknown)}")
@@ -82,20 +68,12 @@ def build_ra_context(ba_spec: dict, sa_data: dict, task: TaskInput, *,
             )
 
     sliced = build_context_slice(task.model_dump(), ba_spec, sa_data)
-    features = {f["id"] for f in sliced["features"]} | {fr["feature_id"] for fr in sliced["functional_requirements"]}
-    entities = entity_ids(sa_data, task)
     spec_context = {
         "features": sliced["features"],
         "functional_requirements": sliced["functional_requirements"],
-        "business_rules": sliced["business_rules"],
-        "edge_cases": sliced["edge_cases"],
-        "user_flows": [{"id": u["id"], "name": u.get("name", ""), "feature_ids": u.get("feature_ids", [])}
-                       for u in ba_spec.get("user_flows", []) if features & set(u.get("feature_ids", []))],
+        "manual_checks": sliced["manual_checks"],
         "non_functional_requirements": sliced["non_functional_requirements"],
         "external_integrations": sliced["external_integrations"],
-        "key_entities": [e for e in ba_spec.get("key_entities", [])
-                         if entities is None or e.get("id") in entities or e.get("name") in entities],
-        "constraints": ba_spec.get("constraints", []),
         "assumptions": sliced["relevant_assumptions"],
         "open_questions": sliced["relevant_open_questions"],
     }

@@ -1,20 +1,14 @@
 """Flow solution_architect -> role `solution_architect` (Solution Architect, tầng Macro).
 
-Thay cho tech_select + architecture + phần runtime/test mục tiêu của environment (các stub cũ).
-Vào:  đặc tả BA đã duyệt (artifacts.read_ba_spec(): ba_spec.json; requirement_profile.json của workspace cũ) + request +
-      Clarification + workspace_mode (greenfield/brownfield, tính bằng code) + local_toolchains (toolchain đã cài trên
-      máy, raac.toolchains) + góp ý; khi revise thêm bản nháp hiện tại.
-Ra:   solution_architecture.json (+ .md): tech stack, thư mục, file dự kiến (path, mục đích, module, loại), module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc
-      bảo mật, runtime/test contract, ràng buộc toàn cục CON-n (chỉ-đọc với tầng Micro L1–L3), quyết định ADR-n.
-      Không đi vào hàm helper nội bộ hay từng bước sửa file (việc của tầng Micro trên repo thật).
-Luật (bằng code): id MOD/DM/API/CON/ADR duy nhất; tên module/thư viện/data model không trùng; thư mục và file không trùng; file nằm trong thư mục khai báo hoặc ở gốc, trỏ module có thật; mọi module có ít nhất một file;
-đường dẫn tương đối POSIX; module chỉ phụ thuộc module có thật, không tự phụ thuộc, không vòng; mọi F-n có module phụ
-trách và module chỉ trỏ F-n có thật; data model/API trỏ module có thật; API trỏ FR-n có thật; NFR trong
-security_architecture có thật; có NFR security thì security_architecture phải nhắc đủ id và có nội dung; env_vars
-không chứa giá trị trông như secret thật. Khi BA có id ENT-n/INT-n: data_model.entity_ids chỉ trỏ ENT có thật và mọi
-ENT được một data model (entity_ids) hoặc module (owns_entities) nhận; api_contract.integration_ids chỉ trỏ INT có thật
-và mọi INT có hợp đồng phủ (workspace cũ không có id thì bỏ qua). Ràng buộc brownfield (giữ stack hiện có) nằm ở
-prompt, không kiểm cứng.
+Vào:  đặc tả BA đã duyệt (ba_spec.json) + request + Clarification + workspace_mode + local_toolchains (raac.toolchains)
+      + góp ý; khi revise thêm bản nháp hiện tại.
+Ra:   solution_architecture.json (+ .md): tech stack, file dự kiến ở trạng thái cuối (path, mục đích, module, loại),
+      module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc bảo mật, runtime/test contract, ràng buộc CON-n (chỉ
+      quyết định kiến trúc/convention mới, có `basis`), quyết định ADR-n.
+Luật (bằng code, chỉ cấu trúc): id duy nhất; đường dẫn tương đối POSIX, file không trùng và trỏ module có thật; mọi
+module có file; module chỉ phụ thuộc module có thật, không vòng; mọi F-n có module phụ trách; data model/API trỏ module
+có thật, API trỏ FR-n có thật; `basis` của CON là ADR-n/NFR-n có thật hoặc "request"; NFR security được nêu trong
+security_architecture; env_vars không chứa giá trị trông như secret thật.
 """
 
 import re
@@ -44,8 +38,6 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
     frs = {fr["id"] for fr in ba_spec.get("functional_requirements", [])}
     nfrs = {nfr["id"] for nfr in ba_spec.get("non_functional_requirements", [])}
     security = security_nfr_ids(ba_spec)
-    entities = [e["id"] for e in ba_spec.get("key_entities", []) if isinstance(e, dict) and e.get("id")]
-    integrations = [i["id"] for i in ba_spec.get("external_integrations", []) if isinstance(i, dict) and i.get("id")]
 
     def check(output: SolutionArchitectureOutput) -> list[str]:
         problems = duplicates("module id", [m.id for m in output.modules])
@@ -53,29 +45,21 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
         problems += duplicates("API contract id", [a.id for a in output.api_contracts])
         problems += duplicates("global constraint id", [c.id for c in output.global_constraints])
         problems += duplicates("decision id", [d.id for d in output.decisions])
-        problems += duplicates("module name", [m.name.lower() for m in output.modules])
-        problems += duplicates("library", [lib.name.lower() for lib in output.tech_stack.libraries])
-        problems += duplicates("data model name", [d.name.lower() for d in output.data_models])
-        problems += duplicates("folder path", [f.path.rstrip("/") for f in output.folders])
         problems += duplicates("file path", [f.path for f in output.files])
-        for label, item_path in ([("folder", f.path) for f in output.folders]
-                                 + [(f"module {m.id}", m.path) for m in output.modules]
+        for label, item_path in ([(f"module {m.id}", m.path) for m in output.modules]
                                  + [(f"file {f.path}", f.path) for f in output.files]):
             error = validate_relative_path(item_path)
             if error:
                 problems.append(f"{label}: {error}")
 
         modules = {m.id for m in output.modules}
-        folders = [f.path.strip("/") for f in output.folders]
         for file in output.files:
             if file.path.endswith("/"):
                 problems.append(f"file {file.path} must be a file path, not a folder")
-            elif "/" in file.path and not any(file.path.startswith(folder + "/") for folder in folders):
-                problems.append(f"file {file.path} is not inside a declared folder; add its folder to `folders`")
             if file.module_id and file.module_id not in modules:
                 problems.append(f"file {file.path} points to unknown module {file.module_id}")
-        owned = {file.module_id for file in output.files}
-        empty = [m.id for m in output.modules if m.id not in owned]
+        with_files = {file.module_id for file in output.files}
+        empty = [m.id for m in output.modules if m.id not in with_files]
         if empty:
             problems.append(f"modules {empty} have no file in `files`; list their main files")
         graph = {}
@@ -104,24 +88,11 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
             missing = [frid for frid in contract.fr_ids if frid not in frs]
             if missing:
                 problems.append(f"API contract {contract.id} refers to unknown functional requirements {missing}")
-
-        if entities:
-            for model in output.data_models:
-                unknown = [eid for eid in model.entity_ids if eid not in entities]
-                if unknown:
-                    problems.append(f"data model {model.id} refers to unknown entities {unknown}")
-            mapped = ({eid for model in output.data_models for eid in model.entity_ids}
-                      | {eid for module in output.modules for eid in module.owns_entities})
-            problems += [f"entity {eid} is not mapped to any data model entity_ids or module owns_entities"
-                         for eid in entities if eid not in mapped]
-        if integrations:
-            for contract in output.api_contracts:
-                unknown = [iid for iid in contract.integration_ids if iid not in integrations]
-                if unknown:
-                    problems.append(f"API contract {contract.id} refers to unknown integrations {unknown}")
-            served = {iid for contract in output.api_contracts for iid in contract.integration_ids}
-            problems += [f"integration {iid} is not covered by any API contract integration_ids"
-                         for iid in integrations if iid not in served]
+        decisions = {d.id for d in output.decisions}
+        for constraint in output.global_constraints:
+            if constraint.basis not in decisions | nfrs | {"request"}:
+                problems.append(f"constraint {constraint.id} has basis {constraint.basis!r}: point it to an ADR-n, "
+                                "an NFR-n or \"request\"; do not restate functional requirements as constraints")
 
         architecture = output.security_architecture
         missing = [nid for nid in architecture.nfr_ids if nid not in nfrs]

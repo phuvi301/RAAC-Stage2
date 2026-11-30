@@ -13,7 +13,7 @@ from raac.pre_executor.artifacts import FLOWS, Artifacts
 from raac.pre_executor.flows import project_manager
 from raac.pre_executor.flows.base import FlowError
 from raac.ra import analyze, cli
-from raac.ra.context import ContextError, build_ra_context, entity_ids, prompt_in_sync, rubric_text, select_task, sync_prompt
+from raac.ra.context import ContextError, build_ra_context, prompt_in_sync, rubric_text, select_task, sync_prompt
 from raac.ra.contracts import PROMPT_FILE, RUBRIC_FILE, RUBRIC_MARKER
 from raac.ra.render import render_profiles
 
@@ -30,17 +30,9 @@ def sample_ba_spec() -> dict:
     return {
         "overview": {"summary": "Cửa hàng online", "product_goal": "Bán hàng", "target_users": ["khách hàng"]},
         "features": [
-            {"id": "F-1", "name": "Tài khoản", "description": "quản lý tài khoản", "priority": "high",
-             "why_priority": "lõi", "independent_test": "đổi email", "sources": ["request"]},
-            {"id": "F-2", "name": "Giỏ hàng", "description": "thêm món", "priority": "medium",
-             "why_priority": "cần", "independent_test": "thêm 1 món", "sources": ["request"]},
-            {"id": "F-3", "name": "Thanh toán", "description": "thanh toán đơn", "priority": "low",
-             "why_priority": "bổ sung", "independent_test": "thanh toán", "sources": ["request"]},
-        ],
-        "success_criteria": [{"id": "SC-1", "outcome": "Đặt hàng nhanh", "metric": "< 2 phút"}],
-        "key_entities": [
-            {"id": "ENT-1", "name": "User", "description": "tài khoản người dùng", "attributes": ["email"], "relations": []},
-            {"id": "ENT-2", "name": "Order", "description": "đơn hàng", "attributes": ["total"], "relations": []},
+            {"id": "F-1", "name": "Tài khoản", "description": "quản lý tài khoản", "priority": "high"},
+            {"id": "F-2", "name": "Giỏ hàng", "description": "thêm món", "priority": "medium"},
+            {"id": "F-3", "name": "Thanh toán", "description": "thanh toán đơn", "priority": "low"},
         ],
         "non_functional_requirements": [
             {"id": "NFR-1", "category": "security", "requirement": "xác thực đổi email", "metric": "100% route",
@@ -56,12 +48,9 @@ def sample_ba_spec() -> dict:
             {"id": "INT-2", "name": "Payment Gateway", "purpose": "thu tiền", "feature_ids": ["F-3"],
              "failure_behavior": "báo lỗi"},
         ],
-        "constraints": ["chỉ dùng SQLite cho bản đầu"],
         "assumptions": [{"text": "giao toàn quốc", "clarification_id": None, "feature_ids": []},
                         {"text": "email là duy nhất", "clarification_id": None, "feature_ids": ["F-1"]}],
         "out_of_scope": ["app mobile"],
-        "user_flows": [{"id": "UF-1", "name": "Đổi email", "actor": "khách", "feature_ids": ["F-1"], "steps": ["nhập", "xác nhận"]}],
-        "business_rules": [{"id": "BR-1", "feature_id": "F-1", "rule": "mỗi email thuộc một tài khoản"}],
         "functional_requirements": [
             {"id": "FR-1", "feature_id": "F-1", "description": "đổi email có xác nhận", "priority": "high",
              "acceptance_criteria": [_ac("FR-1", 1), _ac("FR-1", 2)]},
@@ -69,11 +58,6 @@ def sample_ba_spec() -> dict:
              "acceptance_criteria": [_ac("FR-2", 1)]},
             {"id": "FR-3", "feature_id": "F-3", "description": "tạo giao dịch thanh toán", "priority": "low",
              "acceptance_criteria": [_ac("FR-3", 1)]},
-        ],
-        "edge_cases": [
-            {"id": "EC-1", "feature_id": "F-1", "situation": "email đã tồn tại", "expected": "từ chối"},
-            {"id": "EC-2", "feature_id": "F-1", "situation": "token hết hạn", "expected": "báo lỗi"},
-            {"id": "EC-3", "feature_id": "F-3", "situation": "hết hạn thẻ", "expected": "từ chối"},
         ],
         "open_questions": [{"id": "OQ-1", "text": "hỗ trợ OTP SMS?", "feature_ids": ["F-3"]}],
     }
@@ -89,28 +73,27 @@ def sample_sa_data() -> dict:
             "database": {"name": "SQLite", "version_constraint": "", "reason": "gọn"},
             "libraries": [{"name": "pydantic", "version_constraint": "", "reason": "schema"}],
         },
-        "folders": [{"path": "app", "purpose": "mã nguồn"}, {"path": "tests", "purpose": "kiểm thử"}],
         "modules": [
             {"id": "MOD-1", "name": "core", "path": "app/core", "responsibility": "cấu hình",
-             "feature_ids": [], "depends_on": [], "owns_entities": []},
+             "feature_ids": [], "depends_on": []},
             {"id": "MOD-2", "name": "accounts", "path": "app/accounts", "responsibility": "tài khoản",
-             "feature_ids": ["F-1"], "depends_on": ["MOD-1"], "owns_entities": ["ENT-1"]},
+             "feature_ids": ["F-1"], "depends_on": ["MOD-1"]},
             {"id": "MOD-3", "name": "cart", "path": "app/cart", "responsibility": "giỏ hàng",
-             "feature_ids": ["F-2"], "depends_on": ["MOD-1"], "owns_entities": []},
+             "feature_ids": ["F-2"], "depends_on": ["MOD-1"]},
             {"id": "MOD-4", "name": "payments", "path": "app/payments", "responsibility": "thanh toán",
-             "feature_ids": ["F-3"], "depends_on": ["MOD-1"], "owns_entities": ["ENT-2"]},
+             "feature_ids": ["F-3"], "depends_on": ["MOD-1"]},
         ],
         "data_models": [
             {"id": "DM-1", "name": "PaymentTx", "module_id": "MOD-4", "description": "giao dịch",
-             "fields": [{"name": "id", "field_type": "int", "constraints": "pk"}], "relations": [], "entity_ids": ["ENT-2"]},
+             "fields": [{"name": "id", "field_type": "int", "constraints": "pk"}], "relations": []},
             {"id": "DM-2", "name": "EmailChangeRequest", "module_id": "MOD-2", "description": "đổi email",
-             "fields": [{"name": "id", "field_type": "int", "constraints": "pk"}], "relations": [], "entity_ids": []},
+             "fields": [{"name": "id", "field_type": "int", "constraints": "pk"}], "relations": []},
         ],
         "api_contracts": [
             {"id": "API-1", "module_id": "MOD-2", "kind": "http", "signature": "POST /accounts/email",
-             "purpose": "đổi email", "fr_ids": ["FR-1"], "integration_ids": ["INT-1"]},
+             "purpose": "đổi email", "fr_ids": ["FR-1"]},
             {"id": "API-2", "module_id": "MOD-3", "kind": "http", "signature": "POST /cart",
-             "purpose": "thêm món", "fr_ids": ["FR-2"], "integration_ids": []},
+             "purpose": "thêm món", "fr_ids": ["FR-2"]},
         ],
         "security_architecture": {"auth_strategy": "JWT", "authorization_model": "RBAC",
                                   "sensitive_data_rules": ["mã hóa token"], "trust_boundaries": ["public/api"],
@@ -130,31 +113,29 @@ def sample_sa_data() -> dict:
 def sample_tasks_doc(ba_spec: dict, sa_data: dict) -> dict:
     raw = {
         "summary": "Kế hoạch 5 task",
-        "milestones": [],
         "tasks": [
             {"id": "T1", "title": "Dựng khung dự án", "kind": "bootstrap", "goal": "tạo khung app và pytest",
-             "depends_on": [], "feature_ids": [], "fr_ids": [], "acceptance_criteria_ids": [], "edge_case_ids": [],
-             "nfr_ids": [], "module_ids": ["MOD-1"], "api_contract_ids": [], "data_model_ids": [],
+             "depends_on": [], "feature_ids": [], "fr_ids": [], "acceptance_criteria_ids": [], "nfr_ids": [], "module_ids": ["MOD-1"], "api_contract_ids": [], "data_model_ids": [],
              "constraint_ids": ["CON-1"], "target_paths": ["app/core"], "verification_scope": "pytest khung",
              "integration_notes": "", "open_assumptions": []},
             {"id": "T2", "title": "Thêm món vào giỏ", "kind": "feature", "goal": "thêm món vào giỏ",
              "depends_on": ["T1"], "feature_ids": ["F-2"], "fr_ids": ["FR-2"], "acceptance_criteria_ids": ["FR-2.AC1"],
-             "edge_case_ids": [], "nfr_ids": [], "module_ids": ["MOD-3"], "api_contract_ids": ["API-2"],
+             "nfr_ids": [], "module_ids": ["MOD-3"], "api_contract_ids": ["API-2"],
              "data_model_ids": [], "constraint_ids": [], "target_paths": ["app/cart"],
              "verification_scope": "pytest cart", "integration_notes": "", "open_assumptions": []},
             {"id": "T3", "title": "Đổi email có xác nhận", "kind": "feature", "goal": "đổi email với token xác thực",
              "depends_on": ["T1"], "feature_ids": ["F-1"], "fr_ids": ["FR-1"], "acceptance_criteria_ids": ["FR-1.AC1"],
-             "edge_case_ids": ["EC-1"], "nfr_ids": ["NFR-1"], "module_ids": ["MOD-2"], "api_contract_ids": ["API-1"],
+             "nfr_ids": ["NFR-1"], "module_ids": ["MOD-2"], "api_contract_ids": ["API-1"],
              "data_model_ids": ["DM-2"], "constraint_ids": ["CON-2"], "target_paths": ["app/accounts"],
              "verification_scope": "pytest accounts", "integration_notes": "", "open_assumptions": []},
             {"id": "T4", "title": "Lưu bản ghi", "kind": "feature", "goal": "lưu bản ghi",
              "depends_on": ["T1"], "feature_ids": ["F-3"], "fr_ids": ["FR-3"], "acceptance_criteria_ids": ["FR-3.AC1"],
-             "edge_case_ids": ["EC-3"], "nfr_ids": ["NFR-3"], "module_ids": ["MOD-4"], "api_contract_ids": [],
+             "nfr_ids": ["NFR-3"], "module_ids": ["MOD-4"], "api_contract_ids": [],
              "data_model_ids": ["DM-1"], "constraint_ids": [], "target_paths": ["app/payments"],
              "verification_scope": "pytest", "integration_notes": "", "open_assumptions": []},
             {"id": "T10", "title": "Hoàn tất xác nhận email", "kind": "feature", "goal": "xử lý token hết hạn",
              "depends_on": ["T3"], "feature_ids": ["F-1"], "fr_ids": ["FR-1"], "acceptance_criteria_ids": ["FR-1.AC2"],
-             "edge_case_ids": ["EC-2"], "nfr_ids": ["NFR-1"], "module_ids": ["MOD-2"], "api_contract_ids": ["API-1"],
+             "nfr_ids": ["NFR-1"], "module_ids": ["MOD-2"], "api_contract_ids": ["API-1"],
              "data_model_ids": ["DM-2"], "constraint_ids": [], "target_paths": ["app/accounts"],
              "verification_scope": "pytest edge case", "integration_notes": "", "open_assumptions": []},
         ],
@@ -231,14 +212,13 @@ def test_select_task_and_build_ra_context_matches_pm_slice():
 
     assert spec_ctx["functional_requirements"] == t3_pm_slice["functional_requirements"]
     assert [ac["id"] for ac in spec_ctx["functional_requirements"][0]["acceptance_criteria"]] == ["FR-1.AC1"]
-    assert spec_ctx["edge_cases"] == t3_pm_slice["edge_cases"]
-    assert [c["id"] for c in spec_ctx["edge_cases"]] == ["EC-1"]  # không kéo EC-2 của T10
+    assert spec_ctx["manual_checks"] == t3_pm_slice["manual_checks"] == []
+    assert set(spec_ctx) == {"features", "functional_requirements", "manual_checks", "non_functional_requirements",
+                             "external_integrations", "assumptions", "open_questions"}
     assert spec_ctx["non_functional_requirements"] == t3_pm_slice["non_functional_requirements"]
     assert [n["id"] for n in spec_ctx["non_functional_requirements"]] == ["NFR-1"]
     assert [i["id"] for i in spec_ctx["external_integrations"]] == ["INT-1"]
     assert spec_ctx["open_questions"] == []
-    assert entity_ids(sa_data, task) == {"ENT-1"}
-    assert [e["id"] for e in spec_ctx["key_entities"]] == ["ENT-1"]
     assert [m["id"] for m in arch_ctx["modules"]] == ["MOD-2"]
     assert [a["id"] for a in arch_ctx["api_contracts"]] == ["API-1"]
     assert arch_ctx["security_architecture"] == sa_data["security_architecture"]

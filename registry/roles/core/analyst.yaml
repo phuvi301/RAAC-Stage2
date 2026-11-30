@@ -2,7 +2,7 @@ id: analyst
 role: Analyst
 group: core
 prompt: prompts/analyst.md
-prompt_version: chain-v8
+prompt_version: chain-v9
 tools:
   - list_files
   - read_file

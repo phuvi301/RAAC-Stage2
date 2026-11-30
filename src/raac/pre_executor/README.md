@@ -115,7 +115,7 @@ Mọi thứ nằm trong `<workspace>/.raac/pre_executor/` (có `.gitignore` riê
 | `request.md` | yêu cầu gốc |
 | `answers.md`, `clarification.json` | câu hỏi/trả lời của clarify (kèm bảng độ phủ từng vòng), bản đã chốt |
 | `coverage.json` | độ phủ cuối của 10 nhóm: rõ / đã rõ sau khi hỏi / để bước sau / không áp dụng / còn thiếu |
-| `ba_spec.md/.json` | đặc tả nghiệp vụ: tổng quan, chức năng F-n, tiêu chí thành công SC-n, thực thể ENT-n, NFR-n, tích hợp ngoài INT-n, user flow, quy tắc, FR + AC Given/When/Then, trường hợp biên, giả định, câu hỏi mở OQ-n (NFR/INT/giả định/OQ gắn `feature_ids`) |
+| `ba_spec.md/.json` | đặc tả nghiệp vụ: tổng quan, chức năng F-n (chỉ để gom), FR-n có `source` {ref, quote} + AC Given/When/Then (`automated`/`manual`; edge case và quy tắc viết thành AC), NFR-n và INT-n có `source`, giả định, ngoài phạm vi, câu hỏi mở OQ-n (NFR/INT/giả định/OQ gắn `feature_ids`) |
 | `solution_architecture.md/.json` | tech stack, module, data model, API, bảo mật, runtime/test, ràng buộc toàn cục, ADR |
 | `tasks.md/.json` | DAG task + `execution_order` + `context_slice` từng task cho vòng lặp MAS |
 | `usage.json` | token đã dùng: từng lần chạy flow và cộng dồn theo flow |
@@ -146,9 +146,9 @@ Specification Template (Robertson), Karl Wiegers *Software Requirements*, User S
 | Flow (vai trong sơ đồ) | Role | Đầu vào (đã chốt/duyệt) | Đầu ra | Duyệt | Luật kiểm bằng code |
 |---|---|---|---|---|---|
 | clarify (Clarification Manager) | `clarifier` | yêu cầu thô hoặc spec (+ câu trả lời vòng trước) | **Clarification** `answers.md` → `clarification.json` + `coverage.json` | tự chốt, chỉ hỏi-đáp | đủ 10 nhóm độ phủ; không complete khi còn missing; chỉ hỏi nhóm partial/missing; trắc nghiệm 2–5 lựa chọn, khuyến nghị nằm trong lựa chọn; không hỏi lại |
-| business_analyst (Business Analyst) | `business_analyst` | request + Clarification + coverage + `workspace_mode` | **Đặc tả nghiệp vụ** `ba_spec.json/.md`: F-n, SC-n, ENT-n, NFR-n, INT-n, UF-n, BR-n, FR-n + FR-n.ACm, EC-n, giả định, OQ-n (NFR/INT/giả định/OQ gắn `feature_ids`) | góp ý + approve | id F/SC/ENT/NFR/INT/UF/BR/FR/AC/EC/OQ và tên chức năng/thực thể không trùng; chức năng có lý do ưu tiên + cách kiểm độc lập; có SC và SC không nêu tên công nghệ/vendor (`TECH_VENDOR_WORDS`); căn cứ là request/Qn có thật; câu giữ khuyến nghị phải vào giả định; ≤ 5 OQ; mọi `feature_id(s)` trỏ F-n có thật; AC đặt tên theo FR; mỗi chức năng có FR; chức năng ưu tiên cao có user flow và trường hợp biên |
-| solution_architect (Solution Architect) | `solution_architect` | đặc tả BA (`read_ba_spec`) + request + Clarification + `workspace_mode` (+ đọc repo nếu brownfield) | **Tech stack, thư mục, cấu trúc mức file (`files`: path, mục đích, module, loại), module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc bảo mật, runtime/test contract, ràng buộc toàn cục CON-n, quyết định ADR-n** `solution_architecture.json/.md` | góp ý + approve | id/tên/thư mục/file không trùng; file nằm trong thư mục khai báo (hoặc ở gốc), module của file có thật, mọi module có ít nhất một file; đường dẫn tương đối POSIX; module chỉ phụ thuộc module có thật, không vòng; mọi F-n có module; tham chiếu F/FR/NFR/MOD có thật; mọi ENT-n có data model/module nhận và mọi INT-n có API phủ (khi BA có id); NFR security phải được phủ trong `security_architecture`; `env_vars` không chứa giá trị giống secret |
-| project_manager (Project Manager) | `project_manager` | đặc tả BA + solution_architecture + `workspace_mode` | **DAG task T1..Tn** (metadata khách quan + id tham chiếu) → code tạo `execution_order` (Kahn, tái lập) + `context_slice` từng task, chép nguyên `global_tech_stack`/`global_runtime_contract` → `tasks.json/.md` | góp ý + approve | id/tiêu đề không trùng; DAG hợp lệ, có task gốc; greenfield có bootstrap gốc và mọi task phụ thuộc vào nó; đường dẫn tương đối; tham chiếu BA/SA có thật; AC kéo theo FR; milestone hợp lệ; phủ 100% AC, MOD, NFR security, EC của feature high; NFR security gắn feature nằm ở task chạm feature đó; không gộp dự án lớn vào 1 task; schema cấm `level`/`risk`/4 điểm |
+| business_analyst (Business Analyst) | `business_analyst` | request + Clarification + coverage + `workspace_mode` | **Đặc tả nghiệp vụ** `ba_spec.json/.md`: F-n, FR-n + FR-n.ACm, NFR-n, INT-n, giả định, ngoài phạm vi, OQ-n | góp ý + approve | id không trùng; mỗi FR/NFR/INT trích nguyên văn (`source.quote`) từ request hoặc câu trả lời Qn có thật; câu giữ khuyến nghị phải vào giả định; ≤ 5 OQ; mọi `feature_id(s)` trỏ F-n có thật; AC đặt tên theo FR; mỗi chức năng có FR |
+| solution_architect (Solution Architect) | `solution_architect` | đặc tả BA (`read_ba_spec`) + request + Clarification + `workspace_mode` (+ đọc repo nếu brownfield) | **Tech stack, cấu trúc mức file (`files`: path, mục đích ở trạng thái cuối, module, loại), module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc bảo mật, runtime/test contract, ràng buộc CON-n (chỉ quyết định mới, có `basis`), quyết định ADR-n** `solution_architecture.json/.md` | góp ý + approve | id/file không trùng; module của file có thật, mọi module có ít nhất một file; đường dẫn tương đối POSIX; module chỉ phụ thuộc module có thật, không vòng; mọi F-n có module; tham chiếu F/FR/NFR/MOD có thật; `basis` của CON là ADR-n/NFR-n có thật hoặc "request"; NFR security phải được phủ trong `security_architecture`; `env_vars` không chứa giá trị giống secret |
+| project_manager (Project Manager) | `project_manager` | đặc tả BA + solution_architecture + `workspace_mode` | **DAG task T1..Tn** (AC automated + id SA tham chiếu) → code suy `fr_ids`/`feature_ids` từ AC, tạo `execution_order` (Kahn, tái lập) + `context_slice` từng task, chép nguyên `global_tech_stack`/`global_runtime_contract` → `tasks.json/.md` | góp ý + approve | id/tiêu đề không trùng; DAG hợp lệ, có task gốc; đường dẫn tương đối; tham chiếu BA/SA có thật; mỗi AC automated ở đúng một task, AC manual không giao cho task; mọi MOD có task; schema cấm `level`/`risk`/4 điểm |
 
 **Business Analyst** chốt *làm cái gì*: chức năng, yêu cầu chi tiết + AC, NFR, thực thể, tích hợp ngoài. Đây là
 "hợp đồng" nghiệp vụ cho các flow thiết kế phía sau.
@@ -215,19 +215,22 @@ project_manager ◄────────────────────�
 | 3 | `requirements` + `profile` — xong, sau đó gộp thành `business_analyst` (bước 6) |
 | 5 | `solution_architect` + `project_manager` (thay 4 stub tech_select/architecture/environment/task_decomposer) — **code + test xong, chưa chạy thật** |
 | 6 | Gộp `requirements` + `profile` thành `business_analyst` (`ba_spec.json` có ENT/INT/OQ + `feature_ids`); clarify có `workspace_mode` + `--auto-assume`; SA kiểm ENT/INT; PM lọc giả định/OQ/INT theo feature — **code + test xong, chưa chạy thật** |
+| 7 | Thiết kế lại Macro (2026-11-30, `pre-executor-v6`): mọi yêu cầu có căn cứ trích nguyên văn; bỏ SC/ENT/UF/BR/EC/constraints khỏi BA, `folders`/map ENT-INT khỏi SA, milestone/bootstrap/giới hạn 8 AC/luật tài liệu khỏi PM; AC `manual`; slice chỉ chứa đúng AC của task — **code + test xong, chưa chạy thật** |
 
 
 ## Cần thống nhất / quyết định
 
 - Workspace tạo trước khi gộp BA (có `requirements.json`/`requirement_profile.json` và approvals của
   `requirements`/`profile`) phải chạy lại từ `business_analyst`, vì gate chỉ biết 4 flow mới.
-- `tasks.json` (`schema_version: tasks-v2`) với người làm vòng lặp MAS: chỉ đọc khi `project_manager` là
+- `tasks.json` (`schema_version: tasks-v3`) với người làm vòng lặp MAS: chỉ đọc khi `project_manager` là
   `approved`, duyệt theo `execution_order`. `context_slice` (ràng buộc toàn cục, hợp đồng API, data model) và
   `global_runtime_contract` là ràng buộc chỉ-đọc, và `test_command` là regression gate sau mỗi task.
 - `context_slice.security_architecture` chỉ có khi task tham chiếu NFR security, ràng buộc CON loại `security`, hoặc
   chạm một feature nằm trong `feature_ids` của NFR security. Không dùng từ khoá (auth/payment) vì không xác định.
 - `context_slice` có thêm `external_integrations` và `relevant_open_questions`. Cùng với `relevant_assumptions`,
-  chúng được lọc theo `feature_ids` của task; mục không gắn feature là toàn cục và luôn được giữ.
+  chúng được lọc theo `feature_ids` của task (code suy từ AC của task); mục không gắn feature là toàn cục và luôn được giữ.
+  `context_slice.functional_requirements` chỉ kèm đúng AC của task; AC `manual` của các FR đó nằm ở `manual_checks`
+  (tham khảo, không phải việc của task).
 - Dò và cài môi trường thật trên máy (flow `environment` cũ đã gỡ) giờ là việc của tầng thực thi MAS.
 
 ## Kiểm thử

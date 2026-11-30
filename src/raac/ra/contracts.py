@@ -2,7 +2,7 @@
 
 Đầu vào (đọc từ workspace, không qua model):
 - TaskInput: một task trong tasks.json (do project_manager tạo, schema TaskSpec): id, title, kind, goal, depends_on,
-  feature_ids, fr_ids, acceptance_criteria_ids (FR-n.ACm trong ba_spec.json), edge_case_ids, nfr_ids, module_ids,
+  feature_ids, fr_ids, acceptance_criteria_ids (FR-n.ACm trong ba_spec.json), nfr_ids, module_ids,
   api_contract_ids, data_model_ids, constraint_ids, target_paths, verification_scope, ...
 
 Đầu ra (role RequirementAnalyzer, mỗi task một mục trong requirement_profile.json):
@@ -62,7 +62,6 @@ class TaskInput(BaseModel):
     feature_ids: list[str] = Field(default_factory=list)  # F-n
     fr_ids: list[str] = Field(default_factory=list)  # FR-n
     acceptance_criteria_ids: list[str] = Field(default_factory=list)  # FR-n.ACm
-    edge_case_ids: list[str] = Field(default_factory=list)  # EC-n
     nfr_ids: list[str] = Field(default_factory=list)  # NFR-n
     module_ids: list[str] = Field(default_factory=list)  # MOD-n (solution_architecture)
     api_contract_ids: list[str] = Field(default_factory=list)  # API-n

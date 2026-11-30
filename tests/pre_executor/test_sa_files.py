@@ -29,8 +29,7 @@ def test_valid_file_structure_has_no_problem():
 def test_file_rules():
     assert any("duplicate file path" in p for p in problems(files=files({"path": "src/shop/cart/api.py",
                                                                           "purpose": "trùng", "module_id": "MOD-2"})))
-    assert any("not inside a declared folder" in p for p in problems(files=files({"path": "web/app.ts",
-                                                                                   "purpose": "x", "module_id": "MOD-2"})))
+    assert not problems(files=files({"path": "web/app.ts", "purpose": "x", "module_id": "MOD-2"}))  # không cần folders
     assert any("unknown module MOD-9" in p for p in problems(files=files({"path": "src/shop/x.py", "purpose": "x",
                                                                            "module_id": "MOD-9"})))
     assert any("modules ['MOD-3'] have no file" in p for p in problems(files=files(drop=("src/shop/orders/service.py",))))
@@ -45,7 +44,7 @@ def test_render_shows_files_under_their_folder_and_per_module():
                                                         for line in tree)
     assert any("test_cart.py" in line and line.rstrip().endswith("MOD-2 · test") for line in tree)
     assert any(line.startswith("└── pyproject.toml") or line.startswith("├── pyproject.toml") for line in tree)
-    assert "| `src/shop/` | mã nguồn |" in text and "| `pyproject.toml` | cấu hình | cấu hình dự án |" in text
+    assert "| `pyproject.toml` | cấu hình | cấu hình dự án |" in text
     assert "| `src/shop/cart/api.py` | mã nguồn | API giỏ hàng |" in text  # bảng file trong mục module
     assert "```mermaid\nflowchart LR" in text and "MOD_2 --> MOD_1" in text
     assert "```mermaid\nclassDiagram" in text and "class " in text

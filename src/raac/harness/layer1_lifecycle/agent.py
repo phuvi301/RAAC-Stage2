@@ -1225,10 +1225,13 @@ class AgentRunner:
                 }
             )
             catalog = request.get("artifacts", {}).get("ac_catalog", {})
-            if observed["status"] == "passed" and catalog and set(output["covered_ac_ids"]) != set(catalog):
+            # An AC the Tester explicitly reported (e.g. untested: manual-only) is accounted for; only silent omissions loop.
+            reported = set(output["covered_ac_ids"]) | {item["ac_id"] for item in output.get("acceptance_results", [])}
+            missing = set(catalog) - reported
+            if observed["status"] == "passed" and missing:
                 self._continue_testing(state, "incomplete_test_coverage",
                     "The selected suite passed, but AC coverage is incomplete. Missing IDs: "
-                    + ", ".join(sorted(set(catalog) - set(output["covered_ac_ids"])))
+                    + ", ".join(sorted(missing))
                     + ". Add independent development tests and run_tests for these criteria before handing off. "
                     "Do not invent coverage or weaken criteria. If implementation fails, report the observed failure. "
                     "blocking_issues contains actionable unresolved problems only, never passing test counts.")
@@ -1248,7 +1251,10 @@ class AgentRunner:
             ]
             output["verdict"] = (
                 "fail"
-                if any(item["status"] in {"failed", "error"} for item in results)
+                if any(item["status"] in {"failed", "error"}
+                       for item in results + output.get("runtime_test_results", []))
+                or any(item["status"] in {"failed", "error", "untested"}
+                       for item in output.get("acceptance_results", []))
                 else "pass"
             )
             if observed["status"] != "passed":

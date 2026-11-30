@@ -43,6 +43,23 @@ async def test_missing_coverage_stays_with_tester_but_assertion_failure_hands_of
 
 
 @pytest.mark.asyncio
+async def test_explicitly_untested_ac_hands_off_as_fail_instead_of_looping(tmp_path):
+    untested = report(["AC1"]) | {"verdict": "fail", "failure_scope": "coverage", "acceptance_results": [
+        {"ac_id": "AC1", "status": "passed"}, {"ac_id": "AC2", "status": "untested", "details": "manual only"}]}
+    runner, client, seen = make_runner(tmp_path, [{"content": json.dumps(untested)}])
+    runner.tools.workspace.test_spec = {"command": ["node", "--test"], "cwd": ".", "env": {}}
+    async def execute(*args, **kwargs):
+        return {"status": "passed", "tests_run": 1, "failed": 0, "test_cases": ["suite"], "summary": "observed"}
+    runner.tools.workspace.executor.run_tests = execute
+    try:
+        result = await runner("Tester", handoff_request())
+        assert len(seen) == 1
+        assert result.output["verdict"] == "fail" and result.runtime["status"] == "passed"
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_missing_command_can_be_selected_without_guessing(tmp_path):
     runner, client, seen = make_runner(tmp_path, [
         {"content": json.dumps(report(["AC1", "AC2"]))},

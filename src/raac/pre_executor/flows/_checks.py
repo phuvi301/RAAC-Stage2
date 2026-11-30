@@ -1,9 +1,10 @@
-"""Helper kiểm bằng code dùng chung cho solution_architect và project_manager.
+"""Helper kiểm bằng code dùng chung cho các flow Macro.
 
 - duplicates(label, values): mỗi giá trị trùng một thông điệp, cùng dạng với luật của profile.
 - validate_relative_path(path): đường dẫn tương đối kiểu POSIX trong repo đích, hoặc thông điệp lỗi.
 - find_cycle(graph): một chu trình (vd. ["T2", "T3", "T2"]) hoặc None; duyệt theo thứ tự id nên tái lập.
 - workspace_mode(workspace): "brownfield" nếu repo đích đã có file ngoài .raac/ và .git/, ngược lại "greenfield".
+- quote_found / source_texts / check_source: yêu cầu phải trích nguyên văn từ request hoặc câu trả lời clarify.
 """
 
 import re
@@ -69,3 +70,30 @@ def workspace_mode(workspace: Path) -> str:
     if workspace.is_dir() and any(entry.name not in IGNORED_IN_WORKSPACE for entry in workspace.iterdir()):
         return "brownfield"
     return "greenfield"
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\W+", " ", str(text).casefold()).strip()
+
+
+def quote_found(quote: str, text: str) -> bool:
+    """quote là một đoạn của text (bỏ qua hoa/thường, dấu câu và khoảng trắng)."""
+    needle = _plain(quote)
+    return bool(needle) and needle in _plain(text)
+
+
+def source_texts(request: str, clarification: list[dict]) -> dict[str, str]:
+    """ref -> text được phép trích: "request" và mỗi câu clarify (câu hỏi + câu trả lời)."""
+    texts = {"request": request or ""}
+    for item in clarification or []:
+        texts[item["id"]] = f"{item.get('question', '')}\n{item.get('answer', '')}"
+    return texts
+
+
+def check_source(label: str, source, texts: dict[str, str]) -> list[str]:
+    if source.ref not in texts:
+        return [f"{label} cites unknown source {source.ref!r}; use \"request\" or a clarification id"]
+    if not quote_found(source.quote, texts[source.ref]):
+        return [(f"{label} quote is not found in {source.ref}: copy the exact words that ask for it, or move it to "
+                 "assumptions if nobody asked for it")]
+    return []

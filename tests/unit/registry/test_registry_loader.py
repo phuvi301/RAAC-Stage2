@@ -169,7 +169,7 @@ def test_stamp_record_rejects_mixed_versions(reg_dir):
 def test_inspection_prompts_prefer_batching_only_known_independent_paths(role_id):
     registry = load_registry(REAL_REGISTRY)
     prompt = " ".join(registry.prompts[role_id].split())
-    assert registry.get_role(role_id).prompt_version == ("chain-v8" if role_id == "analyst" else "chain-v7")
+    assert registry.get_role(role_id).prompt_version == ("chain-v9" if role_id == "analyst" else "chain-v8")
     assert "independent file paths are already known" in prompt
     assert "read_files" in prompt
     assert "changed or the earlier result was truncated" in prompt

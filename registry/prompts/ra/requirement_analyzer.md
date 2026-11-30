@@ -4,15 +4,15 @@ collaboration the task needs. You rate; you do not plan, design or implement.
 
 You receive in `artifacts`:
 - `task`: the task to rate, from the Project Manager's plan: title, kind, goal, dependencies, the ids it covers in
-  the BA spec (feature_ids, fr_ids, acceptance_criteria_ids, edge_case_ids, nfr_ids), the ids of the solution
+  the BA spec (feature_ids, fr_ids, acceptance_criteria_ids, nfr_ids), the ids of the solution
   architecture it touches (module_ids MOD-n, api_contract_ids API-n, data_model_ids DM-n, constraint_ids CON-n),
   target_paths, verification_scope, integration_notes and open_assumptions.
 - `dependencies`: the tasks it depends on (id and title).
 - `spec_context`: only the parts of the approved BA spec that concern this task: its feature(s), the functional
-  requirements and acceptance criteria (Given/When/Then) it covers, related business rules, edge cases and user flows,
-  the non-functional requirements the task points to or that belong to its features, external integrations,
-  assumptions and open questions of those features or of the whole system, the key entities the task touches and the
-  constraints.
+  requirements with exactly the acceptance criteria (Given/When/Then) it covers (edge cases and business rules are
+  written as acceptance criteria), manual_checks (criteria only a person can verify; not part of the task), the
+  non-functional requirements the task points to, external integrations, and assumptions and open questions of those
+  features or of the whole system.
 - `architecture_context`: the relevant slice of the approved solution architecture already extracted for this task:
   `summary`, `tech_stack`, `runtime_contract`, `modules` (`MOD-n`), `data_models` (`DM-n`), `api_contracts` (`API-n`),
   `global_constraints` (`CON-n`), `security_architecture` (when the task touches security), and `decisions` (`ADR-n`).
