@@ -16,6 +16,21 @@ SPEC_NOTE = {
              "remains in the run artifact.",
     "Tester": "acceptance_criteria are verbatim in artifacts.ac_catalog. The full spec remains in the run artifact.",
 }
+ARCH_CODER_KEEP = (
+    "project_structure", "data_models", "api_contracts", "interface_contracts",
+    "runtime_contract", "dependency_choices", "configuration_contract",
+    "security_boundaries", "constraints",
+)
+ARCH_TESTER_KEEP = (
+    "api_contracts", "interface_contracts", "runtime_contract",
+    "configuration_contract", "constraints",
+)
+ARCH_NOTE = {
+    "Coder": "Architecture prose (summary, design_decisions, risks, component responsibilities) omitted; "
+             "use artifacts.plan.steps and retained contracts. Full architecture remains in run artifact.",
+    "Tester": "Internal architecture implementation details omitted; rely on artifacts.spec, "
+              "artifacts.ac_catalog, and retained interface/runtime contracts.",
+}
 
 
 def _select_task_input(request, *, role=None):
@@ -103,6 +118,27 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
             }
         # Legacy recorded plans lack structured decisions; retain their prose
         # for offline inspection rather than guessing which text is safe to drop.
+    arch = artifacts.get("architecture") if isinstance(artifacts, dict) else None
+    if (
+        isinstance(arch, dict)
+        and ("components" in arch or "project_structure" in arch or "omitted" in arch)
+        and (role == "Tester" or (role == "Coder" and isinstance(plan, dict)))
+    ):
+        keep_keys = ARCH_TESTER_KEEP if role == "Tester" else ARCH_CODER_KEEP
+        projected_arch = {
+            key: deepcopy(arch[key])
+            for key in keep_keys
+            if key in arch and arch[key] not in (None, [], {})
+        }
+        if role == "Coder" and isinstance(arch.get("components"), list) and arch["components"]:
+            projected_comps = [
+                {k: deepcopy(comp[k]) for k in ("id", "path", "action") if k in comp}
+                for comp in arch["components"] if isinstance(comp, dict)
+            ]
+            if projected_comps:
+                projected_arch["components"] = projected_comps
+        projected_arch["omitted"] = ARCH_NOTE[role]
+        artifacts["architecture"] = projected_arch
     # Tester needs current implementation, not a full diff repeated every turn.
     # Coder retries can likewise inspect saved files. Reviewer keeps the full diff.
     # Only substitute when Chain state contains observed changed paths from the Coder.

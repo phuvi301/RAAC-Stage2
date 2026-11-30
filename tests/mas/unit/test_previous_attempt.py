@@ -62,3 +62,41 @@ def test_without_content_tracing_nothing_is_written_but_the_next_turn_still_gets
     agent._keep_transcript(state(conversation(2)))
     assert not (tmp_path / "memory").exists()
     assert agent._previous_attempt({"run_id": "chain-1", "work_id": "task-1"}, "Coder")["messages"]
+
+
+def test_previous_attempt_strips_write_payloads_and_clips_large_tool_observations(tmp_path):
+    agent = runner(tmp_path, budget=15000)
+    head = [{"role": "system", "content": "rules"}, {"role": "user", "content": "task"}]
+    history = [
+        {"role": "assistant", "content": "z" * 4000, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {
+                "name": "edit_file", "arguments": json.dumps({"path": "app.py", "content": "x" * 8000})}},
+            {"id": "c2", "type": "function", "function": {
+                "name": "read_file", "arguments": json.dumps({"path": "other.py"})}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "result": {"path": "app.py"}})},
+        {"role": "tool", "tool_call_id": "c2", "content": json.dumps({"ok": True, "result": {"path": "other.py", "content": "y" * 8000}})},
+    ]
+    # Add extra messages so compacted total exceeds 2500 tokens even after per-message clipping.
+    for i in range(10):
+        history.append({"role": "assistant", "content": f"note {i}: " + ("w" * 1100)})
+    agent._keep_transcript(state(head + history))
+    [saved] = (tmp_path / "memory").glob("coder-r1-*.transcript.json")
+    on_disk = saved.read_text(encoding="utf-8")
+    assert "x" * 8000 in on_disk and "y" * 8000 in on_disk and "z" * 4000 in on_disk
+
+    previous = agent._previous_attempt({"run_id": "chain-1", "work_id": "task-1"}, "Coder")
+    assert previous is not None
+    assert previous["estimated_tokens"] <= 2500
+    assert previous["omitted_earlier_messages"] > 0
+
+    # Also check compaction when all 3 initial messages fit within budget.
+    agent_small = runner(tmp_path / "small", budget=15000)
+    agent_small._keep_transcript(state(head + history[:3]))
+    small_prev = agent_small._previous_attempt({"run_id": "chain-1", "work_id": "task-1"}, "Coder")
+    assert small_prev["omitted_earlier_messages"] == 0
+    asst, _, read_obs = small_prev["messages"]
+    assert len(asst["content"]) <= 1200
+    edit_args = json.loads(asst["tool_calls"][0]["function"]["arguments"])
+    assert "content" not in edit_args and edit_args["content_chars"] == 8000 and "content_sha256" in edit_args
+    assert len(read_obs["content"]) <= 1600

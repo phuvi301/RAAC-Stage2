@@ -1,8 +1,9 @@
 """Snapshot workspace (repo_{i-1}), ghép prompt cho tầng Micro và trích handoff giữa các task."""
 
+import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,32 @@ def snapshot_repo(
         "existing_target_files": existing_target_files,
         "missing_target_paths": missing_target_paths,
     }
+
+
+def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> dict[str, str]:
+    """Tính SHA-256 cho các file thông thường trong workspace (loại .raac/, secret và thư mục build/cache)."""
+    root = Path(workspace).resolve()
+    digests: dict[str, str] = {}
+    if not root.is_dir():
+        return digests
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".raac" and not excluded_directory(d))
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in sorted(filenames):
+            if _is_secret_file(name):
+                continue
+            full = Path(dirpath) / name
+            if full.is_symlink() or not full.is_file():
+                continue
+            try:
+                if full.stat().st_size > max_file_bytes:
+                    continue
+                digest = hashlib.sha256(full.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            rel = (rel_dir / name).as_posix() if rel_dir != Path(".") else name
+            digests[rel] = digest
+    return digests
 
 
 def _dump_json(value: Any) -> str:
@@ -161,35 +188,72 @@ def extract_handoff(
     mas_record: dict[str, Any],
     decision: LevelDecision,
     gate_result: dict[str, Any],
+    *,
+    before_digests: Mapping[str, str] | None = None,
+    after_digests: Mapping[str, str] | None = None,
 ) -> HandoffNote:
-    """Trích danh sách file đã sửa và tóm tắt diff từ kết quả MAS + Task Gate."""
+    """Trích danh sách file đã sửa/xóa và tóm tắt từ diff MAS, snapshot workspace và Task Gate."""
     diff_text = str(mas_record.get("diff") or "")
-    changed: list[str] = []
-    seen: set[str] = set()
+    changed_set: set[str] = set()
+    deleted_set: set[str] = set()
+    pending_old: str | None = None
     added = 0
     removed = 0
     for line in diff_text.splitlines():
-        if line.startswith("+++ b/"):
+        if line.startswith("--- a/"):
+            pending_old = line[6:].strip() or None
+        elif line.startswith("--- /dev/null"):
+            pending_old = None
+        elif line.startswith("+++ /dev/null"):
+            if pending_old:
+                deleted_set.add(pending_old)
+            pending_old = None
+        elif line.startswith("+++ b/"):
             rel = line[6:].strip()
-            if rel and rel != "/dev/null" and rel not in seen:
-                seen.add(rel)
-                changed.append(rel)
+            if rel and rel != "/dev/null":
+                changed_set.add(rel)
+            pending_old = None
         elif line.startswith("+") and not line.startswith("+++"):
             added += 1
         elif line.startswith("-") and not line.startswith("---"):
             removed += 1
 
-    changed.sort()
-    diff_stat = f"{len(changed)} file(s) changed, +{added}/-{removed} lines" if diff_text else "0 file(s) changed"
+    if before_digests is not None and after_digests is not None:
+        changed_set.update(p for p, h in after_digests.items() if before_digests.get(p) != h)
+        deleted_set.update(p for p in before_digests if p not in after_digests)
+
+    changed = sorted(changed_set - deleted_set)
+    deleted = sorted(deleted_set)
+    del_suffix = f", {len(deleted)} deleted" if deleted else ""
+    if diff_text:
+        diff_stat = f"{len(changed)} file(s) changed, +{added}/-{removed} lines{del_suffix}"
+    elif changed or deleted:
+        diff_stat = f"{len(changed)} file(s) changed{del_suffix}"
+    else:
+        diff_stat = "0 file(s) changed"
+
+    review = mas_record.get("review") or mas_record.get("review_report")
+    review_summary = review.get("summary") if isinstance(review, dict) else None
+    raw_note = (
+        mas_record.get("coder_summary")
+        or review_summary
+        or mas_record.get("stop_reason")
+        or ""
+    )
+    note_text = str(raw_note).strip()
+    if len(note_text) > 300:
+        note_text = note_text[:297] + "..."
+
     return HandoffNote(
         task_id=str(task["id"]),
         title=str(task.get("title", task["id"])),
         level=decision.level,
         mas_run_id=mas_record.get("run_id"),
         changed_files=changed,
+        deleted_files=deleted,
         diff_stat=diff_stat,
         verdict=mas_record.get("verdict"),
         gate_summary=str(gate_result.get("summary") or ""),
-        notes=str(mas_record.get("stop_reason") or ""),
+        notes=note_text,
         created_at=utc_now_iso(),
     )

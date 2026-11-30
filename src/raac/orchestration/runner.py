@@ -14,7 +14,12 @@ from raac.ra.cli import RaArtifacts, run_analyze
 from raac.registry.loader import load_registry
 
 from .config import OrchestrationConfig, load_config
-from .context import build_micro_prompt, extract_handoff, snapshot_repo
+from .context import (
+    build_micro_prompt,
+    extract_handoff,
+    snapshot_repo,
+    workspace_digests,
+)
 from .controller import decide
 from .gate import TaskGateResult, run_task_gate
 from .store import (
@@ -168,6 +173,7 @@ async def _execute_task(
 
     mas_record: dict[str, Any] = {}
     gate_res: TaskGateResult | None = None
+    before_digests = workspace_digests(workspace)
     try:
         mas_record = await mas_fn(
             workspace,
@@ -225,7 +231,11 @@ async def _execute_task(
             _emit(on_task_event, "task_failed", task_id=tid, error=err, mas_run_id=rec.mas_run_id)
             return {"task_id": tid, "status": "failed", "error": err, "decision": decision.model_dump()}
 
-        note = extract_handoff(task, mas_record, decision, gate_dict)
+        after_digests = workspace_digests(workspace)
+        note = extract_handoff(
+            task, mas_record, decision, gate_dict,
+            before_digests=before_digests, after_digests=after_digests,
+        )
         store.save_handoff(note)
         rec.status = "passed"
         rec.error = None

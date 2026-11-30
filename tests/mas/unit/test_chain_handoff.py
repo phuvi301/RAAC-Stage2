@@ -118,3 +118,64 @@ class ChainHandoffTests(unittest.TestCase):
         self.assertEqual(prepare_role_request(request, role="Reviewer")["artifacts"]["patch"], patch)
         without_paths = {**request, "repository_changes": []}
         self.assertEqual(prepare_role_request(without_paths, role="Tester")["artifacts"]["patch"], patch)
+
+    def test_architecture_is_projected_for_coder_and_tester_and_idempotent(self):
+        full_arch = {
+            "summary": "Layered service " * 50,
+            "project_structure": ["src/app.py", "tests/test_app.py"],
+            "components": [
+                {"id": "COMP1", "name": "App", "path": "src/app.py", "action": "create",
+                 "responsibilities": "Long prose " * 50, "satisfies_requirements": ["FR1"], "dependencies": ["COMP0"]},
+            ],
+            "data_models": [{"name": "Item", "fields": {"id": "int"}, "relationships_and_indexes": []}],
+            "api_contracts": {"get": "GET /items"},
+            "interface_contracts": {"run": "run() -> int"},
+            "runtime_contract": {"python": "3.12"},
+            "dependency_choices": {"pydantic": "2.x"},
+            "configuration_contract": {"PORT": "8000"},
+            "design_decisions": ["Use pure functions " * 40],
+            "security_boundaries": ["Validate inputs"],
+            "deployment_constraints": ["Single container " * 30],
+            "constraints": ["No global mutable state"],
+            "risks": ["Timeout on large payloads " * 30],
+        }
+        plan = {"steps": [{"id": "S1", "ac_ids": ["AC1"], "target": "src/app.py", "approach": "Do X"}],
+                "interface_contracts": {"run": "run() -> int"}}
+        req = {
+            "requirement": "raw",
+            "artifacts": {
+                "ac_catalog": {"AC1": "Works"},
+                "spec": {"acceptance_criteria": ["Works"]},
+                "architecture": full_arch,
+                "plan": plan,
+            },
+        }
+        original = deepcopy(req)
+        self.assertEqual(prepare_role_request(req, role="Planner")["artifacts"]["architecture"], full_arch)
+        self.assertEqual(prepare_role_request(req, role="Reviewer")["artifacts"]["architecture"], full_arch)
+
+        tester = prepare_role_request(req, role="Tester")
+        t_arch = tester["artifacts"]["architecture"]
+        self.assertEqual(
+            set(t_arch),
+            {"api_contracts", "interface_contracts", "runtime_contract", "configuration_contract", "constraints", "omitted"},
+        )
+        self.assertEqual(prepare_role_request(tester, role="Tester"), tester)
+
+        coder = prepare_role_request(req, role="Coder")
+        c_arch = coder["artifacts"]["architecture"]
+        self.assertEqual(
+            set(c_arch),
+            {
+                "project_structure", "components", "data_models", "api_contracts", "interface_contracts",
+                "runtime_contract", "dependency_choices", "configuration_contract", "security_boundaries",
+                "constraints", "omitted",
+            },
+        )
+        self.assertEqual(c_arch["components"], [{"id": "COMP1", "path": "src/app.py", "action": "create"}])
+        self.assertEqual(prepare_role_request(coder, role="Coder"), coder)
+
+        no_plan = deepcopy(req)
+        del no_plan["artifacts"]["plan"]
+        self.assertEqual(prepare_role_request(no_plan, role="Coder")["artifacts"]["architecture"], full_arch)
+        self.assertEqual(req, original)

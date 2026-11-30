@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from raac.common.agent_contracts import ROLE_OUTPUT_MODELS, role_output_model
+from raac.common.agent_contracts import ROLE_OUTPUT_MODELS, RoleHandoff, role_output_model
 from raac.harness.layer1_lifecycle import AgentRunner
 
 from .graph_builder import build_graph
@@ -123,6 +123,7 @@ class Engine:
             "requirement": state.get("requirement", ""),
             "output_format": "unified_diff" if role.lower() == "coder" else "json",
             "artifacts": merged_artifacts,
+            "repository_changes": list(state.get("repository_changes") or []),
             "incoming_message": incoming_message or {"from": "engine", "content": state.get("requirement", "")},
         }
         if role.lower() in ROLE_OUTPUT_MODELS:
@@ -133,7 +134,8 @@ class Engine:
         self._log({"event": "agent_call_started", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
         try:
-            output = self._output_value(await runner(role, request))
+            raw = await runner(role, request)
+            output = self._output_value(raw)
         except Exception as exc:
             self._log({"event": "agent_call_failed", "agent_id": role, "run_id": state["run_id"],
                        "error": type(exc).__name__})
@@ -142,6 +144,8 @@ class Engine:
                    "level": state.get("level")})
         update = {"agent_outputs": [{"role": role, "output": output}],
                   "messages": [{"from": role, "content": output}]}
+        if role.lower() == "coder":
+            update["repository_changes"] = list(raw.runtime.get("repository_changes") or []) if isinstance(raw, RoleHandoff) else []
         if output_key:
             update[output_key] = output
         return update

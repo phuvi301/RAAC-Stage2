@@ -429,3 +429,54 @@ async def test_handoff_sends_each_artifact_once_and_summarises_earlier_rounds():
     assert "earlier_rounds" not in requests["Coder"][1]["artifacts"]
     earlier = requests["Coder"][2]["artifacts"]["earlier_rounds"]
     assert [(entry["round"], entry["stage"], entry["tests_passed"]) for entry in earlier] == [(1, "tester", False)]
+
+
+@pytest.mark.asyncio
+async def test_l1_deduplicates_test_report_incoming_message_and_forwards_repository_changes():
+    from raac.common.agent_contracts import RoleHandoff
+
+    many_results = [{"test": f"tests/test_app.py::t{i}", "status": "failed" if i == 0 else "passed",
+                     "details": "boom" if i == 0 else ""} for i in range(30)]
+    long_diff = ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-VALUE = 0\n+VALUE = 1\n") + ("# pad line\n" * 250)
+
+    class HandoffRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Coder":
+                return RoleHandoff(long_diff, {"repository_changes": [{"path": "app.py", "deleted": False}]})
+            if role == "Tester":
+                passed = self._pick([False, True], role)
+                return {
+                    "tests_to_run": [f"tests/test_app.py::t{i}" for i in range(30)],
+                    "results": [{"test": f"t{i}", "status": "passed", "details": ""} for i in range(30)] if passed else many_results,
+                    "verdict": "pass" if passed else "fail",
+                    "covered_ac_ids": ["AC1"],
+                    "blocking_issues": [],
+                    "failure_scope": "unknown",
+                }
+            if role == "Reviewer":
+                return _payload("reviewer", approve=True)
+            return _payload(role.lower())
+
+    runner = HandoffRunner()
+    _, result = await _run(runner)
+    assert result.result["verdict"] == "PASS"
+
+    reqs_by_role: dict[str, list[dict]] = {}
+    for role, req in runner.requests:
+        reqs_by_role.setdefault(role, []).append(req)
+
+    # Coder r2 retry & Reviewer must reference compacted test_report without duplicating incoming content.
+    coder_retry = reqs_by_role["Coder"][1]
+    assert coder_retry["incoming_message"] == {"from": "Tester", "content_ref": "artifacts.test_report"}
+    assert "content" not in coder_retry["incoming_message"]
+    reviewer_req = reqs_by_role["Reviewer"][0]
+    assert reviewer_req["incoming_message"] == {"from": "Tester", "content_ref": "artifacts.test_report"}
+    assert "content" not in reviewer_req["incoming_message"]
+
+    # Tester & Coder retry get patch_context / previous_patch_context; Reviewer keeps full patch.
+    tester_req = reqs_by_role["Tester"][0]
+    assert "patch" not in tester_req["artifacts"] and "patch_context" in tester_req["artifacts"]
+    assert "previous_patch" not in coder_retry["artifacts"] and "previous_patch_context" in coder_retry["artifacts"]
+    assert reviewer_req["artifacts"]["patch"] == long_diff

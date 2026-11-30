@@ -325,7 +325,7 @@ class L1Fixed(BaseLevel):
             next_state = {**state, **update}
             next_route = route_after_tester(next_state, settings)
             if next_route == "developer":
-                update["feedback"] = {"from": "Tester", "reason": "tests_failed", "content": report}
+                update["feedback"] = {"from": "Tester", "reason": "tests_failed", "content": compact_test_report(report)}
                 log(state, "feedback_loop", source="Tester", target="Developer", reason="tests_failed")
             return update
 
@@ -334,12 +334,13 @@ class L1Fixed(BaseLevel):
                 return {}
             patch = _patch(state)
             test_results = state.get("test_results")
+            compact_report = compact_test_report(test_results)
             update = dict(await invoke(
                 "Code Reviewer", state,
-                incoming_message={"from": "Tester", "content": test_results},
+                incoming_message={"from": "Tester", "content": compact_report},
                 artifacts={"spec": state.get("analysis"), "architecture": state.get("architecture"),
                            "plan": state.get("plan"), "patch": patch,
-                           "test_report": compact_test_report(test_results)},
+                           "test_report": compact_report},
                 output_key="review",
             ))
             review = update.get("review")
