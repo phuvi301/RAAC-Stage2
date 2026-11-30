@@ -121,7 +121,8 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
         return {"status": "done", "profile": profiles[task_id]}
 
     async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", hub=None, **kwargs):
-        mas_calls.append({"level": level, "topology": topology, "hub": hub, "prompt": requirement})
+        mas_calls.append({"level": level, "topology": topology, "hub": hub, "prompt": requirement,
+                          "criteria": kwargs.get("acceptance_criteria")})
         idx = len(mas_calls)
         (workspace / f"src_t{idx}.py").write_text("x=1\n", encoding="utf-8")
         return {
@@ -137,6 +138,8 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
     assert result["status"] == "completed"
     assert ra_calls == ["T1", "T2"]
     assert mas_calls[0]["level"] == "L1"
+    assert mas_calls[0]["criteria"] == []  # T1 không có AC
+    assert [item["id"] for item in mas_calls[1]["criteria"]] == ["FR-1.AC1"]  # AC Macro của T2 đi thẳng xuống Micro
     assert mas_calls[1]["level"] == "L3" and mas_calls[1]["topology"] == "star" and mas_calls[1]["hub"] == "llm"
     assert "src_t1.py" in mas_calls[1]["prompt"] and "T1" in mas_calls[1]["prompt"]
 

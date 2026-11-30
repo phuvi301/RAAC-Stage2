@@ -114,9 +114,10 @@ def test_stale_and_revise_unapprove_the_later_flows(tmp_path):
                                                  {**BA_SPEC["functional_requirements"][0]["acceptance_criteria"][0],
                                                   "id": "FR-5.AC1"}]}])
     runtime = FakeRuntime(revised)
+    draft = artifacts.read_json("ba_spec.json")
     result = run(business_analyst.run(artifacts, runtime, CONFIG, note="thêm voucher"))
     sent = runtime.requests[0][1]["artifacts"]
-    assert sent["user_feedback"] == ["thêm voucher"] and sent["current_draft"] == spec()
+    assert sent["user_feedback"] == ["thêm voucher"] and sent["current_draft"] == draft
     assert result["changes"] == ["+ chức năng F-4 Voucher", "+ yêu cầu FR-5 thêm món"]
     assert [gate.state(artifacts, flow) for flow in ("business_analyst", "solution_architect", "project_manager")] == [
         "draft", "draft", "draft"]

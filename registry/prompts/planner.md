@@ -30,7 +30,9 @@ that evidence shows it was wrong.
   reads this field without seeing steps).
 - Label each verification check in `interface_contracts` as `REQUIRED` or `SUGGESTED` with its test scope, runnable
   command/cwd/env and reason (keep labels outside executable command strings). Use `REQUIRED` only for explicit
-  specification obligations or concrete regression risks; unlabeled test commands are suggestions.
+  specification obligations or concrete regression risks; unlabeled test commands are suggestions. A check that only a
+  person can perform (opening a browser, judging layout, using a screen reader) is never `REQUIRED`: label it
+  `SUGGESTED` as a manual check.
 
 ## Handoff
 Return one JSON object matching `output_schema` (`PlannerOutput`) without Markdown fences or prose.

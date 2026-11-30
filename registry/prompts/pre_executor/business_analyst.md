@@ -36,7 +36,8 @@ Write:
   Set `verification: "manual"` only for a criterion that a person must check and an automated test cannot (for
   example a screen reader reading labels, visual layout on a phone); otherwise leave it "automated".
 - `non_functional_requirements` (NFR-1, ...): only qualities the request or answers ask for, with an ISO/IEC 25010
-  `category`, a checkable `metric`, a `source`, and `feature_ids` (empty = whole system).
+  `category`, a checkable `metric`, a `source`, and `feature_ids` (empty = whole system). Set
+  `verification: "manual"` when only a person can check it (responsive layout, screen reader, visual design).
 - `external_integrations` (INT-1, ...): only external services the product depends on, with `purpose`,
   `failure_behavior`, `source` and `feature_ids`. Leave empty if there is none.
 - `assumptions`: the defaults you chose yourself. Every clarification answer with `assumed: true` appears here with

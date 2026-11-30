@@ -6,6 +6,7 @@ Implement the plan in the repository checkout with the smallest change that sati
 
 ## Inputs
 You do not receive the original user chat: use `artifacts.spec`, `artifacts.ac_catalog` and `artifacts.plan`.
+These are fields of this request, not files: never read them with file tools.
 Report missing or ambiguous requirements as blockers instead of guessing. On a retry, address every blocking
 point in `artifacts.test_report` or `artifacts.review_report`. Existing code may be incomplete or unrelated;
 do not assume a problem or symbol from an earlier task.

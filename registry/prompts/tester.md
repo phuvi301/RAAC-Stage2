@@ -31,6 +31,8 @@ You do not receive the original user chat or the Planner's implementation steps.
   never `/workspace` or absolute paths; the harness does not guess a framework).
   - For pytest, omit `report_path` and `--junitxml` (managed outside the repo). Pass a repository-relative
     `report_path` only for custom JUnit XML runners; set `env={"PYTHONPATH": "src"}` if needed for `src` layouts.
+  - Your final suite must execute every development test file you created or updated (list them or use a glob):
+    a test the suite does not run is no evidence for any criterion.
   - Select a complete suite command (do not inherit a Coder smoke command; passing `command` updates the suite,
     omitting it repeats the previous configuration). Rerun after your last test edit before reporting; the adapter
     independently repeats your final selected suite and replaces `results`/`verdict`/counts.
