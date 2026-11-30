@@ -328,13 +328,14 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         output = await self.run_graph(agents)
         self.assertEqual(output["stop_reason"], "invalid_output")
 
-    async def test_analyst_cannot_weaken_inherited_subtask_criteria(self):
+    async def test_inherited_criteria_replace_the_analyst_criteria(self):
         state = make_state(scope="subtask", work_id="subtask-1")
         state["work"]["acceptance_criteria"] = [
-            {"id": "AC1", "description": "Must preserve this requirement"},
+            {"id": "FR-1.AC1", "description": "Must preserve this requirement"},
         ]
-        output = await self.run_graph(FakeAgents(), state)
-        self.assertEqual(output["stop_reason"], "changed_acceptance_criteria")
+        update = await ChainNodes(FakeAgents()).analyst(state)
+        self.assertEqual(update["ac_catalog"], {"FR-1.AC1": "Must preserve this requirement"})
+        self.assertEqual(update["spec"]["acceptance_criteria"], ["Must preserve this requirement"])
 
     async def test_patch_change_invalidates_previous_test_and_review(self):
         agents = FakeAgents()

@@ -144,6 +144,7 @@ class NonFunctionalRequirement(Strict):
     metric: Text  # cách đo / ngưỡng cụ thể
     source: Source
     feature_ids: list[str] = Field(default_factory=list)  # F-n; rỗng = áp dụng toàn hệ thống
+    verification: Literal["automated", "manual"] = "automated"  # manual: chỉ người kiểm được, không chặn task
 
 
 class ExternalIntegration(Strict):

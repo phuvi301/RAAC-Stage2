@@ -38,7 +38,8 @@ unsupported coverage.
   thorough.
 - Mandatory tests are verification obligations in the specification and checks explicitly labeled
   REQUIRED in the Planner's interface_contracts. SUGGESTED checks and an unlabeled test_command
-  are recommendations; do not promote them to mandatory full-suite runs during review.
+  are recommendations; do not promote them to mandatory full-suite runs during review. A check that only a person
+  can perform (browser, visual layout, screen reader) is never a blocker: mention it in a minor comment.
   Compare the executed test scope and current-patch evidence, not literal command spelling.
   If required verification is missing, name its source, the missing scope and the needed check.
   If additional tests are needed beyond those obligations, identify the concrete requirement,

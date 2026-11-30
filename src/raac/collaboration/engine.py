@@ -77,7 +77,9 @@ class Engine:
         return output
 
     @staticmethod
-    def _derive_ac_catalog(analysis: Any) -> dict[str, str]:
+    def _derive_ac_catalog(analysis: Any, fixed: list | None = None) -> dict[str, str]:
+        if fixed:
+            return {item["id"]: item["description"] for item in fixed}
         if isinstance(analysis, Mapping):
             criteria = analysis.get("acceptance_criteria")
             if isinstance(criteria, list):
@@ -102,7 +104,8 @@ class Engine:
         patch_text = state.get("patch") if isinstance(state.get("patch"), str) else ""
         patch_hash = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
         analysis = state.get("analysis")
-        ac_catalog = self._derive_ac_catalog(analysis)
+        fixed = self._task_value(task, "acceptance_criteria", None) or []
+        ac_catalog = self._derive_ac_catalog(analysis, fixed)
         # Graph state stays in LangGraph. Roles receive only the artifacts their level
         # selects; a copy of the whole state repeated every handoff on every model turn.
         merged_artifacts: dict[str, Any] = {
@@ -146,6 +149,10 @@ class Engine:
                   "messages": [{"from": role, "content": output}]}
         if role.lower() == "coder":
             update["repository_changes"] = list(raw.runtime.get("repository_changes") or []) if isinstance(raw, RoleHandoff) else []
+        if output_key == "analysis" and fixed and isinstance(output, Mapping):
+            # Caller-fixed criteria (Macro) are the contract: the Analyst may not add or drop any.
+            output = {**output, "acceptance_criteria": [item["description"] for item in fixed]}
+            update["agent_outputs"] = [{"role": role, "output": output}]
         if output_key:
             update[output_key] = output
         return update

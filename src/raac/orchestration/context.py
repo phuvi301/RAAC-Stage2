@@ -110,6 +110,16 @@ def _dump_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
+def macro_acceptance_criteria(task: dict[str, Any]) -> list[dict[str, str]]:
+    """AC automated mà Macro giao cho task (đúng id FR-n.ACm), dùng làm ac_catalog cố định của tầng Micro."""
+    criteria = []
+    for fr in (task.get("context_slice") or {}).get("functional_requirements") or []:
+        for ac in fr.get("acceptance_criteria") or []:
+            criteria.append({"id": ac["id"], "description": f"{fr.get('description', '')} Cho {ac.get('given', '')}, "
+                                                             f"khi {ac.get('when', '')}, thì {ac.get('then', '')}"})
+    return criteria
+
+
 def build_micro_prompt(
     task: dict[str, Any],
     tasks_data: dict[str, Any],
