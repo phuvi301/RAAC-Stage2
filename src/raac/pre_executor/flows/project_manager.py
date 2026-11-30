@@ -40,6 +40,24 @@ ROLE = "ProjectManager"
 OUTPUT_FILE = "tasks.json"
 SCHEMA_VERSION = "tasks-v2"
 SHARED_CONSTRAINT_CATEGORIES = ("architecture", "convention")  # áp dụng cho mọi task
+MAX_AC_PER_TASK = 8
+
+
+def _is_doc_path(path: str) -> bool:
+    norm = path.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.rstrip("/").lower()
+    if not norm:
+        return False
+    base = norm.rsplit("/", 1)[-1]
+    return (
+        norm == "docs"
+        or norm.startswith("docs/")
+        or norm.endswith((".md", ".rst"))
+        or base in {"readme", "changelog"}
+        or base.startswith(("readme.", "changelog."))
+    )
 
 
 def _ids(items) -> set[str]:
@@ -78,6 +96,8 @@ def _ancestors(task_id: str, graph: dict[str, list[str]]) -> set[str]:
 def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
     features = {feature["id"]: feature for feature in ba_spec.get("features", [])}
     frs = _ids(ba_spec.get("functional_requirements"))
+    fr_ac_counts = {fr["id"]: len(fr.get("acceptance_criteria", []))
+                    for fr in ba_spec.get("functional_requirements", [])}
     acceptance = _acceptance_ids(ba_spec)
     edge_cases = {case["id"]: case for case in ba_spec.get("edge_cases", [])}
     nfrs = _ids(ba_spec.get("non_functional_requirements"))
@@ -136,6 +156,27 @@ def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
                 problems.append(f"task {task.id} lists acceptance criteria of {missing_fr} but not those ids in fr_ids")
             if task.kind == "feature" and not (task.fr_ids or task.acceptance_criteria_ids):
                 problems.append(f"feature task {task.id} needs at least one fr_id or acceptance criterion")
+            if task.kind in {"hardening", "integration"} and not any((
+                task.fr_ids, task.acceptance_criteria_ids, task.edge_case_ids,
+                task.nfr_ids, task.api_contract_ids, task.constraint_ids,
+            )):
+                problems.append(
+                    f"{task.kind} task {task.id} has no requirement, edge case, NFR, API contract or "
+                    "constraint ids; merge it into a verifiable task"
+                )
+            if (task.kind != "bootstrap" and not (task.fr_ids or task.acceptance_criteria_ids)
+                    and task.target_paths and all(_is_doc_path(p) for p in task.target_paths)):
+                problems.append(
+                    f"task {task.id} only touches documentation ({task.target_paths}) with no FR/AC; "
+                    "fold documentation into bootstrap or a feature task"
+                )
+            if len(task.acceptance_criteria_ids) > MAX_AC_PER_TASK:
+                ac_frs = {ac.split(".")[0] for ac in task.acceptance_criteria_ids}
+                if not (len(ac_frs) == 1 and fr_ac_counts.get(next(iter(ac_frs)), 0) > MAX_AC_PER_TASK):
+                    problems.append(
+                        f"task {task.id} covers {len(task.acceptance_criteria_ids)} acceptance criteria "
+                        f"(max {MAX_AC_PER_TASK}); split it into smaller balanced tasks"
+                    )
 
         placed: dict[str, list[str]] = {}
         for milestone in output.milestones:

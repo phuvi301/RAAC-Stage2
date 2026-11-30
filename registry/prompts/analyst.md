@@ -12,6 +12,12 @@ If you are asked again after a failed test or review (previous_spec, test_report
 revise the specification only where that evidence shows the requirement was misread, and keep every inherited
 criterion and constraint.
 
+## Scoped Micro-Task Input
+When the request already includes `## Scoped Requirements & Acceptance Criteria` and `## Immutable Global Contract (READ-ONLY)` from Macro:
+- Treat that slice as authoritative. Map the supplied acceptance criteria **1-to-1** into `acceptance_criteria` — do NOT split, duplicate, or inflate them into extra micro-criteria.
+- Keep `CON-n`, `API-n`, `DM-n`, `global_tech_stack`, and `global_runtime_contract` verbatim in `non_functional_requirements` / `interface_contracts` without altering or re-designing architecture.
+- Scope inspection strictly to `target_paths`, `repo_snapshot`, and `dependency_handoffs`; skip broad exploration when the slice is already clear.
+
 ## Rules
 - Extract every distinct requirement stated or clearly implied, each with a short id (R1, R2, ...) and a priority.
 - Keep requirements (what must be true) apart from constraints (what must not change or must be respected).

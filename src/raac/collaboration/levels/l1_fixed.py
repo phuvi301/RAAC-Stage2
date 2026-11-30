@@ -1,6 +1,6 @@
 """L1 Fixed collaboration level: a fixed workflow with declared feedback loops.
 
-Requirement Analyst -> Architect -> Planner run once. Developer -> Tester -> Code Reviewer
+Requirement Analyst -> Planner run once. Developer -> Tester -> Code Reviewer
 then repeats for at most ``max_rounds`` Developer rounds: failing tests go back to the
 Developer, a rejecting review goes back to the Developer, and the last round always passes
 through the Code Reviewer before the run ends. Roles, edges, loop conditions and the round
@@ -20,26 +20,24 @@ from raac.collaboration.topologies import TopologySpec, TopologyStep
 from raac.common.report_context import compact_test_report
 
 L1_ROLES: tuple[str, ...] = (
-    "Requirement Analyst", "Architect", "Planner", "Developer", "Tester", "Code Reviewer",
+    "Requirement Analyst", "Planner", "Developer", "Tester", "Code Reviewer",
 )
 # L1 labels are workflow positions; each one runs the Registry role that owns the matching
 # contract, tool permissions and adapter handling (e.g. Coder diff export, Tester evidence).
 L1_REGISTRY_ROLES: Mapping[str, str] = {
     "Requirement Analyst": "Analyst",
-    "Architect": "Architect",
     "Planner": "Planner",
     "Developer": "Coder",
     "Tester": "Tester",
     "Code Reviewer": "Reviewer",
 }
-L1_MAX_ROUNDS = 3
+L1_MAX_ROUNDS = 2
 
 L1_FIXED_WORKFLOW = TopologySpec(
     topology_id="fixed-workflow",
-    version="3",
+    version="4",
     steps=(
         TopologyStep("requirement_analyst", "Analyst"),
-        TopologyStep("architect", "Architect"),
         TopologyStep("planner", "Planner"),
         TopologyStep("developer", "Coder"),
         TopologyStep("tester", "Tester"),
@@ -47,8 +45,7 @@ L1_FIXED_WORKFLOW = TopologySpec(
         TopologyStep("finish", None),
     ),
     edges=(
-        ("requirement_analyst", "architect"),
-        ("architect", "planner"),
+        ("requirement_analyst", "planner"),
         ("planner", "developer"),
         ("developer", "tester"),
         ("tester", "code_reviewer"),
@@ -68,7 +65,7 @@ class L1Config(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    version: str = Field(default="l1-fixed-v3", min_length=1)
+    version: str = Field(default="l1-fixed-v4", min_length=1)
     level: Literal["L1"] = "L1"
     topology: Literal["fixed-workflow"] = "fixed-workflow"
     roles: tuple[str, ...] = L1_ROLES
@@ -162,7 +159,6 @@ def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any
         "max_rounds": settings.max_rounds,
         "rounds_completed": state.get("rounds", 0),
         "analysis": state.get("analysis"),
-        "architecture": state.get("architecture"),
         "plan": state.get("plan"),
         "patch": state.get("patch"),
         "test_results": state.get("test_results"),
@@ -218,7 +214,7 @@ def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
 
 
 class L1Fixed(BaseLevel):
-    """Level 1 Fixed: six fixed roles with Tester/Code Reviewer feedback to the Developer."""
+    """Level 1 Fixed: five fixed roles with Tester/Code Reviewer feedback to the Developer."""
 
     name = "L1"
     topology = L1_FIXED_WORKFLOW
@@ -251,25 +247,14 @@ class L1Fixed(BaseLevel):
                 output_key="analysis",
             )
 
-        async def architect(state: CollaborationState) -> Mapping[str, Any]:
+        async def planner(state: CollaborationState) -> Mapping[str, Any]:
             if _failed(state):
                 return {}
             analysis = state.get("analysis")
             return await invoke(
-                "Architect", state,
+                "Planner", state,
                 incoming_message={"from": "Requirement Analyst", "content": analysis},
                 artifacts={"spec": analysis},
-                output_key="architecture",
-            )
-
-        async def planner(state: CollaborationState) -> Mapping[str, Any]:
-            if _failed(state):
-                return {}
-            analysis, architecture = state.get("analysis"), state.get("architecture")
-            return await invoke(
-                "Planner", state,
-                incoming_message={"from": "Architect", "content": architecture},
-                artifacts={"spec": analysis, "architecture": architecture},
                 output_key="plan",
             )
 
@@ -281,7 +266,6 @@ class L1Fixed(BaseLevel):
                 raise RuntimeError("L1 Developer round cap exceeded")
             feedback = state.get("feedback")
             artifacts: dict[str, Any] = {"spec": state.get("analysis"),
-                                         "architecture": state.get("architecture"),
                                          "plan": state.get("plan")}
             if feedback:
                 # Retry: the Developer receives the structured report that triggered the loop.
@@ -314,7 +298,7 @@ class L1Fixed(BaseLevel):
             update = dict(await invoke(
                 "Tester", state,
                 incoming_message={"from": "Developer", "patch": patch},
-                artifacts={"spec": state.get("analysis"), "architecture": state.get("architecture"),
+                artifacts={"spec": state.get("analysis"),
                            "plan": state.get("plan"), "patch": patch},
                 output_key="test_results",
             ))
@@ -338,7 +322,7 @@ class L1Fixed(BaseLevel):
             update = dict(await invoke(
                 "Code Reviewer", state,
                 incoming_message={"from": "Tester", "content": compact_report},
-                artifacts={"spec": state.get("analysis"), "architecture": state.get("architecture"),
+                artifacts={"spec": state.get("analysis"),
                            "plan": state.get("plan"), "patch": patch,
                            "test_report": compact_report},
                 output_key="review",
@@ -368,7 +352,6 @@ class L1Fixed(BaseLevel):
         return LevelGraph(
             nodes={
                 "requirement_analyst": requirement_analyst,
-                "architect": architect,
                 "planner": planner,
                 "developer": developer,
                 "tester": tester,
@@ -379,8 +362,7 @@ class L1Fixed(BaseLevel):
             entry_node=L1_FIXED_WORKFLOW.entry_node,
             exit_node=L1_FIXED_WORKFLOW.exit_node,
             conditional_edges={
-                "requirement_analyst": (forward("architect"), {"architect": "architect", "finish": "finish"}),
-                "architect": (forward("planner"), {"planner": "planner", "finish": "finish"}),
+                "requirement_analyst": (forward("planner"), {"planner": "planner", "finish": "finish"}),
                 "planner": (forward("developer"), {"developer": "developer", "finish": "finish"}),
                 "developer": (forward("tester"), {"tester": "tester", "finish": "finish"}),
                 "tester": (lambda state: route_after_tester(state, settings),

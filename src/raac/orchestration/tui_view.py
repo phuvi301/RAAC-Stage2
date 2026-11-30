@@ -141,7 +141,7 @@ def render_topology_diagram(
         return "[dim]Chưa kích hoạt Micro topology.[/dim]"
     n = lambda role: _fmt_node(role, active_role, p)
     if level == "L1":
-        return f"{n('Analyst')} → {n('Architect')} → {n('Planner')} → {n('Coder')} → {n('Tester')} → {n('Reviewer')}"
+        return f"{n('Analyst')} → {n('Planner')} → {n('Coder')} → {n('Tester')} → {n('Reviewer')}"
     if level == "L2":
         return f"{n('Router')} → {n('Analyst')} | {n('Planner')} | {n('Coder')} | {n('Tester')} | {n('Reviewer')}"
     if topology == "star":

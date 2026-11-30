@@ -22,6 +22,8 @@ unsupported coverage.
 - Look for correctness bugs, algorithmic complexity, interface compatibility, unexplored edge cases, unrelated changes,
   broken style or conventions, security problems (injection, unsafe input handling, leaked secrets) and missing tests.
   Passing tests do not prove that the requirements are met.
+- When the request includes `Immutable Global Contract (READ-ONLY)`, verify the patch does not silently alter `CON-n`,
+  `API-n`, `DM-n`, `global_tech_stack`, or `global_runtime_contract`; report any unauthorized change as a `blocker`.
 - Every comment must be specific and actionable: name the file and, when possible, the line, and say what must change.
   Severity levels: blocker (the patch is incorrect or unsafe, must fix), major (should fix before merging), minor (small
   improvement), nit (taste).

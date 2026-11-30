@@ -31,7 +31,7 @@ def test_real_registry_loads():
     registry = load_registry(REAL_REGISTRY)
     assert set(REQUIRED_CORE_ROLES) <= set(registry.roles)
     assert {r.id for r in registry.roles_in_group(RoleGroup.CORE)} == (
-        set(REQUIRED_CORE_ROLES) | {"architect", "environment", "hub", "router"}
+        set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
     assert registry.version == read_registry_version(REAL_REGISTRY)
@@ -169,8 +169,26 @@ def test_stamp_record_rejects_mixed_versions(reg_dir):
 def test_inspection_prompts_prefer_batching_only_known_independent_paths(role_id):
     registry = load_registry(REAL_REGISTRY)
     prompt = " ".join(registry.prompts[role_id].split())
-    assert registry.get_role(role_id).prompt_version == ("chain-v7" if role_id in {"analyst", "tester"} else "chain-v6")
+    assert registry.get_role(role_id).prompt_version == ("chain-v8" if role_id == "analyst" else "chain-v7")
     assert "independent file paths are already known" in prompt
     assert "read_files" in prompt
     assert "changed or the earlier result was truncated" in prompt
     assert "keep dependent inspections ordered" in prompt
+
+
+def test_core_micro_prompts_are_deduplicated_and_macro_aware():
+    registry = load_registry(REAL_REGISTRY)
+    assert len(registry.prompts["planner"]) < 3500
+    assert "You are the Planner." not in registry.prompts["planner"]
+    assert len(registry.prompts["coder"]) < 5800
+    assert "You are the Coder." not in registry.prompts["coder"]
+    assert len(registry.prompts["tester"]) < 6800
+    assert "You are the Tester." not in registry.prompts["tester"]
+    assert "Scoped Requirements" in registry.prompts["analyst"]
+    assert "Immutable Global Contract" in registry.prompts["analyst"]
+    assert "Immutable Global Contract" in registry.prompts["reviewer"]
+    assert "STEP" in registry.prompts["coder"] and "update_memory" in registry.prompts["coder"]
+    assert "run_tests" in registry.prompts["tester"] and "REQUIRED" in registry.prompts["tester"]
+    expected_calls = {"analyst": 6, "planner": 6, "coder": 20, "tester": 15, "reviewer": 20}
+    for role_id, max_calls in expected_calls.items():
+        assert registry.get_role(role_id).max_llm_calls == max_calls

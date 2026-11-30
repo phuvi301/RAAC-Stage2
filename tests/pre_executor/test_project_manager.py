@@ -145,6 +145,13 @@ def _extra_task(**fields):
      "security NFR NFR-2 belongs to features ['F-3']: put it on a task that covers one of them"),
     (pm_output(tasks_with(1, edge_case_ids=[])), "edge case EC-1 of high-priority feature F-1 is not covered"),
     (pm_output(_extra_task(fr_ids=[], acceptance_criteria_ids=[])), "feature task T5 needs at least one fr_id"),
+    (pm_output([*pm_tasks(), task("T5", "hardening", deps=["T1"], target_paths=["src/shop/core"])]),
+     "hardening task T5 has no requirement"),
+    (pm_output([*pm_tasks(), task("T5", "integration", deps=["T1"], target_paths=["src/shop/core"])]),
+     "integration task T5 has no requirement"),
+    (pm_output([*pm_tasks(), task("T5", "hardening", deps=["T1"], target_paths=["README.md", "docs/usage.md"],
+                                  constraint_ids=["CON-3"])]),
+     "only touches documentation"),
 ])
 def test_rule_violations_are_sent_back_then_fixed(tmp_path, bad, problem):
     artifacts = ready(tmp_path)
@@ -173,6 +180,62 @@ def test_brownfield_does_not_require_a_bootstrap_task(tmp_path):
     run(project_manager.run(artifacts, runtime, CONFIG))
     assert len(runtime.requests) == 1 and runtime.requests[0][1]["artifacts"]["workspace_mode"] == "brownfield"
     assert artifacts.read_json("tasks.json")["workspace_mode"] == "brownfield"
+
+
+def test_non_doc_code_path_containing_doc_substring_is_allowed_on_hardening(tmp_path):
+    items = [
+        *pm_tasks(),
+        task("T5", "hardening", deps=["T1"],
+             target_paths=["src/document_parser.py", "src/changelog_parser.py", "requirements.txt", "CMakeLists.txt"],
+             constraint_ids=["CON-3"]),
+    ]
+    runtime = FakeRuntime(pm_output(items))
+    run(project_manager.run(ready(tmp_path), runtime, CONFIG))
+    assert len(runtime.requests) == 1
+    assert project_manager._is_doc_path("README") is True
+    assert project_manager._is_doc_path("README.txt") is True
+    assert project_manager._is_doc_path("docs/") is True
+    assert project_manager._is_doc_path("CHANGELOG.md") is True
+    assert project_manager._is_doc_path("requirements.txt") is False
+    assert project_manager._is_doc_path("src/changelog_parser.py") is False
+
+
+def test_ac_overload_rejected_across_multiple_frs_but_exempted_for_single_large_fr(tmp_path):
+    # Case 1: 9 ACs split across FR-1 (5) + FR-2 (4) on a single task must be rejected.
+    spec_multi = deepcopy(BA_SPEC)
+    spec_multi["functional_requirements"][0]["acceptance_criteria"] = [
+        {"id": f"FR-1.AC{i}", "given": "g", "when": "w", "then": "t"} for i in range(1, 6)
+    ]
+    spec_multi["functional_requirements"][1]["acceptance_criteria"] = [
+        {"id": f"FR-2.AC{i}", "given": "g", "when": "w", "then": "t"} for i in range(1, 5)
+    ]
+    fat_acs = [f"FR-1.AC{i}" for i in range(1, 6)] + [f"FR-2.AC{i}" for i in range(1, 5)]
+    fat = pm_tasks()
+    fat[1]["acceptance_criteria_ids"] = fat_acs
+    split_ok = pm_tasks()
+    split_ok[1]["fr_ids"] = ["FR-1"]
+    split_ok[1]["acceptance_criteria_ids"] = [f"FR-1.AC{i}" for i in range(1, 6)]
+    split_ok.append(task("T5", deps=["T2"], feature_ids=["F-1"], fr_ids=["FR-2"],
+                         acceptance_criteria_ids=[f"FR-2.AC{i}" for i in range(1, 5)],
+                         module_ids=["MOD-2"], target_paths=["src/shop/cart"]))
+    runtime = FakeRuntime(pm_output(fat), pm_output(split_ok))
+    run(project_manager.run(ready(tmp_path / "multi", spec_multi), runtime, CONFIG))
+    violations = runtime.requests[1][1]["artifacts"]["rule_violations"]
+    assert any("covers 9 acceptance criteria (max 8)" in v for v in violations), violations
+
+    # Case 2: single FR-1 alone defines 9 ACs -> exempted on a single-FR task.
+    spec_single = deepcopy(BA_SPEC)
+    spec_single["functional_requirements"][0]["acceptance_criteria"] = [
+        {"id": f"FR-1.AC{i}", "given": "g", "when": "w", "then": "t"} for i in range(1, 10)
+    ]
+    single_ok = pm_tasks()
+    single_ok[1]["fr_ids"] = ["FR-1"]
+    single_ok[1]["acceptance_criteria_ids"] = [f"FR-1.AC{i}" for i in range(1, 10)]
+    single_ok.append(task("T5", deps=["T2"], feature_ids=["F-1"], fr_ids=["FR-2"],
+                          acceptance_criteria_ids=["FR-2.AC1"], module_ids=["MOD-2"], target_paths=["src/shop/cart"]))
+    runtime2 = FakeRuntime(pm_output(single_ok))
+    run(project_manager.run(ready(tmp_path / "single", spec_single), runtime2, CONFIG))
+    assert len(runtime2.requests) == 1
 
 
 # ---------------------------------------------------------------- hydrate bằng code
@@ -273,7 +336,7 @@ def test_execution_order_is_reproducible_when_the_model_shuffles_tasks(tmp_path)
                  task("T3", deps=["T1"], fr_ids=["FR-3"], acceptance_criteria_ids=["FR-3.AC1"], module_ids=["MOD-3"]),
                  task("T2", deps=["T1"], fr_ids=["FR-1", "FR-2"], edge_case_ids=["EC-1"], module_ids=["MOD-2"],
                       acceptance_criteria_ids=["FR-1.AC1", "FR-1.AC2", "FR-2.AC1"]),
-                 task("T4", "integration", deps=["T3", "T2"])]
+                 task("T4", "integration", deps=["T3", "T2"], constraint_ids=["CON-1"])]
     orders = []
     for seed in range(4):
         items = deepcopy(branching)

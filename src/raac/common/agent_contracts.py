@@ -95,7 +95,7 @@ class AnalystOutput(StructuredOutput):
     # 4. Ambiguity & Risk Management
     assumptions: list[Assumption] = Field(
         default_factory=list,
-        description="Documented interpretations chosen to resolve ambiguity so the Architect is not blocked"
+        description="Documented interpretations chosen to resolve ambiguity so downstream roles are not blocked"
     )
     open_questions: list[Text] = Field(
         default_factory=list,
@@ -112,107 +112,6 @@ class AnalystOutput(StructuredOutput):
         if len(set(uf_ids)) != len(uf_ids):
             raise ValueError("User Flow IDs (UF1, UF2, ...) must be unique")
 
-        return self
-
-
-class ComponentSpec(StructuredOutput):
-    id: Text = Field(description="Unique component identifier, e.g., COMP1, COMP2")
-    name: Text = Field(description="Logical name of the module, service, or layer")
-    path: Text = Field(description="Repository-relative file or directory path")
-    action: Literal["create", "modify", "delete"] = Field(
-        description="Whether this component is newly created (greenfield) or modified/deleted (brownfield)"
-    )
-    responsibilities: Text = Field(
-        description="Core logic, reponsibilities, and exact changes or capabilities this component implements"
-    )
-    satisfies_requirements: list[Text] = Field(
-        min_length=1,
-        description="Requirement IDs (FR1, FR2...) or User Flow IDs (UF1...) from AnalystOutput fulfilled here"
-    )
-    dependencies: list[Text] = Field(
-        default_factory=list,
-        description="Other Component IDs (COMP1...) or external packages this component depends on"
-    )
-
-class DataModelSpec(StructuredOutput):
-    name: Text = Field(description="Entity, database table, or domain state model name")
-    fields: dict[str, str] = Field(
-        description="Field/column names mapped to their data types, constraints, and defaults"
-    )
-    relationships_and_indexes: list[Text] = Field(
-        default_factory=list,
-        description="Foreign keys, relations, uniqueness constraints, or state invariants"
-    )
-
-class ArchitectOutput(StructuredOutput):
-    # 1. High-level Overview & Structure
-    summary: Text = Field(
-        description="High-level architectural style, system topology, and how the design satisfies the specification"
-    )
-    project_structure: list[Text] = Field(
-        min_length=1,
-        description="Planned repository directory and file tree (relative paths)"
-    )
-    components: list[ComponentSpec] = Field(
-        min_length=1,
-        description="All created or affected architectural components and their requirement mappings"
-    )
-
-    # 2. Data & Interface Contracts
-    data_models: list[DataModelSpec] = Field(
-        default_factory=list,
-        description="Domain models, persistence schemas, or core data structures"
-    )
-    api_contracts: dict[str, str] = Field(
-        default_factory=dict,
-        description="External/public contracts: REST endpoints, CLI signatures, request/response schemas, error formats"
-    )
-    interface_contracts: dict[str, str] = Field(
-        default_factory=dict,
-        description="Internal module-to-module function/class signatures and preserved specification contracts"
-    )
-
-    # 3. Runtime, Dependencies & Environment
-    runtime_contract: dict[str, str] = Field(
-        default_factory=dict,
-        description="Language/runtime version, application entrypoints, execution model (sync/async), and build/run commands"
-    )
-    dependency_choices: dict[str, str] = Field(
-        default_factory=dict,
-        description="Selected third-party libraries/frameworks mapped to their purpose and version constraints"
-    )
-    configuration_contract: dict[str, str] = Field(
-        default_factory=dict,
-        description="Environment variables, config files, default values, and required secrets"
-    )
-
-    # 4. Decisions, Security, Deployment & Risks
-    design_decisions: list[Text] = Field(
-        default_factory=list,
-        description="Key architectural patterns, trade-offs, state management, and error-handling strategies"
-    )
-    security_boundaries: list[Text] = Field(
-        default_factory=list,
-        description="Authentication, authorization, input validation boundaries, and trust zones"
-    )
-    deployment_constraints: list[Text] = Field(
-        default_factory=list,
-        description="Containerization, OS/environment constraints, statelessness, or resource limits"
-    )
-    constraints: list[Text] = Field(
-        default_factory=list,
-        description="Implementation rules and backward-compatibility constraints that Planner and Coder must not violate"
-    )
-    risks: list[Text] = Field(
-        default_factory=list,
-        description="Technical risks, spec-vs-code discrepancies, edge-case bottlenecks, and mitigation notes"
-    )
-
-    @model_validator(mode="after")
-    def unique_component_ids(self):
-        comp_ids = [c.id for c in self.components]
-        if len(set(comp_ids)) != len(comp_ids):
-            raise ValueError("Component IDs (COMP1, COMP2, ...) must be unique")
         return self
 
 
@@ -243,7 +142,7 @@ class PlanStep(StructuredOutput):
     )
     component_ids: list[Text] = Field(
         default_factory=list,
-        description="Component IDs (COMP1, ...) from ArchitectOutput implemented or touched in this step"
+        description="Component or module IDs implemented or touched in this step"
     )
     depends_on: list[int] = Field(
         default_factory=list,
@@ -672,7 +571,6 @@ class OutputFormatError(ValueError):
 
 JSON_OUTPUT_MODELS = {
     "analyst": AnalystOutput,
-    "architect": ArchitectOutput,
     "planner": PlannerOutput,
     "tester": TesterOutput,
     "reviewer": ReviewerOutput,
