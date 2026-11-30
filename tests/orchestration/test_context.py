@@ -94,6 +94,7 @@ def test_build_micro_prompt_includes_immutable_contract_slice_snapshot_and_hando
     assert "src/db.py" in prompt and "T1" in prompt
     assert "JWT" in prompt
     assert len(prompt.encode("utf-8")) < 4 * 1024 * 1024
+    assert "other entries are context" in prompt and "describe the final project" in prompt
 
 
 def test_extract_handoff_parses_unified_diff_files():
@@ -118,6 +119,10 @@ def test_extract_handoff_parses_unified_diff_files():
     assert note.task_id == "T2" and note.level == "L2" and note.mas_run_id == "chain-abc"
     assert note.changed_files == ["src/auth.py", "tests/test_auth.py"]
     assert "2 file" in note.diff_stat
+    assert note.out_of_scope_files == []  # không có target_paths thì không phán xét
+    scoped = extract_handoff({"id": "T2", "title": "User login", "target_paths": ["src/"]},
+                             {"run_id": "chain-abc", "diff": diff}, decision, {"summary": ""})
+    assert scoped.out_of_scope_files == ["tests/test_auth.py"]
 
 
 def test_extract_handoff_captures_deleted_files_non_coder_changes_and_concise_notes(tmp_path: Path):

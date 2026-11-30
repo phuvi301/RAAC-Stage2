@@ -90,73 +90,48 @@ def _features_note(item: dict) -> str:
     return f" _({', '.join(item['feature_ids'])})_" if item.get("feature_ids") else " _(toàn hệ thống)_"
 
 
+def _source(item: dict) -> str:
+    source = item.get("source") or {}
+    return f" _(căn cứ {source['ref']}: “{source['quote']}”)_" if source.get("ref") else ""
+
+
 def render_ba_spec(data: dict) -> str:
     """ba_spec.json -> ba_spec.md để người dùng đọc, góp ý, duyệt (nguồn sự thật vẫn là json)."""
     overview = data["overview"]
     lines = ["# Đặc tả nghiệp vụ (Business Analyst)", "", "## Tổng quan", "", overview["summary"], "",
-             f"- **Mục tiêu:** {overview['product_goal']}",
-             f"- **Người dùng:** {', '.join(overview['target_users'])}"]
-    if overview.get("platforms"):
-        lines.append(f"- **Nền tảng:** {', '.join(overview['platforms'])}")
+             f"- **Mục tiêu:** {overview['product_goal']}"]
+    if overview.get("target_users"):
+        lines.append(f"- **Người dùng:** {', '.join(overview['target_users'])}")
     if overview.get("scope"):
         lines.append(f"- **Phạm vi bản đầu:** {overview['scope']}")
-    rules = data.get("business_rules", [])
     lines += ["", "## Chức năng"]
     for feature in data["features"]:
         lines += ["", f"### {feature['id']} · {feature['name']} — ưu tiên "
                       f"{PRIORITY.get(feature['priority'], feature['priority'])}", "", feature["description"]]
-        if feature.get("why_priority"):
-            lines.append(f"- **Vì sao ưu tiên này:** {feature['why_priority']}")
-        if feature.get("independent_test"):
-            lines.append(f"- **Kiểm độc lập:** {feature['independent_test']}")
-        if feature.get("sources"):
-            lines.append(f"- **Căn cứ:** {', '.join(feature['sources'])}")
         for fr in [fr for fr in data["functional_requirements"] if fr["feature_id"] == feature["id"]]:
-            lines += ["", f"**{fr['id']}** ({PRIORITY.get(fr['priority'], fr['priority'])}): {fr['description']}"]
+            lines += ["", f"**{fr['id']}** ({PRIORITY.get(fr['priority'], fr['priority'])}): {fr['description']}"
+                          + _source(fr)]
             lines += [f"- {ac['id']}: **Cho** {ac['given']}, **khi** {ac['when']}, **thì** {ac['then']}"
+                      + (" _(kiểm thủ công)_" if ac.get("verification") == "manual" else "")
                       for ac in fr["acceptance_criteria"]]
-        feature_rules = [rule for rule in rules if rule["feature_id"] == feature["id"]]
-        if feature_rules:
-            lines += ["", "_Quy tắc nghiệp vụ:_", *[f"- {rule['id']}: {rule['rule']}" for rule in feature_rules]]
-        cases = [case for case in data.get("edge_cases", []) if case["feature_id"] == feature["id"]]
-        if cases:
-            lines += ["", "_Trường hợp biên:_", *[f"- {case['id']}: {case['situation']} → {case['expected']}"
-                                                  for case in cases]]
-    lines += ["", "## User flow"]
-    for flow in data["user_flows"]:
-        lines += ["", f"**{flow['id']} · {flow['name']}** — {flow['actor']} ({', '.join(flow['feature_ids'])})",
-                  *[f"{number}. {step}" for number, step in enumerate(flow["steps"], start=1)]]
-    if data.get("success_criteria"):
-        lines += ["", "## Tiêu chí thành công", ""]
-        for sc in data["success_criteria"]:
-            lines.append(f"- **{sc['id']}**: {sc['outcome']}")
-            lines.append(f"  - _Đo bằng:_ {sc['metric']}")
-    if data.get("key_entities"):
-        lines += ["", "## Thực thể chính", ""]
-        for entity in data["key_entities"]:
-            detail = "; ".join(part for part in (", ".join(entity.get("attributes", [])),
-                                                 ", ".join(entity.get("relations", []))) if part)
-            lines.append(f"- **{entity.get('id', '')} · {entity['name']}**: {entity['description']}"
-                         + (f" ({detail})" if detail else ""))
     nfrs = data.get("non_functional_requirements", [])
     if nfrs:
         lines += ["", "## Yêu cầu phi chức năng", ""]
         for n in nfrs:
             scope = ", ".join(n.get("feature_ids", [])) or "toàn hệ thống"
-            lines.append(f"- **{n['id']}** (`{n['category']}` · {scope}): {n['requirement']}")
+            lines.append(f"- **{n['id']}** (`{n['category']}` · {scope}): {n['requirement']}{_source(n)}")
             lines.append(f"  - _Đo bằng:_ {n['metric']}")
     if data.get("external_integrations"):
         lines += ["", "## Tích hợp ngoài", ""]
         for i in data["external_integrations"]:
             scope = ", ".join(i.get("feature_ids", [])) or "toàn hệ thống"
-            lines.append(f"- **{i['id']} · {i['name']}** ({scope}): {i['purpose']}")
+            lines.append(f"- **{i['id']} · {i['name']}** ({scope}): {i['purpose']}{_source(i)}")
             if i.get("failure_behavior"):
                 lines.append(f"  - _Khi lỗi:_ {i['failure_behavior']}")
-    for title, key in (("Ràng buộc", "constraints"), ("Ngoài phạm vi", "out_of_scope")):
-        if data.get(key):
-            lines += ["", f"## {title}", "", *[f"- {item}" for item in data[key]]]
+    if data.get("out_of_scope"):
+        lines += ["", "## Ngoài phạm vi", "", *[f"- {item}" for item in data["out_of_scope"]]]
     if data.get("assumptions"):
-        lines += ["", "## Giả định", ""]
+        lines += ["", "## Giả định (không phải yêu cầu)", ""]
         lines += [f"- {item['text']}" + (f" _(từ {item['clarification_id']})_" if item.get("clarification_id") else "")
                   + _features_note(item) for item in data["assumptions"]]
     if data.get("open_questions"):
@@ -229,12 +204,9 @@ def _file_label(file: dict) -> str:
 
 
 def _structure(data: dict) -> list[str]:
-    """Cây thư mục + file (nhãn module/loại), bảng mục đích thư mục, bảng file ở gốc/không thuộc module."""
+    """Cây thư mục + file (nhãn module/loại), bảng file ở gốc/không thuộc module."""
     files = data.get("files") or []
-    folders = {f["path"].strip("/"): f["purpose"] for f in data["folders"]}
-    lines = ["```text", ".", *_tree({f["path"]: _file_label(f) for f in files}, set(folders)), "```"]
-    lines += ["", "| Thư mục | Mục đích |", "|---|---|",
-              *[f"| `{folder}/` | {_cell(purpose)} |" for folder, purpose in sorted(folders.items())]]
+    lines = ["```text", ".", *_tree({f["path"]: _file_label(f) for f in files}, set()), "```"]
     shared = [f for f in files if not f.get("module_id")]
     if shared:
         lines += ["", "File ở gốc và dùng chung:", "", "| File | Loại | Mục đích |", "|---|---|---|",
@@ -319,7 +291,6 @@ def render_solution_architecture(data: dict) -> str:
                         f"{_cell(f['purpose'])} |" for f in owned], ""]
         lines += _ids_line("Chức năng", module.get("feature_ids", []))
         lines += _ids_line("Phụ thuộc", module.get("depends_on", []))
-        lines += _ids_line("Thực thể", module.get("owns_entities", []))
     if data.get("data_models"):
         lines += ["", "## 5. Mô hình dữ liệu", "", *_data_model_uml(data["data_models"])]
         for model in data["data_models"]:
@@ -328,7 +299,6 @@ def render_solution_architecture(data: dict) -> str:
             lines += [f"| {_cell(field['name'])} | {_cell(field['field_type'])} | {_cell(field.get('constraints', ''))} |"
                       for field in model["fields"]]
             lines += _ids_line("Quan hệ", model.get("relations", []))
-            lines += _ids_line("Thực thể BA", model.get("entity_ids", []))
     if data.get("api_contracts"):
         lines += ["", "## 6. Hợp đồng giao tiếp"]
         for contract in data["api_contracts"]:
@@ -340,7 +310,6 @@ def render_solution_architecture(data: dict) -> str:
                 lines.append(f"- **Ra:** {contract['response_or_output']}")
             lines += _ids_line("Lỗi", contract.get("error_cases", []))
             lines += _ids_line("Yêu cầu", contract.get("fr_ids", []))
-            lines += _ids_line("Tích hợp ngoài", contract.get("integration_ids", []))
     security = data.get("security_architecture") or {}
     lines += ["", "## 7. Kiến trúc bảo mật", ""]
     shown = False
@@ -368,8 +337,9 @@ def render_solution_architecture(data: dict) -> str:
     if runtime.get("env_vars"):
         lines += ["- **Biến môi trường:**", *[f"  - `{name}`: {text}" for name, text in runtime["env_vars"].items()]]
     lines += ["", "## 9. Ràng buộc toàn cục (tầng thực thi không được phá vỡ)", "",
-              "| ID | Loại | Ràng buộc |", "|---|---|---|"]
-    lines += [f"| {item['id']} | {item['category']} | {_cell(item['rule'])} |" for item in data["global_constraints"]]
+              "| ID | Loại | Ràng buộc | Căn cứ |", "|---|---|---|---|"]
+    lines += [f"| {item['id']} | {item['category']} | {_cell(item['rule'])} | {item.get('basis', '')} |"
+              for item in data["global_constraints"]]
     lines += ["", "## 10. Quyết định kiến trúc"]
     for decision in data["decisions"]:
         lines += ["", f"**{decision['id']} · {decision['topic']}**: {decision['decision']}",
@@ -396,15 +366,12 @@ def render_tasks(data: dict) -> str:
         lines.append(f"| {task['id']} | {TASK_KIND_LABELS.get(task['kind'], task['kind'])} | {_cell(task['title'])} | "
                      f"{', '.join(task['depends_on']) or '—'} | {', '.join(task['module_ids'])} | "
                      f"{len(task['acceptance_criteria_ids'])} |")
-    if data.get("milestones"):
-        lines += ["", "## Milestone", ""]
-        lines += [f"- **{m['id']} · {m['name']}**: {m['goal']} ({', '.join(m['task_ids'])})" for m in data["milestones"]]
     lines += ["", "## Chi tiết task"]
     for task in data["tasks"]:
         lines += ["", f"### {task['id']} · {task['title']} ({TASK_KIND_LABELS.get(task['kind'], task['kind'])})", "",
                   task["goal"]]
         for label, key in (("Phụ thuộc", "depends_on"), ("Chức năng", "feature_ids"), ("Yêu cầu", "fr_ids"),
-                           ("AC", "acceptance_criteria_ids"), ("Trường hợp biên", "edge_case_ids"), ("NFR", "nfr_ids"),
+                           ("AC", "acceptance_criteria_ids"), ("NFR", "nfr_ids"),
                            ("Module", "module_ids"), ("API", "api_contract_ids"), ("Data model", "data_model_ids"),
                            ("Ràng buộc", "constraint_ids")):
             lines += _ids_line(label, task.get(key, []))

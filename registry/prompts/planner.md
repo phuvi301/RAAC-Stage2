@@ -22,8 +22,9 @@ that evidence shows it was wrong.
   Use consecutive integer IDs starting at 1, list the files each step touches, and reference only earlier steps in `depends_on`.
 - Cover every acceptance criterion from `artifacts.ac_catalog`: both the union of per-step `ac_ids` and global
   `covered_ac_ids` must equal `artifacts.ac_catalog` exactly. Include a step for adding or updating tests when behavior changes.
-- Respect `Immutable Global Contract` (`CON-n`, `API-n`, `DM-n`, `global_runtime_contract`) and `target_paths` when present;
-  never override contracts or widen scope beyond `artifacts.spec`.
+- Respect `Immutable Global Contract` (`CON-n`, `API-n`, `DM-n`, `global_runtime_contract`) when present; never override
+  contracts or widen scope beyond `artifacts.spec`. When `target_paths` are given, every `steps[].files` entry stays inside
+  them; if a file outside is truly required, say so and why in that step.
 - In `interface_contracts`, put only NEW public/API/data contracts left open by the spec plus the chosen test
   command/cwd/env (use `{}` when nothing new is needed; never put implementation recipes here because the Tester
   reads this field without seeing steps).

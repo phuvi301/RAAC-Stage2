@@ -319,14 +319,13 @@ DRAFT_TITLES = {
     "business_analyst": ("Đặc tả nghiệp vụ", lambda data: f"{len(data['features'])} chức năng, "
                                                          f"{len(data['functional_requirements'])} yêu cầu chi tiết, "
                                                          f"{sum(len(fr['acceptance_criteria']) for fr in data['functional_requirements'])} AC, "
-                                                         f"{len(data['non_functional_requirements'])} NFR, "
-                                                         f"{len(data['edge_cases'])} trường hợp biên"),
+                                                         f"{len(data['non_functional_requirements'])} NFR"),
     "solution_architect": ("Kiến trúc giải pháp", lambda data: f"{data['tech_stack']['language']['name']}, "
                                                                f"{len(data['modules'])} module, "
                                                                f"{len(data['api_contracts'])} hợp đồng API, "
                                                                f"{len(data['global_constraints'])} ràng buộc"),
     "project_manager": ("Kế hoạch công việc (PM)", lambda data: f"{len(data['tasks'])} task, "
-                                                                f"{len(data.get('milestones', []))} milestone"),
+                                                                f"{sum(len(t['acceptance_criteria_ids']) for t in data['tasks'])} AC"),
 }
 
 

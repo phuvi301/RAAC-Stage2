@@ -97,9 +97,8 @@ def test_drafts_the_architecture_from_the_approved_ba_spec(tmp_path):
     markdown = artifacts.read_text("solution_architecture.md")
     for text in ("## 2. Tech stack", "| Ngôn ngữ | Python | >=3.11 | đội quen |", "### MOD-3 · orders (`src/shop/orders`)",
                  "### DM-1 · Order (MOD-3)", "`POST /orders`", "**Xác thực:** session cookie cho admin",
-                 "**Test:** `python -m pytest -q` (pytest)", "| CON-2 | security | route admin phải kiểm quyền |",
-                 "**ADR-1 · Kiểu kiến trúc**", "chưa chốt cổng thanh toán online", "- **Thực thể BA:** ENT-2",
-                 "- **Tích hợp ngoài:** INT-1"):
+                 "**Test:** `python -m pytest -q` (pytest)", "| CON-2 | security | route admin phải kiểm quyền | NFR-2 |",
+                 "**ADR-1 · Kiểu kiến trúc**", "chưa chốt cổng thanh toán online"):
         assert text in markdown
 
 
@@ -120,15 +119,9 @@ def test_detects_a_brownfield_workspace(tmp_path):
     assert runtime.requests[0][1]["artifacts"]["workspace_mode"] == "brownfield"
 
 
-def test_entities_and_integrations_are_only_checked_when_the_ba_spec_has_ids(tmp_path):
-    spec = deepcopy(BA_SPEC)
-    spec["key_entities"] = [{"name": "Đơn hàng", "description": "đơn"}]  # workspace cũ: chưa có ENT-n
-    spec.pop("external_integrations")
-    artifacts = approve_ba_spec(Artifacts(tmp_path), spec)
-    plain = sa_output(data_models=[{**sa_output()["data_models"][0], "entity_ids": []}],
-                      api_contracts=[{**c, "integration_ids": []} for c in sa_output()["api_contracts"]])
-    runtime = FakeRuntime(plain)
-    run(solution_architect.run(artifacts, runtime, CONFIG))
+def test_constraints_and_decisions_may_be_empty(tmp_path):
+    runtime = FakeRuntime(sa_output(global_constraints=[], decisions=[]))
+    run(solution_architect.run(ready(tmp_path), runtime, CONFIG))
     assert len(runtime.requests) == 1
 
 
@@ -152,7 +145,8 @@ def _without_test_command():
     sa_output(api_contracts=[{"id": "API-x", "module_id": "MOD-1", "kind": "http", "signature": "GET /", "purpose": "x"}]),
     _without_test_command(),
     _without_reason(),
-    sa_output(global_constraints=[]),
+    sa_output(folders=[{"path": "src", "purpose": "mã nguồn"}]),
+    sa_output(global_constraints=[{"id": "CON-1", "category": "architecture", "rule": "x"}]),
 ])
 def test_schema_errors_fail_the_flow(tmp_path, bad):
     with pytest.raises(FlowError):
@@ -184,13 +178,11 @@ def _security(**changes):
     (sa_output(global_constraints=[*sa_output()["global_constraints"], sa_output()["global_constraints"][0]]),
      "duplicate global constraint id CON-1"),
     (sa_output(decisions=[*sa_output()["decisions"], sa_output()["decisions"][0]]), "duplicate decision id ADR-1"),
-    (sa_output(modules=_mod(1, name="Core")), "duplicate module name core"),
-    (sa_output(tech_stack={**sa_output()["tech_stack"], "libraries": [{"name": "Pydantic", "reason": "a"},
-                                                                       {"name": "pydantic", "reason": "b"}]}),
-     "duplicate library pydantic"),
-    (sa_output(folders=[{"path": "src", "purpose": "a"}, {"path": "src/", "purpose": "b"}]), "duplicate folder path src"),
-    (sa_output(folders=[{"path": "/abs/path", "purpose": "a"}]), "folder: path '/abs/path' must be relative"),
-    (sa_output(folders=[{"path": "../escape", "purpose": "a"}]), "must not contain '..'"),
+    (sa_output(files=[*sa_output()["files"], {"path": "/abs/x.py", "purpose": "a"}]),
+     "file /abs/x.py: path '/abs/x.py' must be relative"),
+    (sa_output(files=[*sa_output()["files"], {"path": "../x.py", "purpose": "a"}]), "must not contain '..'"),
+    (sa_output(global_constraints=[{**sa_output()["global_constraints"][0], "basis": "FR-1"}]),
+     "constraint CON-1 has basis 'FR-1'"),
     (sa_output(modules=_mod(0, path="C:\\win")), "module MOD-1: path 'C:\\\\win' must use '/' separators"),
     (sa_output(modules=_mod(0, path="a\\b")), "must use '/' separators"),
     (sa_output(modules=_mod(1, feature_ids=["F-1", "F-99"])), "module MOD-2 refers to unknown features ['F-99']"),
@@ -209,17 +201,6 @@ def _security(**changes):
     (sa_output(security_architecture={"auth_strategy": "x", "nfr_ids": ["NFR-2", "NFR-7"]}),
      "security_architecture refers to unknown NFRs ['NFR-7']"),
     (_security(), "security NFRs exist: describe auth"),
-    (sa_output(data_models=[{**sa_output()["data_models"][0], "entity_ids": ["ENT-2", "ENT-9"]}]),
-     "data model DM-1 refers to unknown entities ['ENT-9']"),
-    (sa_output(data_models=[{**sa_output()["data_models"][0], "entity_ids": []}]),
-     "entity ENT-2 is not mapped to any data model entity_ids or module owns_entities"),
-    (sa_output(modules=_mod(1, owns_entities=[])), "entity ENT-1 is not mapped"),
-    (sa_output(api_contracts=[sa_output()["api_contracts"][0],
-                              {**sa_output()["api_contracts"][1], "integration_ids": ["INT-1", "INT-7"]}]),
-     "API contract API-2 refers to unknown integrations ['INT-7']"),
-    (sa_output(api_contracts=[sa_output()["api_contracts"][0],
-                              {**sa_output()["api_contracts"][1], "integration_ids": []}]),
-     "integration INT-1 is not covered by any API contract integration_ids"),
     (sa_output(runtime_contract={**sa_output()["runtime_contract"], "env_vars": {"OPENAI_KEY": "sk-abcdefghijklmnop"}}),
      "env var OPENAI_KEY looks like a real secret"),
 ])
@@ -244,7 +225,8 @@ def test_no_security_nfr_means_security_architecture_may_stay_empty(tmp_path):
     spec = deepcopy(BA_SPEC)
     spec["non_functional_requirements"] = spec["non_functional_requirements"][:1]
     artifacts = approve_ba_spec(Artifacts(tmp_path), spec)
-    runtime = FakeRuntime(sa_output(security_architecture={}))
+    constraints = [c for c in sa_output()["global_constraints"] if c["basis"] != "NFR-2"]
+    runtime = FakeRuntime(sa_output(security_architecture={}, global_constraints=constraints))
     run(solution_architect.run(artifacts, runtime, CONFIG))
     assert len(runtime.requests) == 1
     assert "_Không có yêu cầu bảo mật riêng._" in artifacts.read_text("solution_architecture.md")

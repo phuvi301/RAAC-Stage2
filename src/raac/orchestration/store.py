@@ -28,6 +28,7 @@ class HandoffNote(BaseModel):
     mas_run_id: str | None = None
     changed_files: list[str] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)
+    out_of_scope_files: list[str] = Field(default_factory=list)  # sửa ngoài target_paths: chỉ ghi nhận, không fail
     diff_stat: str = ""
     verdict: str | None = None
     gate_summary: str = ""

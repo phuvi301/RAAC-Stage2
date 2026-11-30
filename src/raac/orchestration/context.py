@@ -23,6 +23,15 @@ def _is_secret_file(name: str) -> bool:
     )
 
 
+def _in_targets(path: str, targets: Sequence[str]) -> bool:
+    """path nằm trong một target_paths (file đúng tên hoặc dưới thư mục; "" hoặc "." = toàn workspace)."""
+    for raw in targets:
+        prefix = str(raw).replace("\\", "/").strip().rstrip("/")
+        if prefix in ("", ".") or path == prefix or path.startswith(prefix + "/"):
+            return True
+    return False
+
+
 def snapshot_repo(
     workspace: Path,
     target_paths: Sequence[str],
@@ -53,12 +62,7 @@ def snapshot_repo(
     missing_target_paths: list[str] = []
 
     for raw_target in target_paths:
-        norm = str(raw_target).replace("\\", "/").strip()
-        prefix = norm.rstrip("/")
-        if prefix in ("", "."):
-            matches = all_files
-        else:
-            matches = [path for path in all_files if path == prefix or path.startswith(prefix + "/")]
+        matches = [path for path in all_files if _in_targets(path, [raw_target])]
         if matches:
             for path in matches:
                 if path not in seen_targets and len(existing_target_files) < max_target_files:
@@ -130,8 +134,7 @@ def build_micro_prompt(
     scoped_requirements = {
         "features": ctx.get("features") or [],
         "functional_requirements": ctx.get("functional_requirements") or [],
-        "business_rules": ctx.get("business_rules") or [],
-        "edge_cases": ctx.get("edge_cases") or [],
+        "manual_checks": ctx.get("manual_checks") or [],
         "non_functional_requirements": ctx.get("non_functional_requirements") or [],
         "external_integrations": ctx.get("external_integrations") or [],
         "relevant_assumptions": ctx.get("relevant_assumptions") or [],
@@ -152,13 +155,17 @@ def build_micro_prompt(
         (
             "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
             "`DM-n` (data_models), `global_tech_stack`, or `global_runtime_contract`. "
-            "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly."
+            "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
+            "`files[].purpose` and `modules[].responsibility` describe the final project; implement only what this "
+            "task's scoped requirements need."
         ),
         "```json",
         _dump_json(immutable_contract),
         "```",
         "",
         "## Scoped Requirements & Acceptance Criteria",
+        ("Only functional_requirements with their acceptance criteria (plus Goal and Verification scope) are "
+         "deliverables; manual_checks are verified by a person, not by tests; other entries are context."),
         "```json",
         _dump_json(scoped_requirements),
         "```",
@@ -251,6 +258,8 @@ def extract_handoff(
         mas_run_id=mas_record.get("run_id"),
         changed_files=changed,
         deleted_files=deleted,
+        out_of_scope_files=[p for p in [*changed, *deleted] if not _in_targets(p, task.get("target_paths") or [])]
+        if task.get("target_paths") else [],
         diff_stat=diff_stat,
         verdict=mas_record.get("verdict"),
         gate_summary=str(gate_result.get("summary") or ""),
