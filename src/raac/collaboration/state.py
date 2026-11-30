@@ -10,7 +10,6 @@ class CollaborationState(TypedDict, total=False):
     task: Any
     requirement: str
     analysis: Any
-    architecture: Any
     plan: Any
     patch: str | None
     repository_changes: list[dict[str, Any]]
@@ -42,7 +41,6 @@ def initial_state(*, run_id: str, task: Any, level: str, registry_version: str) 
         "task": task,
         "requirement": requirement,
         "analysis": None,
-        "architecture": None,
         "plan": None,
         "patch": None,
         "repository_changes": [],

@@ -14,9 +14,13 @@ You receive in `artifacts`:
 - `rule_violations` and `previous_output`, only when your previous answer broke a rule: fix exactly those problems.
 
 How to split the work:
-- Each task is a vertical slice or unit of work that is small, self-consistent and testable on its own in one agent
-  session. Prefer several small tasks with clear boundaries over a few huge ones. `kind` is one of "bootstrap",
-  "feature", "integration", "hardening".
+- Each task is a balanced, self-consistent vertical slice testable on its own in one agent session. Aim for
+  **2–6 acceptance criteria per task** (hard maximum **8 ACs per task**, unless a single FR alone has > 8 ACs).
+  Avoid both oversized tasks (10+ ACs) and trivial tasks. `kind` is one of "bootstrap", "feature", "integration",
+  "hardening".
+- **Never create a standalone documentation/README task**, and never create an empty "hardening" or "integration"
+  task with no FR, AC, EC, NFR, API contract, or constraint IDs. Fold README/docs updates into "bootstrap" or into
+  the final verifiable feature/hardening task.
 - In "greenfield" mode, start with a "bootstrap" task without dependencies that sets up the folder skeleton,
   dependencies and test runner; every other task depends on it directly or indirectly.
 - `depends_on` lists only real technical dependencies (the task uses a model, API or module built by an earlier

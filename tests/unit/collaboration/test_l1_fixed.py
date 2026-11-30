@@ -31,7 +31,7 @@ from raac.llm.config import LLMConfig
 from raac.registry import load_registry
 
 ROOT = Path(__file__).resolve().parents[3]
-PREPARATION = ["Analyst", "Architect", "Planner"]
+PREPARATION = ["Analyst", "Planner"]
 
 
 def _payload(role_id: str, *, test_pass: bool = True, approve: bool = True, failure_scope: str = "unknown"):
@@ -41,11 +41,6 @@ def _payload(role_id: str, *, test_pass: bool = True, approve: bool = True, fail
                 "constraints": ["Preserve existing API"],
                 "acceptance_criteria": ["Target behavior passes tests"],
                 "open_questions": [], "interface_contracts": {}}
-    if role_id == "architect":
-        return {"summary": "Change stays inside app.py",
-                "affected_components": [{"path": "app.py", "change": "update constant"}],
-                "design_decisions": ["Keep the public name VALUE"], "interface_contracts": {},
-                "constraints": [], "risks": []}
     if role_id == "planner":
         return {"steps": [{"id": 1, "description": "Update module implementation", "files": ["app.py"],
                            "depends_on": [], "ac_ids": ["AC1"]}],
@@ -109,15 +104,14 @@ def _loop_cycle(*roles):
     return ["Coder", "Tester", "Reviewer"] if not roles else list(roles)
 
 
-def test_l1_config_fixes_six_roles_and_caps_feedback_rounds_at_three():
+def test_l1_config_fixes_five_roles_and_caps_feedback_rounds_at_two():
     raw = yaml.safe_load((ROOT / "configs/levels/l1_fixed.yaml").read_text(encoding="utf-8-sig"))
     cfg = validate_l1_config(raw)
-    assert cfg.version == "l1-fixed-v3" and cfg.level == "L1" and cfg.topology == "fixed-workflow"
-    assert cfg.roles == L1_ROLES == ("Requirement Analyst", "Architect", "Planner",
-                                     "Developer", "Tester", "Code Reviewer")
-    assert cfg.max_rounds == 3 and cfg.hard_max_rounds == 3
+    assert cfg.version == "l1-fixed-v4" and cfg.level == "L1" and cfg.topology == "fixed-workflow"
+    assert cfg.roles == L1_ROLES == ("Requirement Analyst", "Planner", "Developer", "Tester", "Code Reviewer")
+    assert cfg.max_rounds == 2 and cfg.hard_max_rounds == 2
     assert validate_l1_config({"max_rounds": 1, "hard_max_rounds": 1}).max_rounds == 1
-    for invalid in ({"max_rounds": 4}, {"max_rounds": 3, "hard_max_rounds": 2},
+    for invalid in ({"max_rounds": 3}, {"max_rounds": 2, "hard_max_rounds": 1},
                     {"roles": ["Requirement Analyst", "Developer", "Tester"]}, {"topology": "linear"}):
         with pytest.raises(ValueError):
             validate_l1_config(invalid)
@@ -125,7 +119,7 @@ def test_l1_config_fixes_six_roles_and_caps_feedback_rounds_at_three():
 
 def test_l1_topology_declares_only_fixed_feedback_edges_to_the_developer():
     graph = L1Fixed().build_graph(task={"task_id": "t"}, registry=load_registry(ROOT / "registry"), config={})
-    assert tuple(graph.nodes) == ("requirement_analyst", "architect", "planner", "developer",
+    assert tuple(graph.nodes) == ("requirement_analyst", "planner", "developer",
                                   "tester", "code_reviewer", "finish")
     assert graph.entry_node == "requirement_analyst" and graph.exit_node == "finish"
     loops = {(src, dst) for src, dst in L1_FIXED_WORKFLOW.edges if dst == "developer"}
@@ -134,7 +128,7 @@ def test_l1_topology_declares_only_fixed_feedback_edges_to_the_developer():
         declared = {dst for src, dst in L1_FIXED_WORKFLOW.edges if src == source} | {"finish"}
         assert set(targets.values()) <= declared, source
     assert [L1_REGISTRY_ROLES[label] for label in L1_ROLES] == [
-        "Analyst", "Architect", "Planner", "Coder", "Tester", "Reviewer"]
+        "Analyst", "Planner", "Coder", "Tester", "Reviewer"]
 
 def test_test_side_failure_never_routes_to_developer():
     state = {"test_results": {"verdict": "fail", "results": [{"status": "failed"}],
@@ -186,24 +180,15 @@ async def test_review_changes_loop_back_and_round_two_approval_ends_early():
 
 
 @pytest.mark.asyncio
-async def test_round_two_test_failure_reaches_a_third_developer_round():
-    runner = ScriptedRunner(tests=(False, False, True))
-    _, result = await _run(runner)
-    assert runner.calls.count("Coder") == 3
-    assert runner.calls[-3:] == ["Coder", "Tester", "Reviewer"]
-    assert result.result["verdict"] == "PASS" and result.result["rounds_completed"] == 3
-
-
-@pytest.mark.asyncio
 async def test_final_round_with_failing_tests_is_reviewed_and_ends_without_pass():
     runner = ScriptedRunner(tests=(False,), reviews=(True,))
     engine, result = await _run(runner)
-    # Rounds 1-2 loop from Tester; round 3 is forced through the Code Reviewer and then ends.
-    assert runner.calls == [*PREPARATION, "Coder", "Tester", "Coder", "Tester", "Coder", "Tester", "Reviewer"]
+    # Round 1 loops from Tester; round 2 is forced through the Code Reviewer and then ends.
+    assert runner.calls == [*PREPARATION, "Coder", "Tester", "Coder", "Tester", "Reviewer"]
     assert result.result["status"] == "completed_with_failures"
     assert result.result["verdict"] == "REJECT"
     assert result.result["stop_reason"] == "max_rounds_reached"
-    assert result.result["rounds_completed"] == 3
+    assert result.result["rounds_completed"] == 2
     assert result.state["status"] == "completed_with_failures"
     finished = [e for e in engine.events if e.get("event") == "workflow_finished"]
     assert finished and finished[-1]["verdict"] == "REJECT"
@@ -213,8 +198,8 @@ async def test_final_round_with_failing_tests_is_reviewed_and_ends_without_pass(
 async def test_reviewer_rejection_in_final_round_ends_without_another_loop():
     runner = ScriptedRunner(reviews=(False,))
     _, result = await _run(runner)
-    assert runner.calls == [*PREPARATION, *_loop_cycle(), *_loop_cycle(), *_loop_cycle()]
-    assert runner.calls.count("Coder") == 3
+    assert runner.calls == [*PREPARATION, *_loop_cycle(), *_loop_cycle()]
+    assert runner.calls.count("Coder") == 2
     assert result.result["status"] == "rejected" and result.result["verdict"] == "REJECT"
     assert result.result["stop_reason"] == "max_rounds_reached"
 
@@ -249,7 +234,7 @@ async def test_resume_in_round_two_does_not_rerun_preparation_roles():
                              interrupt_after=["tester"])
     assert first.state["rounds"] == 1 and runner.calls == [*PREPARATION, "Coder", "Tester"]
     resumed = await engine.run(run_id="l1-resume", task=task, level=L1Fixed(), config={}, resume=True)
-    assert runner.calls[5:] == ["Coder", "Tester", "Reviewer"]
+    assert runner.calls[4:] == ["Coder", "Tester", "Reviewer"]
     assert all(runner.calls.count(role) == 1 for role in PREPARATION)
     assert resumed.result["verdict"] == "PASS" and resumed.result["rounds_completed"] == 2
 
@@ -288,8 +273,6 @@ async def test_l1_fixed_runs_three_sample_tasks_through_llm_client_and_saves_log
                 props = (user_msg.get("output_schema") or {}).get("properties") or {}
                 if "requirements" in props:
                     role_id = "analyst"
-                elif "affected_components" in props:
-                    role_id = "architect"
                 elif "steps" in props:
                     role_id = "planner"
                 elif "tests_to_run" in props:
@@ -332,7 +315,7 @@ async def test_l1_fixed_runs_three_sample_tasks_through_llm_client_and_saves_log
             started = [e["agent_id"] for e in engine.events if e.get("event") == "agent_call_started"]
             assert started == [*PREPARATION, "Coder", "Tester", "Reviewer", "Coder", "Tester", "Reviewer"]
             usage = client.usage.snapshot(run_id=run_id)
-            assert usage["calls"] == 9 and usage["total_tokens"] == 270
+            assert usage["calls"] == 8 and usage["total_tokens"] == 240
             assert llm_log.is_file() and llm_log.stat().st_size > 0
             assert engine_log.is_file() and engine_log.stat().st_size > 0
             assert any(json.loads(line).get("event") == "feedback_loop"
@@ -363,9 +346,6 @@ async def test_workspace_handoff_from_tool_edits_reaches_tester_and_reviewer(tmp
                     'user_flows': [{'id': 'UF1', 'title': 'Read value', 'actor': 'User', 'steps': ['Read VALUE']}],
                     'functional_requirements': [{'id': 'FR1', 'description': 'Expose VALUE = 1'}],
                     'acceptance_criteria': ['VALUE equals 1']},
-        'architect': {'summary': 'One module', 'project_structure': list(edits),
-                      'components': [{'id': 'COMP1', 'name': 'App', 'path': 'app.py', 'action': 'create',
-                                      'responsibilities': 'Expose value', 'satisfies_requirements': ['FR1']}]},
         'planner': {**_payload('planner'), 'test_strategy': {'test_framework': 'unittest',
                     'test_command': 'python -m unittest discover -s tests'}},
         'tester': _payload('tester'),
@@ -376,7 +356,7 @@ async def test_workspace_handoff_from_tool_edits_reaches_tester_and_reviewer(tmp
         body = json.loads(request.content)
         handoff = json.loads(body['messages'][1]['content'])
         props = handoff.get('output_schema', {}).get('properties', {})
-        role = next((role for key, role in [('product_goal', 'analyst'), ('components', 'architect'),
+        role = next((role for key, role in [('product_goal', 'analyst'),
                     ('steps', 'planner'), ('tests_to_run', 'tester'), ('decision', 'reviewer')]
                     if key in props), 'coder')
         sent.append(role)
@@ -410,25 +390,24 @@ async def test_workspace_handoff_from_tool_edits_reaches_tester_and_reviewer(tmp
 
 
 @pytest.mark.asyncio
-async def test_handoff_sends_each_artifact_once_and_summarises_earlier_rounds():
-    runner = ScriptedRunner(tests=(False, False, True))
+async def test_handoff_sends_each_artifact_once_without_architecture():
+    runner = ScriptedRunner(tests=(False, True))
     await _run(runner)
     requests = {}
     for role, request in runner.requests:
         requests.setdefault(role, []).append(request)
     for role, request in runner.requests:
         assert "collaboration_state" not in request["artifacts"], role
+        assert "architecture" not in request["artifacts"], role
     # A payload already carried as an artifact is referenced, never repeated.
-    assert requests["Architect"][0]["incoming_message"] == {"from": "Requirement Analyst", "content_ref": "artifacts.spec"}
+    assert requests["Planner"][0]["incoming_message"] == {"from": "Requirement Analyst", "content_ref": "artifacts.spec"}
     assert requests["Coder"][0]["incoming_message"] == {"from": "Planner", "content_ref": "artifacts.plan"}
     assert requests["Tester"][0]["incoming_message"] == {"from": "Developer", "patch_ref": "artifacts.patch"}
-    # Same role visibility as L3: only the Analyst, Architect and Reviewer read the raw request.
+    # Same role visibility as L3: only the Analyst and Reviewer read the raw request.
     assert "requirement" not in requests["Coder"][0] and "requirement" not in requests["Tester"][0]
     assert requests["Reviewer"][0]["requirement"] == "fix bug"
-    assert set(requests["Tester"][0]["artifacts"]["plan"]) == {"interface_contracts"}
+    assert set(requests["Tester"][0]["artifacts"]["plan"]) == {"interface_contracts_ref"}
     assert "earlier_rounds" not in requests["Coder"][1]["artifacts"]
-    earlier = requests["Coder"][2]["artifacts"]["earlier_rounds"]
-    assert [(entry["round"], entry["stage"], entry["tests_passed"]) for entry in earlier] == [(1, "tester", False)]
 
 
 @pytest.mark.asyncio

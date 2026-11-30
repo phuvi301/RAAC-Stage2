@@ -31,8 +31,8 @@ def test_four_axis_collab_and_topology_diagrams():
     assert "PENDING" in render_collab_divider(None)
     star = render_topology_diagram("L3", "star", active_role="Coder")
     assert "Hub" in star and "* Coder" in star
-    l1 = render_topology_diagram("L1", None, active_role="Architect")
-    assert "* Architect" in l1 and "Reviewer" in l1
+    l1 = render_topology_diagram("L1", None, active_role="Planner")
+    assert "* Planner" in l1 and "Reviewer" in l1 and "Architect" not in l1
 
 
 def test_telemetry_tracks_agents_tools_permissions_and_ttft():
