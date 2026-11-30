@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from raac import mas_cli
+from raac import mas_cli, toolchains
 from raac.harness.layer1_lifecycle import ApprovalDecision
 from raac.pre_executor.artifacts import Artifacts
 from raac.pre_executor.runtime import PROJECT
@@ -13,6 +13,7 @@ from raac.ra import analyze as ra_analyze
 from raac.ra.cli import RaArtifacts, run_analyze
 from raac.registry.loader import load_registry
 
+from . import envvars
 from .config import OrchestrationConfig, load_config
 from .context import (
     build_micro_prompt,
@@ -21,7 +22,7 @@ from .context import (
     workspace_digests,
 )
 from .controller import decide
-from .gate import TaskGateResult, run_task_gate
+from .gate import TaskGateResult, mas_test_spec, run_task_gate
 from .store import (
     OrchestrationArtifacts,
     OrchestrationState,
@@ -31,6 +32,17 @@ from .store import (
     sha256_file,
     utc_now_iso,
 )
+
+
+class MissingEnvError(ValueError):
+    """Thiếu biến môi trường bắt buộc (placeholder không mặc định trong cấu hình dự án): người dùng phải cung cấp
+    (CLI hỏi, web có form) trong <workspace>/.env hoặc biến môi trường rồi chạy lại."""
+
+    def __init__(self, workspace: Path, missing: list[str], required: dict[str, list[str]]):
+        self.workspace, self.missing, self.required = Path(workspace), missing, required
+        where = "; ".join(f"{name} (dùng ở {', '.join(required.get(name, []))})" for name in missing)
+        super().__init__(f"Thiếu biến môi trường bắt buộc: {where}. Cung cấp giá trị trong {self.workspace / '.env'} "
+                         "(dòng TÊN=giá trị) hoặc đặt biến môi trường rồi chạy lại.")
 
 
 async def auto_approve_handler(request: dict[str, Any]) -> ApprovalDecision:
@@ -112,10 +124,19 @@ async def _execute_task(
     run_ra=None,
     run_mas=None,
     run_gate=None,
+    detect=None,
+    allow_missing_env: bool = False,
+    context_compaction: bool | None = None,
 ) -> dict[str, Any]:
+    """context_compaction: bật/tắt cắt context của harness cho lần chạy MAS này (None = theo configs/harness.yaml)."""
     tid = str(task["id"])
     rec = state.tasks[tid]
     effective_model = model or cfg.model or None
+
+    # Biến môi trường bắt buộc: kiểm trước cả RA để không tốn token khi còn thiếu.
+    env_check = envvars.check(workspace)
+    if env_check["missing"] and not allow_missing_env:
+        raise MissingEnvError(workspace, env_check["missing"], env_check["required"])
 
     ra_store = RaArtifacts(workspace)
     ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
@@ -154,10 +175,17 @@ async def _execute_task(
         max_target_files=cfg.snapshot.max_target_files,
     )
     handoffs = store.load_handoffs(task.get("depends_on") or [])
+    # Toolchain trên máy (dò bằng code) -> prompt Environment chỉ kiểm lại; Task Gate chạy đúng JAVA_HOME/PATH.
+    resolved = toolchains.resolve(tasks_data.get("global_runtime_contract") or {},
+                                  detect() if detect else toolchains.detect_all(max_age=60))
+    store.write_json("toolchain.json", resolved)
     prompt = build_micro_prompt(
         task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
-        decision=decision, profile_entry=profile_entry,
+        decision=decision, profile_entry=profile_entry, toolchain=resolved, env_check=env_check,
     )
+    store.write_text(f"prompts/{tid}.md", prompt)
+    attempt_extra = {"toolchain": {tool: item.get("version") for tool, item in resolved["selected"].items()},
+                     "env_vars": {"provided": sorted(env_check["provided"]), "missing": env_check["missing"]}}
 
     started_at = utc_now_iso()
     attempt_no = len(rec.attempts) + 1
@@ -175,17 +203,21 @@ async def _execute_task(
     gate_res: TaskGateResult | None = None
     before_digests = workspace_digests(workspace)
     try:
-        mas_record = await mas_fn(
-            workspace,
-            prompt,
-            topology=decision.topology or "chain",
-            approval_handler=approval_handler,
-            level=decision.level,
-            stream=bool(event_handler),
-            event_handler=event_handler,
-            model=effective_model,
-            hub=decision.hub_mode,
-        )
+        with envvars.exported(workspace, toolchain=resolved):  # giá trị .env + toolchain env cho lệnh MAS chạy, gỡ ra khi xong
+            mas_record = await mas_fn(
+                workspace,
+                prompt,
+                topology=decision.topology or "chain",
+                approval_handler=approval_handler,
+                level=decision.level,
+                stream=bool(event_handler),
+                event_handler=event_handler,
+                model=effective_model,
+                hub=decision.hub_mode,
+                # Lệnh test của hợp đồng nạp sẵn vào harness: `run_tests {}` chạy đúng ngay (thay role Environment).
+                test_spec=mas_test_spec(tasks_data.get("global_runtime_contract"), workspace),
+                context_enabled=context_compaction,
+            )
         mas_ok = mas_record.get("status") == "completed" and mas_record.get("verdict") == "PASS"
         if not mas_ok:
             err = str(mas_record.get("stop_reason") or mas_record.get("status") or "mas_failed")
@@ -197,7 +229,7 @@ async def _execute_task(
                 profile=decision.profile, decision=decision.model_dump(),
                 mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
                 mas_verdict=mas_record.get("verdict"), gate_result=None,
-                usage=mas_record.get("usage"), error=err,
+                usage=mas_record.get("usage"), error=err, **attempt_extra,
             ))
             store.save_state(state)
             _write_summary(workspace, store, state, pre)
@@ -211,6 +243,7 @@ async def _execute_task(
             config=cfg.task_gate,
             approval_handler=approval_handler,
             task_id=tid,
+            env=toolchains.environment(resolved, envvars.environment(workspace)),
         )
         gate_dict = gate_res.model_dump()
         rec.mas_run_id = mas_record.get("run_id")
@@ -224,7 +257,7 @@ async def _execute_task(
                 profile=decision.profile, decision=decision.model_dump(),
                 mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
                 mas_verdict=mas_record.get("verdict"), gate_result=gate_dict,
-                usage=mas_record.get("usage"), error=err,
+                usage=mas_record.get("usage"), error=err, **attempt_extra,
             ))
             store.save_state(state)
             _write_summary(workspace, store, state, pre)
@@ -244,7 +277,7 @@ async def _execute_task(
             profile=decision.profile, decision=decision.model_dump(),
             mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
             mas_verdict=mas_record.get("verdict"), gate_result=gate_dict,
-            usage=mas_record.get("usage"), error=None,
+            usage=mas_record.get("usage"), error=None, **attempt_extra,
         ))
         store.save_state(state)
         _write_summary(workspace, store, state, pre)
@@ -260,7 +293,7 @@ async def _execute_task(
             mas_run_id=mas_record.get("run_id"), mas_status="cancelled",
             mas_verdict=mas_record.get("verdict"),
             gate_result=gate_res.model_dump() if gate_res else None,
-            usage=mas_record.get("usage"), error="cancelled",
+            usage=mas_record.get("usage"), error="cancelled", **attempt_extra,
         ))
         store.save_state(state)
         _write_summary(workspace, store, state, pre)
@@ -277,7 +310,7 @@ async def _execute_task(
             mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status") or "error",
             mas_verdict=mas_record.get("verdict"),
             gate_result=gate_res.model_dump() if gate_res else None,
-            usage=mas_record.get("usage"), error=err,
+            usage=mas_record.get("usage"), error=err, **attempt_extra,
         ))
         store.save_state(state)
         _write_summary(workspace, store, state, pre)
@@ -316,6 +349,9 @@ async def run_single_task(
     run_ra=None,
     run_mas=None,
     run_gate=None,
+    detect=None,
+    allow_missing_env: bool = False,
+    context_compaction: bool | None = None,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
     root, cfg, pre, tasks_data, store, state = _prepare(
@@ -331,6 +367,7 @@ async def run_single_task(
         force_level=force_level, topology=topology, hub_mode=hub_mode, model=model,
         approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
         run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
+        detect=detect, allow_missing_env=allow_missing_env, context_compaction=context_compaction,
     )
 
 
@@ -352,6 +389,9 @@ async def run_pipeline(
     run_ra=None,
     run_mas=None,
     run_gate=None,
+    detect=None,
+    allow_missing_env: bool = False,
+    context_compaction: bool | None = None,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
     root, cfg, pre, tasks_data, store, state = _prepare(
@@ -392,6 +432,7 @@ async def run_pipeline(
             force_level=force_level, topology=topology, hub_mode=hub_mode, model=model,
             approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
             run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
+            detect=detect, allow_missing_env=allow_missing_env, context_compaction=context_compaction,
         )
         if outcome["status"] != "passed":
             res = _result_payload("failed", state, store, failed_task=tid, reason=outcome.get("error"))
@@ -402,3 +443,63 @@ async def run_pipeline(
     res = _result_payload("completed", state, store)
     _emit(on_task_event, "pipeline_finished", **res)
     return res
+
+
+async def rerun_gate(
+    workspace: Path,
+    task_id: str,
+    *,
+    config: OrchestrationConfig | None = None,
+    config_path: Path | None = None,
+    approval_handler=None,
+    auto_approve: bool = False,
+    run_gate=None,
+    detect=None,
+    project: Path = PROJECT,
+) -> dict[str, Any]:
+    """Chạy lại riêng Task Gate cho task có lần chạy MAS gần nhất đã PASS (vd. gate lỗi cấu hình/môi trường), không
+    gọi lại MAS. Kết quả gate ghi đè vào lần chạy đó; pass thì task thành passed và lưu ghi chú bàn giao (diff lấy từ
+    results/<run_id>/result.json nếu có)."""
+    import json
+
+    from .controller import LevelDecision
+
+    root, cfg, pre, tasks_data, store, state = _prepare(
+        workspace, config=config, config_path=config_path, force_level=None,
+        project=project, enforce_provenance=False,
+    )
+    rec = state.tasks.get(task_id)
+    if rec is None or not rec.attempts:
+        raise ValueError(f"Task {task_id} chưa có lần chạy MAS nào")
+    attempt = rec.attempts[-1]
+    if attempt.mas_status != "completed" or attempt.mas_verdict != "PASS":
+        raise ValueError(f"Lần chạy MAS gần nhất của {task_id} không PASS ({attempt.mas_verdict or attempt.mas_status}); "
+                         "phải chạy lại cả task")
+    task = next((item for item in tasks_data.get("tasks", []) if str(item.get("id")) == task_id), None)
+    if task is None:
+        raise ValueError(f"Không tìm thấy task {task_id} trong tasks.json")
+    resolved = toolchains.resolve(tasks_data.get("global_runtime_contract") or {},
+                                  detect() if detect else toolchains.detect_all(max_age=60))
+    effective_approval = approval_handler or (auto_approve_handler if auto_approve else None)
+    gate_res = await (run_gate or run_task_gate)(
+        root, tasks_data.get("global_runtime_contract") or {}, config=cfg.task_gate,
+        approval_handler=effective_approval, task_id=task_id,
+        env=toolchains.environment(resolved, envvars.environment(root)),
+    )
+    gate_dict = gate_res.model_dump()
+    attempt.gate_result, attempt.finished_at = gate_dict, utc_now_iso()
+    rec.gate_result = gate_dict
+    if gate_res.passed:
+        record = {"run_id": attempt.mas_run_id, "verdict": attempt.mas_verdict, "diff": ""}
+        result_file = project / "results" / str(attempt.mas_run_id) / "result.json"
+        if attempt.mas_run_id and result_file.is_file():
+            record.update({k: v for k, v in json.loads(result_file.read_text(encoding="utf-8")).items()
+                           if k in ("diff", "stop_reason")})
+        store.save_handoff(extract_handoff(task, record, LevelDecision.model_validate(attempt.decision), gate_dict))
+        rec.status, rec.error, attempt.error = "passed", None, None
+    else:
+        rec.status = "failed"
+        rec.error = attempt.error = gate_res.summary or "task_gate_failed"
+    store.save_state(state)
+    _write_summary(root, store, state, pre)
+    return {"task_id": task_id, "status": rec.status, "gate": gate_dict, "mas_run_id": attempt.mas_run_id}

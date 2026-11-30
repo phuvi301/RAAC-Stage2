@@ -45,11 +45,16 @@ async def test_validation_failure_only_preserves_integrity_for_verified_clean_wo
 
 
 @pytest.mark.parametrize("entries", [[entry("../host")], [entry("/etc/passwd")],
-    [entry(".env")], [entry(), entry()], [entry(content=b"a" * 21)],
+    [entry(".env")], [entry(".env.local")], [entry(), entry()], [entry(content=b"a" * 21)],
     [entry(content=b"a" * 11), entry("other.py", b"b" * 11)]])
 def test_invalid_snapshot_is_rejected(entries):
     with pytest.raises(ValueError):
         decode_snapshot(entries, max_files=2, max_file_bytes=20, max_repo_bytes=20)
+
+
+def test_env_example_snapshot_entry_is_accepted():
+    decoded = decode_snapshot([entry(".env.example", b"PORT=8080\n")], max_files=2, max_file_bytes=20, max_repo_bytes=20)
+    assert decoded[0][".env.example"] == b"PORT=8080\n"
 
 
 @pytest.mark.asyncio

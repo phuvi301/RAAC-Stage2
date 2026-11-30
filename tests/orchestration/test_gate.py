@@ -43,7 +43,7 @@ def test_run_task_gate_skips_when_disabled_and_fails_on_unsafe_or_denied(tmp_pat
     assert skipped.passed is True and skipped.skipped is True
 
     unsafe = asyncio.run(run_task_gate(
-        tmp_path, {"test_command": "pytest && echo pwned"}, config=TaskGateConfig(run_test_command=True),
+        tmp_path, {"test_command": "pytest | tee pwned"}, config=TaskGateConfig(run_test_command=True),
     ))
     assert unsafe.passed is False and unsafe.status == "invalid_command"
 
@@ -74,3 +74,27 @@ def test_parse_test_command_rejects_compound_redirections_and_newlines(tmp_path:
         tmp_path, {"test_command": "pytest 2>&1"}, config=TaskGateConfig(run_test_command=True),
     ))
     assert unsafe.passed is False and unsafe.status == "invalid_command"
+
+
+def test_and_operator_runs_steps_in_order_and_stops_at_first_failure(tmp_path: Path):
+    py = f'"{sys.executable}"'
+    ok = asyncio.run(run_task_gate(
+        tmp_path, {"test_command": f'{py} -c "print(1)" && {py} -c "print(2)"'},
+        config=TaskGateConfig(run_test_command=True),
+    ))
+    assert ok.passed and "&&" in ok.command and "[bước 2/2]" in ok.stdout_tail
+    failed = asyncio.run(run_task_gate(
+        tmp_path, {"test_command": f'{py} -c "import sys; sys.exit(3)" && {py} -c "print(12345)"'},
+        config=TaskGateConfig(run_test_command=True),
+    ))
+    assert not failed.passed and failed.exit_code == 3 and "12345" not in failed.stdout_tail
+    assert "step 1/2" in failed.summary
+
+
+def test_windows_wrapper_and_quoted_and(tmp_path: Path, monkeypatch):
+    from raac.orchestration import gate as gate_mod
+
+    (tmp_path / "mvnw.cmd").write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setattr(gate_mod.os, "name", "nt")
+    assert gate_mod.windows_wrapper(["./mvnw", "-B", "test"], tmp_path) == [str(tmp_path / "mvnw.cmd"), "-B", "test"]
+    assert gate_mod.split_and_steps('echo "a && b"') == ['echo "a && b"']

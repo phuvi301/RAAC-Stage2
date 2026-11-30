@@ -16,7 +16,7 @@ const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)
   architecture_impact: "Architecture impact (A)" };
 
 const app = { graphRun: null, overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
-  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true } };
+  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" } };
 
 // ---------------------------------------------------------------- tiện ích
 function h(tag, attrs = {}, ...children) {
@@ -307,6 +307,13 @@ async function renderTasks(view) {
     h("label", {}, h("input", { type: "checkbox", checked: opts.approve === "all", onchange: (e) => { opts.approve = e.target.checked ? "all" : "ask"; } }), " Tự duyệt mọi lệnh của agent"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.gate, onchange: (e) => { opts.gate = e.target.checked; } }), " Task Gate (chạy ", h("code", {}, data.test_command || "test_command"), ")"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.force, onchange: (e) => { opts.force = e.target.checked; } }), " Cho chạy khi task phụ thuộc chưa passed"),
+    h("label", { title: "Harness cắt bớt kết quả tool cũ và nội dung file đã đọc để giảm token mỗi lượt gọi. Tắt: model giữ đủ ngữ cảnh, không phải đọc lại file (mặc định theo configs/harness.yaml)." },
+      h("input", { type: "checkbox", checked: opts.context ?? data.context_compaction,
+        onchange: (e) => { opts.context = e.target.checked; } }), " Cắt bớt context (compaction)"),
+    h("label", { title: "Topology khi task chạy L3 (chọn tay hoặc Controller chọn L3)" }, "Topology L3 ",
+      h("select", { class: "small", onchange: (e) => { opts.topology = e.target.value; } },
+        [["chain", "chain"], ["chain_review_loop", "chain_review_loop"], ["star", "star (Hub LLM)"]].map(([v, label]) =>
+          h("option", { value: v, selected: opts.topology === v }, label)))),
     h("span", { class: "spacer" }),
     allLevel,
     h("button", { disabled: running, title: "Chạy lần lượt mọi task chưa passed theo thứ tự ở level đã chọn, dừng ở task đầu tiên fail",
@@ -320,9 +327,11 @@ async function renderTasks(view) {
       h("td", {}, task.title, h("div", { class: "muted", style: "font-size:12px" }, [task.kind, task.depends_on.length ? `sau ${task.depends_on.join(", ")}` : ""].filter(Boolean).join(" · "))),
       ...[0, 1, 2, 3].map((i) => h("td", {}, scoreCell(task.profile && task.profile[i]))),
       h("td", {}, task.stale ? badge("cũ", "stale") : null),
-      h("td", {}, micro.status && micro.status !== "pending" ? badge(`${micro.status} · ${micro.level}`, micro.status) : badge("chưa chạy")),
+      h("td", { title: micro.error || "" }, micro.status && micro.status !== "pending" ? badge(`${micro.status} · ${micro.level}`, micro.status) : badge("chưa chạy")),
       h("td", { onclick: (e) => e.stopPropagation() }, h("div", { class: "row", style: "flex-wrap:nowrap" },
         h("button", { class: "ghost small", disabled: running, onclick: () => startJob("/api/ra/analyze", { task: task.id }) }, task.profile ? "Chấm lại" : "Chấm"),
+        micro.gate_retry ? h("button", { class: "ghost small", disabled: running, title: "MAS đã PASS, chỉ Task Gate fail: chạy lại riêng Task Gate",
+          onclick: () => startJob("/api/orch/gate", { task: task.id, approve: opts.approve }) }, "Chạy lại Gate") : null,
         level,
         h("button", { class: "small", disabled: running, onclick: () => startJob("/api/micro/run", { task: task.id, level: level.value, ...opts }) }, "Chạy MAS"))));
   });

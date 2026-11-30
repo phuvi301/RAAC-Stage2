@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import uuid
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -91,7 +92,10 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         agent_timeout_seconds=harness["agent_timeout_seconds"],
     )
     policy = LocalExecutionPolicy.model_validate(harness["execution"])
-    context_policy = RoleContextPolicy.model_validate(harness.get("context", {}))
+    context_settings = dict(harness.get("context", {}))
+    if getattr(args, "context_enabled", None) is not None:  # bật/tắt cắt context theo từng lần chạy (web, orchestration)
+        context_settings["enabled"] = bool(args.context_enabled)
+    context_policy = RoleContextPolicy.model_validate(context_settings)
     memory_policy = ShortTermMemoryPolicy.model_validate(harness.get("memory", {}))
 
     # Nạp registry và role models, chuẩn bị workspace và client LLM.
@@ -119,6 +123,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         # thành phần thao tác repository của task.
         workspace = (WorkspaceTools(Path(args.workspace).resolve(), executor, requirement=args.prompt)
                      if local else WorkspaceTools(Path(args.project_dir).resolve(), executor))
+        if local and getattr(args, "test_spec", None):
+            workspace.test_spec = deepcopy(args.test_spec)  # `run_tests {}` chạy lệnh test của hợp đồng
     except FileNotFoundError:
         raise DemoError("Missing project input: --project-dir must contain a repo/ directory "
                         "and requirement/user_chat.txt. No previous result was loaded.") from None
@@ -279,8 +285,11 @@ async def terminal_approval(request):
 
 async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
-                    max_review_rounds=None, max_dispatches=None):
-    """Run one local request. No handler means process execution is denied."""
+                    max_review_rounds=None, max_dispatches=None, test_spec=None, context_enabled=None):
+    """Run one local request. No handler means process execution is denied.
+
+    test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay (orchestration dựng
+    từ hợp đồng, thay role Environment). context_enabled: ghi đè `context.enabled` của configs/harness.yaml."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
@@ -288,7 +297,8 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
     args = SimpleNamespace(command="run-local", workspace=str(workspace), prompt=requirement,
                            topology=topology, level=level, model=model, base_url=None,
                            hub=hub, max_rounds=max_rounds, max_review_rounds=max_review_rounds,
-                           max_dispatches=max_dispatches, stream=stream)
+                           max_dispatches=max_dispatches, stream=stream, test_spec=test_spec,
+                           context_enabled=context_enabled)
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 

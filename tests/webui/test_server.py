@@ -257,3 +257,20 @@ def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatc
     assert "pw" not in client.get("/api/env").text.replace("DB_PASSWORD", "")
     client.post("/api/micro/run", json={"task": "T1", "level": "L2", "gate": False})
     assert wait_job(client)["status"] == "done"
+
+
+def test_manual_l3_uses_the_chosen_topology_not_the_config_default(server, tmp_path):
+    seen = []
+
+    class TopologyMas(FakeMas):
+        async def __call__(self, ws, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+            seen.append((level, topology, kwargs.get("hub")))
+            return await super().__call__(ws, requirement, topology, approval_handler, level=level, **kwargs)
+    client = server(WebState(plan_workspace(tmp_path), mas=TopologyMas(), run_ra=fake_ra))
+    assert "Topology phải là" in client.post("/api/micro/run", json={"task": "T1", "level": "L3",
+                                                                     "topology": "ring"}).json()["error"]
+    client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False})
+    assert wait_job(client)["status"] == "done"
+    client.post("/api/micro/run", json={"task": "T2", "level": "L3", "topology": "star", "gate": False})
+    assert wait_job(client)["status"] == "done"
+    assert seen == [("L3", "chain", None), ("L3", "star", "llm")]  # chain không kèm hub; star dùng hub của cấu hình

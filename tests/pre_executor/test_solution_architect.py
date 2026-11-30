@@ -82,6 +82,18 @@ def test_needs_an_approved_ba_spec(tmp_path):
         run(solution_architect.run(artifacts, FakeRuntime(sa_output()), CONFIG))
 
 
+def test_rejects_exact_patch_version_pin_in_runtime_versions():
+    from raac.pre_executor.contracts import SolutionArchitectureOutput
+
+    bad = sa_output()
+    bad["runtime_contract"] = {**bad["runtime_contract"], "runtime_versions": {"java": "21", "maven": "3.9.9"}}
+    problems = solution_architect.check_against(BA_SPEC)(SolutionArchitectureOutput.model_validate(bad))
+    assert any("maven" in p and "3.9.9" in p and ">=3.9" in p for p in problems)
+    good = sa_output()
+    good["runtime_contract"] = {**good["runtime_contract"], "runtime_versions": {"java": "21", "maven": ">=3.9", "spring-boot": "3.5.x"}}
+    assert solution_architect.check_against(BA_SPEC)(SolutionArchitectureOutput.model_validate(good)) == []
+
+
 def test_drafts_the_architecture_from_the_approved_ba_spec(tmp_path):
     artifacts = ready(tmp_path)
     runtime = FakeRuntime(sa_output())
@@ -90,7 +102,7 @@ def test_drafts_the_architecture_from_the_approved_ba_spec(tmp_path):
     assert role == "SolutionArchitect" and request["output_schema"]["title"] == "SolutionArchitectureOutput"
     sent = request["artifacts"]
     assert sent["ba_spec"] == BA_SPEC and sent["workspace_mode"] == "greenfield"
-    assert set(sent) == {"request", "clarification", "ba_spec", "workspace_mode", "user_feedback", "local_toolchains"}
+    assert set(sent) == {"request", "ba_spec", "workspace_mode", "user_feedback", "local_toolchains"}
     assert artifacts.read_json("solution_architecture.json")["modules"][1]["id"] == "MOD-2"
     assert gate.state(artifacts, "solution_architect") == "draft" and result["changes"] == []
     assert "Python, 3 module, 1 data model, 2 hợp đồng API, 3 ràng buộc (greenfield)" in result["message"]

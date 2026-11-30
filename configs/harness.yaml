@@ -4,7 +4,9 @@ token_limit: 5000000
 timeout_seconds: 900000.0
 agent_timeout_seconds: 1200000
 context:
-  enabled: true
+  # Off by default (2026-11-30): with recent_tool_turns=1 and max_file_context_chars=12000 the Tester forgot files it
+  # had read and re-read them for many turns. Toggle per run with the web checkbox (run_local context_enabled).
+  enabled: false
   recent_tool_turns: 1
   max_tool_output_chars: 8000
   max_old_tool_output_chars: 1200

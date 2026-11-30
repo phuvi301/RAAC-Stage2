@@ -386,7 +386,12 @@ class AgentRunner:
                     if key in report
                 },
             )
-        if name not in {"Hub", "Environment"} and self.memory_policy.enabled:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        # Coder có role_memory + previous_coder_report, Tester có previous_test_round (test đã sinh + ca fail):
+        # không gửi lặp transcript vòng trước.
+        summarized = ((name == "Coder" and request.get("role_memory"))
+                      or (name == "Tester" and artifacts.get("previous_test_round")))
+        if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
                 request["previous_attempt"] = previous

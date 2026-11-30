@@ -15,7 +15,7 @@ def write(path, *events, partial=None):
 
 def test_role_graph_collapses_non_role_nodes():
     chain = role_graph("chain")
-    assert [n["id"] for n in chain["nodes"]][:3] == ["environment", "hub", "analyst"]
+    assert [n["id"] for n in chain["nodes"]][:3] == ["hub", "analyst", "planner"]
     assert ["tester", "coder"] in chain["edges"] and ["tester", "reviewer"] in chain["edges"]  # qua nút check
     routed = role_graph("linear-routed")
     assert ["router", "coder"] in routed["edges"]
@@ -25,29 +25,29 @@ def test_live_status_tokens_and_incremental_reading(tmp_path):
     log = tmp_path / "chain-x" / "llm.jsonl"
     log.parent.mkdir()
     write(log, {"event": "run_started", "level": "L3", "decision": {"topology": "chain"}, "timestamp": "t0"},
-          {"event": "agent_started", "agent_id": "environment"},
-          {"event": "llm_call", "agent_id": "environment", "usage": {"prompt_tokens": 100, "completion_tokens": 5}},
-          {"event": "tool_call_started", "agent_id": "environment", "tool_name": "configure_environment"},
-          {"event": "agent_completed", "agent_id": "environment"},
           {"event": "agent_started", "agent_id": "analyst"},
-          partial='{"event": "llm_call", "agent_id": "analyst"')  # dòng đang ghi dở
+          {"event": "llm_call", "agent_id": "analyst", "usage": {"prompt_tokens": 100, "completion_tokens": 5}},
+          {"event": "tool_call_started", "agent_id": "analyst", "tool_name": "list_files"},
+          {"event": "agent_completed", "agent_id": "analyst"},
+          {"event": "agent_started", "agent_id": "planner"},
+          partial='{"event": "llm_call", "agent_id": "planner"')  # dòng đang ghi dở
     live = MasLive(log)
     snap = live.snapshot()
     nodes = {n["id"]: n for n in snap["nodes"]}
     assert snap["level"] == "L3" and snap["topology"] == "chain" and snap["status"] == "running"
-    assert nodes["environment"]["status"] == "done" and nodes["environment"]["prompt_tokens"] == 100
-    assert nodes["environment"]["last"] == "configure_environment" and nodes["analyst"]["status"] == "running"
-    assert nodes["analyst"]["calls"] == 0 and snap["totals"]["calls"] == 1  # dòng dở chưa tính
+    assert nodes["analyst"]["status"] == "done" and nodes["analyst"]["prompt_tokens"] == 100
+    assert nodes["analyst"]["last"] == "list_files" and nodes["planner"]["status"] == "running"
+    assert nodes["planner"]["calls"] == 0 and snap["totals"]["calls"] == 1  # dòng dở chưa tính
 
     with log.open("a", encoding="utf-8") as handle:  # ghi nốt dòng dở rồi kết thúc
         handle.write(', "usage": {"prompt_tokens": 40, "completion_tokens": 2}}\n')
     write(log, {"event": "run_completed", "status": "completed", "stop_reason": "tests_and_review_passed"})
     snap = live.snapshot()
     nodes = {n["id"]: n for n in snap["nodes"]}
-    assert nodes["analyst"]["calls"] == 1 and nodes["analyst"]["status"] == "done"
+    assert nodes["planner"]["calls"] == 1 and nodes["planner"]["status"] == "done"
     assert snap["status"] == "completed" and snap["stop_reason"] == "tests_and_review_passed"
     assert snap["totals"] == {"prompt_tokens": 140, "completion_tokens": 7, "calls": 2}
-    assert snap["sequence"] == ["environment", "analyst"]
+    assert snap["sequence"] == ["analyst", "planner"]
 
 
 def test_l1_roles_match_by_role_name_and_l2_skipped_roles(tmp_path):

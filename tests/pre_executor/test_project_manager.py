@@ -480,3 +480,14 @@ def test_runs_through_the_real_agent_runner_with_a_viewable_log(tmp_path):
     assert "solution_architecture" in json.dumps(seen[0], ensure_ascii=False)
     events = [json.loads(line)["event"] for line in runtime.log_path.read_text(encoding="utf-8").splitlines()]
     assert events[:2] == ["run_started", "flow_started"] and "llm_request" in events and events[-1] == "flow_completed"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="cần git")
+def test_approving_project_manager_git_inits_the_workspace_once(tmp_path):
+    """MAS chỉ áp .gitignore (target/, node_modules/) khi workspace là repo git: duyệt PM thì git init."""
+    artifacts = ready(tmp_path)
+    assert not (tmp_path / ".git").exists()  # các flow trước không tạo git
+    run(project_manager.run(artifacts, FakeRuntime(pm_output()), CONFIG))
+    gate.approve(artifacts, "project_manager")
+    assert (tmp_path / ".git").is_dir()
+    assert gate.ensure_git_repo(tmp_path) is False  # đã có thì không làm lại

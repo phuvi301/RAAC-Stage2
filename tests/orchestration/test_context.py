@@ -23,6 +23,7 @@ def test_snapshot_repo_excludes_raac_secrets_and_ignored_dirs(tmp_path: Path):
     for rel in (
         "src/app.py",
         "src/auth/service.py",
+        ".env.example",
         ".raac/pre_executor/tasks.json",
         ".env",
         ".env.local",
@@ -38,12 +39,13 @@ def test_snapshot_repo_excludes_raac_secrets_and_ignored_dirs(tmp_path: Path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("x", encoding="utf-8")
 
-    snap = snapshot_repo(tmp_path, ["src/auth", "src/missing.py"])
-    assert snap["tree"] == ["src/app.py", "src/auth/service.py"]
-    assert snap["existing_target_files"] == ["src/auth/service.py"]
+    snap = snapshot_repo(tmp_path, ["src/auth", ".env.example", "src/missing.py"])
+    assert snap["tree"] == [".env.example", "src/app.py", "src/auth/service.py"]
+    assert snap["existing_target_files"] == ["src/auth/service.py", ".env.example"]
     assert snap["missing_target_paths"] == ["src/missing.py"]
-    for forbidden in (".raac", ".env", "server.key", "ca.pem", "id_rsa", ".git", ".venv", "node_modules", "__pycache__"):
+    for forbidden in (".raac", ".env.local", "server.key", "ca.pem", "id_rsa", ".git", ".venv", "node_modules", "__pycache__"):
         assert all(forbidden not in path for path in snap["tree"])
+    assert ".env" not in snap["tree"]
 
 
 def test_snapshot_repo_truncates_deterministically(tmp_path: Path):

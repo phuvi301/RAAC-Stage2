@@ -2,7 +2,7 @@
 
 Thay cho tech_select + architecture + phần runtime/test mục tiêu của environment (các stub cũ).
 Vào:  đặc tả BA đã duyệt (artifacts.read_ba_spec(): ba_spec.json; requirement_profile.json của workspace cũ) + request +
-      Clarification + workspace_mode (greenfield/brownfield, tính bằng code) + local_toolchains (toolchain đã cài trên
+      workspace_mode (greenfield/brownfield, tính bằng code) + local_toolchains (toolchain đã cài trên
       máy, raac.toolchains) + góp ý; khi revise thêm bản nháp hiện tại.
 Ra:   solution_architecture.json (+ .md): tech stack, thư mục, file dự kiến (path, mục đích, module, loại), module MOD-n, data model DM-n, hợp đồng API-n, kiến trúc
       bảo mật, runtime/test contract, ràng buộc toàn cục CON-n (chỉ-đọc với tầng Micro L1–L3), quyết định ADR-n.
@@ -33,6 +33,7 @@ OUTPUT_FILE = "solution_architecture.json"
 # Giá trị trông như khoá thật (OpenAI/Anthropic, GitHub, Google, AWS, Slack). Không chép giá trị vào thông điệp lỗi.
 SECRET_LIKE = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_\w{8,}|AIza[0-9A-Za-z_-]{8,}"
                          r"|AKIA[0-9A-Z]{12,}|xox[abprs]-[\w-]{8,})")
+EXACT_PATCH_VERSION = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
 
 
 def security_nfr_ids(ba_spec: dict) -> list[str]:
@@ -135,6 +136,13 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
                     or architecture.sensitive_data_rules or architecture.trust_boundaries):
                 problems.append("security NFRs exist: describe auth, authorization, sensitive data rules or trust "
                                 "boundaries in security_architecture")
+        for tool, version in output.runtime_contract.runtime_versions.items():
+            if EXACT_PATCH_VERSION.fullmatch(version.strip()):
+                major_minor = ".".join(version.strip().split(".")[:2])
+                problems.append(
+                    f"runtime_contract.runtime_versions[{tool!r}] pins exact patch version {version!r}; "
+                    f"use a compatible range like '>={major_minor}' or '{major_minor}.x' instead"
+                )
         for name, value in output.runtime_contract.env_vars.items():
             if SECRET_LIKE.search(value):
                 problems.append(f"env var {name} looks like a real secret: describe it instead of giving a value")
@@ -159,9 +167,8 @@ async def run(artifacts: Artifacts, runtime, config, *, note: str | None = None)
     if note:
         artifacts.add_feedback(FLOW, note)
     current = artifacts.read_json(OUTPUT_FILE)
-    payload = {"request": artifacts.request(), "clarification": artifacts.read_json("clarification.json") or [],
-               "ba_spec": ba_spec, "workspace_mode": mode, "user_feedback": artifacts.feedback_history(FLOW),
-               "local_toolchains": local_toolchains()}
+    payload = {"request": artifacts.request(), "ba_spec": ba_spec, "workspace_mode": mode,
+               "user_feedback": artifacts.feedback_history(FLOW), "local_toolchains": local_toolchains()}
     if note and current:
         payload["current_draft"] = current  # sửa tiếp trên bản nháp, giữ phần người dùng không yêu cầu đổi
     output = await run_role(runtime, FLOW, ROLE, SolutionArchitectureOutput, payload, check_against(ba_spec, mode),

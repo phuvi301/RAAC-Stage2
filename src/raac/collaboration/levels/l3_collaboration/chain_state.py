@@ -158,6 +158,8 @@ class ChainState(TypedDict):
     coder_summary: str | None
     coder_report: dict[str, Any] | None
     test_report: dict[str, Any] | None
+    previous_test_report: dict[str, Any] | None  # báo cáo Tester vòng trước, cho Tester vòng sau
+    coder_stalled: bool  # Coder vòng sau không đổi patch: không test lại, chuyển Reviewer
     review_report: dict[str, Any] | None
     review_feedback: dict[str, Any] | None
     review_rounds: int
@@ -186,7 +188,8 @@ def initial_chain_state(work: WorkItem, limits: ChainLimits, topology_id: str = 
         "spec": None, "plan": None, "patch": None, "patch_hash": None,
         "coder_evidence": [], "coder_summary": None, "coder_report": None, "repository_changes": [],
         "workspace_changes": [], "patch_status": None, "developer_report": None,
-        "test_report": None, "review_report": None, "review_feedback": None, "review_rounds": 0,
+        "test_report": None, "previous_test_report": None, "coder_stalled": False,
+        "review_report": None, "review_feedback": None, "review_rounds": 0,
         "hub_mode": hub_mode, "hub_dispatches": 0, "hub_note": "", "plan_changed": False, "spec_changed": False,
         "topology_id": topology_id, "tests_passed": False,
         "verdict": None, "stop_reason": None, "error": None,

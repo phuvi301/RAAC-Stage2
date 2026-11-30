@@ -4,7 +4,7 @@ token_limit: null  # Disable total-token ceiling; usage guards remain active.
 timeout_seconds: 9000.0
 agent_timeout_seconds: 400
 context:
-  enabled: true
+  enabled: false  # mirrors configs/harness.yaml
   recent_tool_turns: 1
   max_tool_output_chars: 8000
   max_old_tool_output_chars: 1200

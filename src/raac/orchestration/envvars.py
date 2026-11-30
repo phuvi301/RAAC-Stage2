@@ -125,15 +125,32 @@ def environment(workspace: Path, base: dict | None = None) -> dict:
 
 
 @contextmanager
-def exported(workspace: Path):
-    """Tạm đưa giá trị .env vào os.environ (chỉ biến chưa đặt) trong lúc MAS chạy, rồi gỡ ra: không để giá trị của
-    workspace này lẫn sang lần chạy khác trong cùng tiến trình (vd. web chạy lâu)."""
-    added = [key for key in read_dotenv(Path(workspace) / ".env") if key not in os.environ]
+def exported(workspace: Path, extra: dict[str, str] | None = None, *, toolchain: dict | None = None):
+    """Tạm đưa giá trị .env (chỉ biến chưa đặt) và biến bổ sung (vd. JAVA_HOME/MAVEN_HOME/PATH từ toolchain) vào
+    os.environ trong lúc MAS chạy, rồi khôi phục nguyên trạng: không để lẫn sang lần chạy khác trong cùng tiến trình."""
     values = read_dotenv(Path(workspace) / ".env")
+    added = [key for key in values if key not in os.environ]
     for key in added:
         os.environ[key] = values[key]
+    overrides = dict(extra or {})
+    if toolchain:
+        overrides.update(toolchain.get("env") or {})
+        if toolchain.get("path_prepend"):
+            path_key = next((k for k in os.environ if k.upper() == "PATH"), "PATH")
+            overrides[path_key] = os.pathsep.join([*toolchain["path_prepend"], os.environ.get(path_key, "")])
+    previous: dict[str, str | None] = {}
+    for key, value in overrides.items():
+        actual = next((existing for existing in os.environ if existing.upper() == key.upper()), key) if os.name == "nt" else key
+        previous[actual] = os.environ.get(actual)
+        os.environ[actual] = value
     try:
         yield added
     finally:
+        for key, old in previous.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
         for key in added:
-            os.environ.pop(key, None)
+            if key not in previous:
+                os.environ.pop(key, None)

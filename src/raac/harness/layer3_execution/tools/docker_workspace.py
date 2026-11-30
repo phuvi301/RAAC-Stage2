@@ -42,7 +42,9 @@ def checked(name):
 def excluded(name):
     lower = name.lower()
     return (lower in request['excluded'] or lower in request['secrets']
-        or lower == '.env' or lower.startswith('.env.') or lower.endswith(('.pem','.key'))
+        or ((lower == '.env' or lower.startswith('.env.'))
+            and lower not in ('.env.example', '.env.sample', '.env.template'))
+        or lower.endswith(('.pem','.key'))
         or bool(re.match(r'^\.(?:venv|python)(?:[-_]?\d+(?:[._-]\d+)*)?$',lower))
         or lower == 'build' or lower == 'dist' or lower.endswith(('.egg-info','.pyc','.pyo','.so','.pyd','.o','.a')))
 operation = request['operation']

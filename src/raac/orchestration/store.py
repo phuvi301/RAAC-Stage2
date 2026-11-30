@@ -49,6 +49,8 @@ class TaskAttempt(BaseModel):
     gate_result: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
     error: str | None = None
+    toolchain: dict[str, Any] | None = None  # {tool: phiên bản} đã dùng (raac.toolchains)
+    env_vars: dict[str, Any] | None = None  # {provided: [tên], missing: [tên]} — không có giá trị
 
 
 class TaskRecord(BaseModel):

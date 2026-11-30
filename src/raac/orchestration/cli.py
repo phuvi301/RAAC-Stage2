@@ -31,6 +31,13 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--skip-task", action="append", default=[], help="bỏ qua task id (có thể truyền nhiều lần)")
     run_cmd.add_argument("--no-gate", action="store_true", help="bỏ qua Task Gate test_command")
     run_cmd.add_argument("--config", help="đường dẫn file orchestration.yaml tùy chỉnh")
+    run_cmd.add_argument("--allow-missing-env", action="store_true",
+                         help="vẫn chạy dù thiếu biến môi trường bắt buộc (mặc định: dừng và hỏi giá trị)")
+
+    gate_cmd = commands.add_parser("gate", help="chạy lại riêng Task Gate cho task mà MAS đã PASS (không gọi lại MAS)")
+    gate_cmd.add_argument("--workspace", required=True)
+    gate_cmd.add_argument("--task", required=True, help="task id, ví dụ T1")
+    gate_cmd.add_argument("--auto-approve", action="store_true", help="tự duyệt lệnh test")
 
     status_cmd = commands.add_parser("status", help="xem trạng thái Macro và Micro")
     status_cmd.add_argument("--workspace", required=True)
@@ -119,7 +126,32 @@ def _launch_tui(workspace: Path, **kwargs) -> int:
     return run_tui(workspace, **kwargs)
 
 
-def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None) -> int:
+def ask_missing_env(workspace: Path, read=None) -> None:
+    """Thiếu biến môi trường bắt buộc: hỏi từng biến (biến dạng mật khẩu nhập ẩn) rồi lưu vào <workspace>/.env
+    (đã thêm vào .gitignore). Không có terminal để hỏi, hoặc bỏ trống, thì ném MissingEnvError."""
+    import getpass
+
+    from . import envvars
+
+    check = envvars.check(workspace)
+    if not check["missing"]:
+        return
+    if read is None and not sys.stdin.isatty():
+        raise runner.MissingEnvError(workspace, check["missing"], check["required"])
+    print("Dự án cần các biến môi trường chưa có. Giá trị sẽ lưu vào "
+          f"{Path(workspace).resolve() / '.env'} (đã thêm vào .gitignore).")
+    values = {}
+    for name in check["missing"]:
+        prompt = f"  {name} (dùng ở {', '.join(check['required'][name])}): "
+        values[name] = (read(prompt, envvars.is_secret(name)) if read
+                        else (getpass.getpass(prompt) if envvars.is_secret(name) else input(prompt))).strip()
+    envvars.save_values(workspace, values)
+    still = envvars.check(workspace)["missing"]
+    if still:
+        raise runner.MissingEnvError(workspace, still, check["required"])
+
+
+def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None, read=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -135,6 +167,15 @@ def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None) -> int:
             OrchestrationArtifacts(workspace).reset(task_id=args.task)
             print("Đã reset orchestration" + (f" task {args.task}" if args.task else "") + f" tại {workspace}")
             return 0
+        if args.command == "gate":
+            outcome = asyncio.run(runner.rerun_gate(
+                workspace, args.task, approval_handler=None if args.auto_approve else terminal_approval,
+                auto_approve=args.auto_approve))
+            gate_info = outcome["gate"]
+            print(f"[{args.task}] {outcome['status'].upper()}: {gate_info.get('summary')}")
+            if gate_info.get("stdout_tail") and outcome["status"] != "passed":
+                print(gate_info["stdout_tail"][-2000:])
+            return 0 if outcome["status"] == "passed" else 1
         if args.command == "tui":
             _prepare_tui_prompt(workspace, args.prompt, args.prompt_file)
             launcher = run_tui_fn or _launch_tui
@@ -144,9 +185,13 @@ def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None) -> int:
         cfg = cfg_mod.load_config(cfg_path)
         if args.no_gate:
             cfg.task_gate.run_test_command = False
+        if not args.allow_missing_env:
+            ask_missing_env(workspace, read=read)
         pipeline = run_pipeline_fn or runner.run_pipeline
+        extra = {"allow_missing_env": True} if args.allow_missing_env else {}
         result = asyncio.run(pipeline(
             workspace,
+            **extra,
             config=cfg,
             config_path=cfg_path,
             force_level=args.force_level,

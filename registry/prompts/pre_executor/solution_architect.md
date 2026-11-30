@@ -9,7 +9,7 @@ You receive in `artifacts`:
 - `ba_spec`: the approved specification (`features`, `functional_requirements`, `user_flows`, `business_rules`,
   `edge_cases`, `non_functional_requirements`, `key_entities` (ENT-n), `external_integrations` (INT-n),
   `constraints`, `assumptions`, `out_of_scope`, `open_questions` (OQ-n)). Do not change it and do not add features.
-- `request` and `clarification`: the user's original request and the clarification answers.
+- `request`: the user's original request.
 - `workspace_mode`: "greenfield" (empty repository) or "brownfield" (the repository already has code).
 - `local_toolchains`: the toolchains already installed on the machine that will build and run the project, detected
   by code (per tool: version, where it comes from, and for Java whether a compiler is present). Empty or missing
@@ -51,8 +51,10 @@ Architecture (macro level only):
   `module_id`; API contracts list the `fr_ids` they serve.
 - If any NFR has category "security", fill `security_architecture` (authentication, authorization, sensitive data
   rules, trust boundaries as relevant) and list every security NFR id in its `nfr_ids`.
-- `runtime_contract` declares versions and standard commands (install, build, run, test). Write portable values:
-  versions such as "21" or ">=3.11", never machine paths from `local_toolchains`. Always give a `test_command` that runs the automated tests without interaction. `env_vars` maps a
+- `runtime_contract` declares versions and standard commands (install, build, run, test). Write portable compatible
+  versions such as `"21"`, `">=3.9"`, `">=3.11"`, or `"3.5.x"` — never pin an exact patch version like `"3.9.9"` (which
+  rejects newer installed patches like `"3.9.16"` from `local_toolchains`) and never put machine paths from
+  `local_toolchains`. Always give a `test_command` that runs the automated tests without interaction. `env_vars` maps a
   variable name to a description or a non-secret default; never put a real key or token there.
 - Technical details that do not need to be fixed at system level go into `open_assumptions` instead of being
   invented.

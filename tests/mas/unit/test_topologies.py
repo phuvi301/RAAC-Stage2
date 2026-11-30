@@ -10,13 +10,12 @@ class ChainTopologyTests(unittest.TestCase):
         topology = get_topology("chain")
         self.assertEqual(
             [step.role for step in topology.steps if step.role is not None],
-            ["Environment", "Hub", "Analyst", "Planner", "Coder", "Tester", "Reviewer"],
+            ["Hub", "Analyst", "Planner", "Coder", "Tester", "Reviewer"],
         )
         self.assertEqual(topology.incoming_nodes("coder"), ("planner", "limit"))
         self.assertEqual(topology.incoming_nodes("limit"), ("check",))
         self.assertEqual(topology.incoming_nodes("check"), ("tester",))
-        self.assertEqual(topology.incoming_nodes("environment"), ())
-        self.assertEqual(topology.incoming_nodes("hub"), ("environment",))
+        self.assertEqual(topology.incoming_nodes("hub"), ())
         self.assertNotIn(("reviewer", "coder"), topology.edges)
         self.assertEqual(topology.exit_node, "result")
 
@@ -58,8 +57,8 @@ class StarTopologyTests(unittest.TestCase):
         star = get_topology("star")
         self.assertEqual(star.layout, "star")
         self.assertEqual([step.role for step in star.steps if step.role is not None],
-                         ["Environment", "Hub", "Analyst", "Planner", "Coder", "Tester", "Reviewer"])
-        self.assertEqual(star.incoming_nodes("hub"), ("environment", "analyst", "planner", "coder", "tester", "reviewer"))
+                         ["Hub", "Analyst", "Planner", "Coder", "Tester", "Reviewer"])
+        self.assertEqual(star.incoming_nodes("hub"), ("analyst", "planner", "coder", "tester", "reviewer"))
         for node in ("analyst", "planner", "coder", "tester", "reviewer"):
             self.assertEqual(star.incoming_nodes(node), ("hub",))
             self.assertIn((node, "hub"), star.edges)
@@ -70,7 +69,7 @@ class StarTopologyTests(unittest.TestCase):
         self.assertEqual({get_topology(name).layout for name in ("chain", "chain_review_loop")}, {"chain"})
 
 class EntryTopologyTests(unittest.TestCase):
-    def test_l1_enters_analyst_and_all_l3_topologies_enter_through_environment_then_hub(self):
+    def test_l1_enters_analyst_and_all_l3_topologies_enter_through_hub_without_environment(self):
         from raac.collaboration.levels.l1_fixed import L1_LINEAR
         from raac.collaboration.levels.l2_routing import L2_ROUTED_LINEAR
         self.assertEqual(L1_LINEAR.entry_node, 'requirement_analyst')
@@ -78,7 +77,6 @@ class EntryTopologyTests(unittest.TestCase):
         for name in ('chain', 'chain_review_loop', 'star'):
             with self.subTest(topology=name):
                 topology = get_topology(name)
-                self.assertEqual(topology.entry_node, 'environment')
-                self.assertEqual(topology.incoming_nodes('environment'), ())
-                self.assertIn(('environment', 'hub'), topology.edges)
+                self.assertEqual(topology.entry_node, 'hub')
+                self.assertTrue(all(step.node_id != 'environment' for step in topology.steps))
                 self.assertEqual(topology.incoming_nodes('analyst'), ('hub',))
