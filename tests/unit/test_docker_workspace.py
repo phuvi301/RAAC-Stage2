@@ -182,11 +182,13 @@ def test_exported_candidate_rejects_changed_symlinks(tmp_path):
 
 
 def test_generated_test_artifact_directories_are_not_workspace_source():
-    from raac.harness.layer3_execution.tools.paths import EXCLUDED_DIRS, excluded_directory
-    assert {"result_images", ".eggs"} <= EXCLUDED_DIRS
-    assert excluded_directory(".eggs")
+    from raac.harness.layer3_execution.tools.paths import EXCLUDED_DIRS, excluded_directory, repo_path
+    assert {"result_images", ".eggs", ".raac"} <= EXCLUDED_DIRS
+    assert excluded_directory(".eggs") and excluded_directory(".raac")
     assert excluded_directory("result_images") and excluded_directory("__pycache__")
     assert not excluded_directory("images") and not excluded_directory("baseline_images")
+    with pytest.raises(ValueError, match="excluded"):
+        repo_path(".raac/pre_executor/tasks.json")
 
 
 @pytest.mark.parametrize("output,kind,text", [

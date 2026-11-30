@@ -4,7 +4,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import re
 
 
-EXCLUDED_DIRS = {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+EXCLUDED_DIRS = {".git", ".hg", ".svn", ".raac", ".venv", "venv", "node_modules", "__pycache__",
                  ".pytest_cache", ".mypy_cache", ".ruff_cache", ".idea",
                  # Written by matplotlib's image-comparison tests whenever they run; never source.
                  "result_images",

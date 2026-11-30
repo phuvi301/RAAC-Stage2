@@ -27,6 +27,7 @@ class HandoffNote(BaseModel):
     level: Literal["L1", "L2", "L3"]
     mas_run_id: str | None = None
     changed_files: list[str] = Field(default_factory=list)
+    deleted_files: list[str] = Field(default_factory=list)
     diff_stat: str = ""
     verdict: str | None = None
     gate_summary: str = ""

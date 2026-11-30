@@ -4,6 +4,7 @@ from raac.orchestration.context import (
     build_micro_prompt,
     extract_handoff,
     snapshot_repo,
+    workspace_digests,
 )
 from raac.orchestration.controller import ControllerRules, decide
 from raac.orchestration.store import HandoffNote
@@ -117,3 +118,47 @@ def test_extract_handoff_parses_unified_diff_files():
     assert note.task_id == "T2" and note.level == "L2" and note.mas_run_id == "chain-abc"
     assert note.changed_files == ["src/auth.py", "tests/test_auth.py"]
     assert "2 file" in note.diff_stat
+
+
+def test_extract_handoff_captures_deleted_files_non_coder_changes_and_concise_notes(tmp_path: Path):
+    for rel, body in (
+        ("src/keep.py", "keep"),
+        ("src/old.py", "old"),
+        (".raac/orchestration/state.json", "{}"),
+        (".env", "SECRET=1"),
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+
+    before = workspace_digests(tmp_path)
+    assert set(before) == {"src/keep.py", "src/old.py"}
+
+    (tmp_path / "src/old.py").unlink()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/generated_test.py").write_text("assert True\n", encoding="utf-8")
+    after = workspace_digests(tmp_path)
+
+    diff = (
+        "--- a/old.py\n"
+        "+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n"
+        "-old\n"
+        "--- /dev/null\n"
+        "+++ b/src/app.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+x = 1\n"
+    )
+    decision = decide([1, 1, 1, 1], ControllerRules())
+    note = extract_handoff(
+        {"id": "T1", "title": "Cleanup"},
+        {"run_id": "chain-1", "verdict": "PASS", "diff": diff, "coder_summary": "S" * 350, "stop_reason": "ignored"},
+        decision,
+        {"passed": True, "summary": "pytest passed"},
+        before_digests=before,
+        after_digests=after,
+    )
+    assert note.changed_files == ["src/app.py", "tests/generated_test.py"]
+    assert note.deleted_files == ["old.py", "src/old.py"]
+    assert "2 file(s) changed" in note.diff_stat and "2 deleted" in note.diff_stat
+    assert len(note.notes) <= 300 and "S" * 100 in note.notes

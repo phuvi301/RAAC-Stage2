@@ -284,3 +284,40 @@ def test_unhandled_mas_exception_marks_task_failed_and_ra_usage_not_double_count
     summary_md = orch.path(orch.SUMMARY_FILE).read_text(encoding="utf-8")
     assert "prompt 500 / completion 100 (1 calls)" in summary_md
     assert "prompt 80 / completion 20 (1 calls)" in summary_md
+
+
+def test_pipeline_handoff_captures_non_coder_test_file_and_deletion(tmp_path: Path):
+    _seed_approved_macro(tmp_path)
+    (tmp_path / "obsolete.py").write_text("legacy = True\n", encoding="utf-8")
+    prompts: list[str] = []
+
+    async def fake_ra(workspace, task_id, **kwargs):
+        store = RaArtifacts(workspace)
+        data = store.read_json("requirement_profile.json") or {"profiles": {}}
+        data["profiles"][task_id] = {"task_id": task_id, "profile": [1, 1, 1, 1], "summary": "Simple", "inputs": {}}
+        store.write_json("requirement_profile.json", data)
+        return {"status": "done", "profile": [1, 1, 1, 1]}
+
+    async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+        prompts.append(requirement)
+        if len(prompts) == 1:
+            (workspace / "tests").mkdir(exist_ok=True)
+            (workspace / "tests/t1_generated.py").write_text("assert True\n", encoding="utf-8")
+            (workspace / "obsolete.py").unlink()
+            return {
+                "run_id": "chain-t1", "status": "completed", "verdict": "PASS",
+                "diff": "", "coder_summary": "Created tests and removed obsolete helper", "usage": {},
+            }
+        return {"run_id": "chain-t2", "status": "completed", "verdict": "PASS", "diff": "", "usage": {}}
+
+    async def fake_gate(workspace, runtime_contract, **kwargs):
+        return TaskGateResult(passed=True, command=["pytest"], exit_code=0, status="completed", summary="ok")
+
+    res = asyncio.run(run_pipeline(tmp_path, run_ra=fake_ra, run_mas=fake_mas, run_gate=fake_gate))
+    assert res["status"] == "completed"
+    handoff = OrchestrationArtifacts(tmp_path).load_handoff("T1")
+    assert handoff is not None
+    assert handoff.changed_files == ["tests/t1_generated.py"]
+    assert handoff.deleted_files == ["obsolete.py"]
+    assert "Created tests" in handoff.notes
+    assert "tests/t1_generated.py" in prompts[1] and "obsolete.py" in prompts[1]

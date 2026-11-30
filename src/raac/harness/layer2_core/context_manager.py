@@ -170,6 +170,33 @@ def _arguments(call):
     return args
 
 
+def compact_transcript_message(message, *, tool_name="unknown", limit=1200):
+    """Shorten one recorded transcript message before re-injecting it via previous_attempt."""
+    copy = deepcopy(message)
+    if not isinstance(copy, dict):
+        return copy
+    role = copy.get("role")
+    content = copy.get("content")
+    if role == "assistant":
+        if isinstance(content, str) and len(content) > limit:
+            copy["content"] = _clip(content, limit)
+        if isinstance(copy.get("tool_calls"), list):
+            for call in copy["tool_calls"]:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict) and function.get("name") in {"edit_file", "apply_patch", "replace_text"}:
+                    function["arguments"] = _json(_arguments(call))
+    elif role == "tool" and isinstance(content, str):
+        try:
+            observation = json.loads(content)
+        except (ValueError, TypeError):
+            observation = None
+        if isinstance(observation, dict):
+            copy["content"] = _json(_observation(observation, limit, tool_name))
+        elif len(content) > limit:
+            copy["content"] = _clip(content, limit)
+    return copy
+
+
 def _receipts(group, limit, files=None):
     calls = {call["id"]: call for call in group[0].get("tool_calls", [])}
     result = []

@@ -29,6 +29,7 @@ from raac.harness.layer2_core.context_manager import (
     CONCISE_VERSION,
     RoleContextPolicy,
     compact_tools,
+    compact_transcript_message,
     prepare_messages,
 )
 from raac.harness.layer2_core.context_metrics import request_metrics
@@ -135,14 +136,29 @@ class AgentRunner:
         budget = self.memory_policy.previous_attempt_tokens
         if not budget:
             return None
+        if role_name == "Coder" and self.memory_policy.enabled:
+            budget = min(budget, 2500)
         transcript = self._last_transcripts.get((request["run_id"], request.get("work_id"), role_name))
         if transcript is None:
             transcript = self._stored_transcript(request, role_name)  # a fresh runner, e.g. after a resume
         if transcript is None:
             return None
         history = transcript["messages"][2:]  # the system prompt and the task message are sent again anyway
+        call_names = {}
+        for msg in history:
+            if isinstance(msg, dict) and msg.get("role") == "assistant":
+                for call in msg.get("tool_calls") or ():
+                    if isinstance(call, dict) and call.get("id"):
+                        call_names[call["id"]] = (call.get("function") or {}).get("name", "unknown")
+        compacted = [
+            compact_transcript_message(
+                msg,
+                tool_name=call_names.get(msg.get("tool_call_id"), "unknown") if isinstance(msg, dict) else "unknown",
+            )
+            for msg in history
+        ]
         kept, used = [], 0
-        for message in reversed(history):
+        for message in reversed(compacted):
             size = len(json.dumps(message, ensure_ascii=False)) // 4 + 1
             if used + size > budget:
                 break
