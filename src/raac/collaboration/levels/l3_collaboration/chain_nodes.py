@@ -184,9 +184,9 @@ class ChainNodes:
             return failure
         output = output.output
         inherited = state["work"]["acceptance_criteria"]
-        criteria = set(output["acceptance_criteria"])
-        if any(item["description"] not in criteria for item in inherited):
-            return self._abort(state, "analyst", "changed_acceptance_criteria", events=events)
+        if inherited:
+            # Inherited criteria are the contract: replace whatever the Analyst wrote, never add or drop.
+            output = {**output, "acceptance_criteria": [item["description"] for item in inherited]}
         inherited_constraints = state["work"]["constraints"]
         if inherited_constraints:
             # The spec contract renamed constraints to non_functional_requirements; accept either.

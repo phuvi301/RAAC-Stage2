@@ -405,3 +405,15 @@ def test_runs_through_the_real_agent_runner_with_a_viewable_log(tmp_path):
     assert "solution_architecture" in json.dumps(seen[0], ensure_ascii=False)
     events = [json.loads(line)["event"] for line in runtime.log_path.read_text(encoding="utf-8").splitlines()]
     assert events[:2] == ["run_started", "flow_started"] and "llm_request" in events and events[-1] == "flow_completed"
+
+
+def test_manual_nfrs_become_manual_checks_not_task_requirements(tmp_path):
+    spec = deepcopy(BA_SPEC)
+    spec["non_functional_requirements"][0]["verification"] = "manual"
+    items = pm_tasks()
+    items[1]["nfr_ids"] = ["NFR-1"]
+    artifacts = ready(tmp_path, spec)
+    run(project_manager.run(artifacts, FakeRuntime(pm_output(items)), CONFIG))
+    t2 = artifacts.read_json("tasks.json")["tasks"][1]["context_slice"]
+    assert t2["non_functional_requirements"] == []
+    assert [item["id"] for item in t2["manual_checks"]] == ["FR-2.AC2", "NFR-1"]

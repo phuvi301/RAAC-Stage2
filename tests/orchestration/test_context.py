@@ -169,3 +169,14 @@ def test_extract_handoff_captures_deleted_files_non_coder_changes_and_concise_no
     assert note.deleted_files == ["old.py", "src/old.py"]
     assert "2 file(s) changed" in note.diff_stat and "2 deleted" in note.diff_stat
     assert len(note.notes) <= 300 and "S" * 100 in note.notes
+
+
+def test_macro_acceptance_criteria_keep_macro_ids_and_only_the_task_criteria():
+    from raac.orchestration.context import macro_acceptance_criteria
+
+    task = {"context_slice": {"functional_requirements": [
+        {"id": "FR-5", "description": "Hiển thị trạng thái.", "acceptance_criteria": [
+            {"id": "FR-5.AC1", "given": "work 20/25", "when": "xem", "then": "thấy 20:00"}]}]}}
+    assert macro_acceptance_criteria(task) == [
+        {"id": "FR-5.AC1", "description": "Hiển thị trạng thái. Cho work 20/25, khi xem, thì thấy 20:00"}]
+    assert macro_acceptance_criteria({}) == []

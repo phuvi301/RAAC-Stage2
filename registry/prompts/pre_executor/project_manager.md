@@ -19,8 +19,11 @@ How to split the work:
 - A task with no acceptance criteria is allowed only when it is truly needed (for example a brownfield migration
   step the requirements depend on); explain why in its `goal`.
 - For each task write the `goal`, the contracts it must respect (`api_contract_ids`, `data_model_ids`,
-  `constraint_ids`, `nfr_ids` it must satisfy), the relative `target_paths` it will touch, and the
-  `verification_scope` (its tests plus regression of earlier tasks). `kind` is only a label (bootstrap, feature,
+  `constraint_ids`, `nfr_ids` it must satisfy), the relative `target_paths` it will touch (including its own test
+  files and the manifest or config it needs to run them), and the `verification_scope`: how its own acceptance
+  criteria are tested automatically, plus regression of earlier tasks. Do not restate NFRs or manual checks there.
+- A requirement about tests or documentation as a whole (e.g. "add tests", "write a README") does not move test
+  writing out of the feature tasks: every task tests its own criteria; the last task keeps only what is left. `kind` is only a label (bootstrap, feature,
   integration, hardening). Do not list internal functions or code diffs.
 - Do not judge difficulty or choose how the team works: do not score the task and do not add fields such as
   `risk`, `level` or `suggested_level`; another component does that later.

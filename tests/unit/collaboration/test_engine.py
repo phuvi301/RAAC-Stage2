@@ -210,3 +210,25 @@ async def test_invoke_agent_keeps_the_requirement_when_no_spec_exists():
     assert seen[0]["requirement"] == "do it"
     assert seen[0]["incoming_message"] == {"from": "Router", "content": "do it"}
     assert "collaboration_state" not in seen[0]["artifacts"]
+
+
+@pytest.mark.asyncio
+async def test_caller_fixed_criteria_replace_the_analyst_criteria_and_become_the_catalog():
+    seen = []
+    fixed = [{"id": "FR-5.AC1", "description": "hiển thị mode"}, {"id": "FR-5.AC2", "description": "progress theo mode"}]
+
+    async def runner(role, request):
+        seen.append(request)
+        return {"acceptance_criteria": ["hiển thị mode", "AC tự thêm từ NFR"], "requirements": []}
+
+    engine = Engine(registry=None, runner=runner)
+    state = {"run_id": "r", "task": {"task_id": "t", "acceptance_criteria": fixed}, "requirement": "UI"}
+    update = await engine.invoke_agent("Analyst", state, output_key="analysis")
+    assert update["analysis"]["acceptance_criteria"] == ["hiển thị mode", "progress theo mode"]
+    assert seen[0]["artifacts"]["ac_catalog"] == {"FR-5.AC1": "hiển thị mode", "FR-5.AC2": "progress theo mode"}
+    await engine.invoke_agent("Tester", {**state, "analysis": update["analysis"]})
+    assert seen[1]["artifacts"]["ac_catalog"] == {"FR-5.AC1": "hiển thị mode", "FR-5.AC2": "progress theo mode"}
+    # không có AC cố định thì giữ cách cũ: catalog suy từ đầu ra của Analyst
+    plain = await Engine(registry=None, runner=runner).invoke_agent(
+        "Analyst", {**state, "task": {"task_id": "t"}}, output_key="analysis")
+    assert plain["analysis"]["acceptance_criteria"] == ["hiển thị mode", "AC tự thêm từ NFR"]

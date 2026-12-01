@@ -166,6 +166,7 @@ def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
             continue
         selected_frs.append({**fr, "acceptance_criteria": [ac for ac in fr["acceptance_criteria"] if ac["id"] in wanted]})
         manual_checks += [ac for ac in fr["acceptance_criteria"] if _manual(ac)]
+    task_nfrs = _pick(ba_spec.get("non_functional_requirements"), task["nfr_ids"])
     constraints = [item for item in sa_data.get("global_constraints", [])
                    if item["id"] in task["constraint_ids"] or item["category"] in SHARED_CONSTRAINT_CATEGORIES]
     architecture = sa_data.get("security_architecture") or {}
@@ -178,8 +179,8 @@ def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
     return {
         "features": _pick(ba_spec.get("features"), feature_ids),
         "functional_requirements": selected_frs,
-        "manual_checks": manual_checks,
-        "non_functional_requirements": _pick(ba_spec.get("non_functional_requirements"), task["nfr_ids"]),
+        "manual_checks": [*manual_checks, *(nfr for nfr in task_nfrs if _manual(nfr))],
+        "non_functional_requirements": [nfr for nfr in task_nfrs if not _manual(nfr)],
         "modules": _pick(sa_data.get("modules"), task["module_ids"]),
         "files": [f for f in sa_data.get("files") or [] if f.get("module_id") in set(task["module_ids"])],
         "api_contracts": _pick(sa_data.get("api_contracts"), task["api_contract_ids"]),

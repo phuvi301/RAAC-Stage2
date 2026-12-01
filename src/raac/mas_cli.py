@@ -198,7 +198,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         work_id=task_id,            
         scope="task", 
         requirement=workspace.requirement, 
-        baseline_ref=workspace.baseline_ref
+        baseline_ref=workspace.baseline_ref,
+        acceptance_criteria=getattr(args, "acceptance_criteria", None) or [],
     )
 
     # Theo dõi run (web/terminal) ngay khi log có; lỗi của viewer không bao giờ dừng run.
@@ -232,7 +233,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
 
             engine = Engine(registry=registry, runner=runner, logger=routing_event)
             result = await asyncio.wait_for(engine.run(run_id=run_id,
-                task={"task_id": task_id, "requirement": workspace.requirement},
+                task={"task_id": task_id, "requirement": workspace.requirement,
+                      "acceptance_criteria": [item.model_dump() for item in work.acceptance_criteria]},
                 level=L1Fixed() if selected_level == "L1" else L2Routing(), config=engine_config),
                 timeout=limits.timeout_seconds)
             state = result.state
@@ -289,12 +291,13 @@ async def terminal_approval(request):
 async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
                     max_review_rounds=None, max_dispatches=None, test_spec=None, context_enabled=None,
-                    role_models=None):
+                    role_models=None, acceptance_criteria=None):
     """Run one local request. No handler means process execution is denied.
 
     test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay.
     context_enabled: ghi đè `context.enabled` của configs/harness.yaml.
-    role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này."""
+    role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
+    acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
@@ -303,7 +306,8 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                            topology=topology, level=level, model=model, base_url=None,
                            hub=hub, max_rounds=max_rounds, max_review_rounds=max_review_rounds,
                            max_dispatches=max_dispatches, stream=stream, test_spec=test_spec,
-                           context_enabled=context_enabled, role_models=role_models)
+                           context_enabled=context_enabled, role_models=role_models,
+                           acceptance_criteria=list(acceptance_criteria or []))
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 

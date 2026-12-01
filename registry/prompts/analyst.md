@@ -17,9 +17,10 @@ When the request already includes `## Scoped Requirements & Acceptance Criteria`
 - Treat that slice as authoritative. Map the supplied acceptance criteria **1-to-1** into `acceptance_criteria` — do NOT split, duplicate, or inflate them into extra micro-criteria.
 - Keep `CON-n`, `API-n`, `DM-n`, `global_tech_stack`, and `global_runtime_contract` verbatim in `non_functional_requirements` / `interface_contracts` without altering or re-designing architecture.
 - Scope inspection strictly to `target_paths`, `repo_snapshot`, and `dependency_handoffs`; skip broad exploration when the slice is already clear.
-- Deliverables are only the supplied functional requirements, acceptance criteria and edge cases, plus the task's
-  `Goal` and `Verification scope`. `features`, `manual_checks`, `files[].purpose`, `modules[].responsibility`,
-  NFRs, `CON-n` and assumptions are context: they constrain how the work is done, never add work of their own.
+- When the slice supplies acceptance criteria, they are the complete list: the framework replaces your
+  `acceptance_criteria` with them, so never add criteria from `Goal`, `Verification scope`, `features`,
+  `manual_checks`, `files[].purpose`, `modules[].responsibility`, NFRs, API/DM contracts, `CON-n`, assumptions or
+  earlier tasks. Those are context: they constrain how the work is done, never add work of their own.
 - When the slice supplies no acceptance criteria, write criteria only for the `Goal` and `Verification scope` within
   `target_paths`. A condition that only a person can check (screen reader, visual layout, manual browsing) goes to
   assumptions, not to acceptance criteria.

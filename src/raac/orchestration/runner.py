@@ -19,6 +19,7 @@ from .config import OrchestrationConfig, load_config
 from .context import (
     build_micro_prompt,
     extract_handoff,
+    macro_acceptance_criteria,
     snapshot_repo,
     workspace_digests,
 )
@@ -224,6 +225,7 @@ async def _execute_task(
         ),
         "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
+        "acceptance_criteria": macro_acceptance_criteria(task),
     })
     try:
         with envvars.exported(workspace, toolchain=resolved):
