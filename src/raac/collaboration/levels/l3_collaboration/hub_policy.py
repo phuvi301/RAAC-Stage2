@@ -7,6 +7,8 @@ among the options, so it cannot skip a prerequisite or dispatch a role whose inp
 
 from typing import Any
 
+from raac.collaboration.role_verdicts import is_test_side_failure
+
 SPOKES = ("analyst", "planner", "coder", "tester", "reviewer")
 
 
@@ -48,7 +50,7 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
         # After a re-plan the patch is rebuilt by default; re-testing it is a choice the Hub may make.
         default = "coder" if state.get("plan_changed") and "coder" in available else "tester"
     elif not tests_passed:
-        if not coder_left:
+        if not coder_left or is_test_side_failure(report):
             return (["reviewer"], "reviewer") if review is None else (["finish"], "finish")
         default = "coder"
         if review is not None:

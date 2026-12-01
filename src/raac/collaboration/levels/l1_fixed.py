@@ -15,6 +15,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
+from raac.collaboration.role_verdicts import (
+    is_stale_report,
+    is_test_side_failure,
+    planner_covers_criteria,
+    review_approved,
+    state_ac_catalog,
+    tests_passed,
+)
 from raac.collaboration.state import CollaborationState
 from raac.collaboration.topologies import TopologySpec, TopologyStep
 from raac.common.report_context import compact_test_report
@@ -103,39 +111,6 @@ def _require_engine(config: Mapping[str, Any]):
     return engine
 
 
-def _tests_passed(test_results: Any) -> bool:
-    if not isinstance(test_results, Mapping):
-        return False
-    verdict = str(test_results.get("verdict", "")).lower()
-    results = test_results.get("results")
-    if not isinstance(results, list) or not results:
-        return False
-    any_failed = any(
-        isinstance(item, Mapping) and item.get("status") in {"failed", "error"}
-        for item in results
-    )
-    return verdict == "pass" and not any_failed and not test_results.get("blocking_issues")
-
-def _failure_scope(test_results: Any) -> str:
-    if not isinstance(test_results, Mapping):
-        return "unknown"
-    return str(test_results.get("failure_scope", "unknown"))
-
-
-def _review_passed(review: Any) -> tuple[str, str]:
-    if not isinstance(review, Mapping):
-        return "REJECT", "invalid_review_output"
-    decision = str(review.get("decision", "")).lower()
-    comments = review.get("comments") if isinstance(review.get("comments"), list) else []
-    has_blocker = any(
-        isinstance(item, Mapping) and item.get("severity") == "blocker"
-        for item in comments
-    )
-    if decision == "approve" and not has_blocker:
-        return "PASS", "tests_and_review_passed"
-    return "REJECT", "reviewer_rejected"
-
-
 def _failed(state: CollaborationState) -> bool:
     return state.get("status") == "failed" or bool(state.get("error"))
 
@@ -173,8 +148,12 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
         error = state.get("error") or {}
         return {"status": "aborted", "verdict": None,
                 "stop_reason": error.get("kind") or "agent_failed", "error": error}
-    tests_ok = _tests_passed(state.get("test_results"))
-    review_verdict, review_reason = _review_passed(state.get("review"))
+    catalog = state_ac_catalog(state)
+    patch_hash = state.get("patch_hash")
+    tests_ok = tests_passed(state.get("test_results"), ac_catalog=catalog, patch_hash=patch_hash)
+    review_verdict, review_reason = review_approved(
+        state.get("review"), ac_catalog=catalog, patch_hash=patch_hash
+    )
     final_round = state.get("rounds", 0) >= settings.max_rounds
     if tests_ok and review_verdict == "PASS":
         return {"status": "completed", "verdict": "PASS", "stop_reason": "tests_and_review_passed"}
@@ -190,9 +169,13 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
 def route_after_tester(state: CollaborationState, settings: L1Config) -> str:
     if _failed(state):
         return "finish"
-    if _tests_passed(state.get("test_results")):
+    if tests_passed(
+        state.get("test_results"),
+        ac_catalog=state_ac_catalog(state),
+        patch_hash=state.get("patch_hash"),
+    ):
         return "code_reviewer"
-    if _failure_scope(state.get("test_results")) in {"generated_test", "test_harness"}:
+    if is_test_side_failure(state.get("test_results")):
         # Let the Reviewer record the unresolved test-side failure, but never
         # mislabel it as an implementation defect for the Developer. The Tester
         # must repair generated tests and rerun them in its own activation.
@@ -204,11 +187,13 @@ def route_after_tester(state: CollaborationState, settings: L1Config) -> str:
 def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
     if _failed(state):
         return "finish"
-    tests_ok = _tests_passed(state.get("test_results"))
-    approved = _review_passed(state.get("review"))[0] == "PASS"
+    catalog = state_ac_catalog(state)
+    patch_hash = state.get("patch_hash")
+    tests_ok = tests_passed(state.get("test_results"), ac_catalog=catalog, patch_hash=patch_hash)
+    approved = review_approved(state.get("review"), ac_catalog=catalog, patch_hash=patch_hash)[0] == "PASS"
     if tests_ok and approved:
         return "finish"  # early stop: the Code Reviewer accepted a passing patch
-    if _failure_scope(state.get("test_results")) in {"generated_test", "test_harness"}:
+    if is_test_side_failure(state.get("test_results")):
         return "finish"
     return "developer" if state.get("rounds", 0) < settings.max_rounds else "finish"
 
@@ -251,12 +236,16 @@ class L1Fixed(BaseLevel):
             if _failed(state):
                 return {}
             analysis = state.get("analysis")
-            return await invoke(
+            update = dict(await invoke(
                 "Planner", state,
                 incoming_message={"from": "Requirement Analyst", "content": analysis},
                 artifacts={"spec": analysis},
                 output_key="plan",
-            )
+            ))
+            if not planner_covers_criteria(update.get("plan"), state_ac_catalog(state)):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "planner", "kind": "incomplete_plan"}}
+            return update
 
         async def developer(state: CollaborationState) -> Mapping[str, Any]:
             if _failed(state):
@@ -303,7 +292,14 @@ class L1Fixed(BaseLevel):
                 output_key="test_results",
             ))
             report = update.get("test_results")
-            passed = _tests_passed(report)
+            patch_hash = state.get("patch_hash")
+            if is_stale_report(report, patch_hash):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "tester", "kind": "stale_test_report"}}
+            if isinstance(report, Mapping) and report.get("status") == "error":
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "tester", "kind": "test_execution_error"}}
+            passed = tests_passed(report, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash)
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "tester",
                                      "tests_passed": passed, "test_report": compact_test_report(report)}]
             next_state = {**state, **update}
@@ -328,7 +324,13 @@ class L1Fixed(BaseLevel):
                 output_key="review",
             ))
             review = update.get("review")
-            verdict, _ = _review_passed(review)
+            patch_hash = state.get("patch_hash")
+            if is_stale_report(review, patch_hash):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "code_reviewer", "kind": "stale_review_report"}}
+            verdict, _ = review_approved(
+                review, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash
+            )
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "code_reviewer",
                                      "review_verdict": verdict, "review": review}]
             next_state = {**state, **update}

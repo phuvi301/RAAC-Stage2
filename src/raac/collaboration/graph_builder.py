@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
 from .levels.base import LevelGraph
+from .role_verdicts import error_kind
 from .state import CollaborationState
 
 
@@ -79,12 +81,13 @@ def _wrap_node(name, node, logger):
                 logger(completed)
             return {**result, "active_agent": None,
                     "events": [event, completed]}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- convert node exception to structured graph failure.
+            kind = error_kind(exc)
             failed = {"event": "agent_failed", "agent_id": name, "run_id": state.get("run_id"),
-                      "level": state.get("level"), "error": type(exc).__name__}
+                      "level": state.get("level"), "error": kind}
             if logger:
                 logger(failed)
             return {"active_agent": None, "status": "failed",
-                    "error": {"agent_id": name, "kind": type(exc).__name__},
+                    "error": {"agent_id": name, "kind": kind},
                     "events": [event, failed]}
     return wrapped

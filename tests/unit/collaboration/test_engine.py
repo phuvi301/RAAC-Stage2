@@ -1,9 +1,15 @@
+import inspect
+
 import pytest
 import httpx
 from langgraph.checkpoint.memory import InMemorySaver
 
+import raac.collaboration.engine as engine_module
 from raac.collaboration import Engine
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
+from raac.collaboration.role_verdicts import compute_patch_hash
+from raac.common.agent_contracts import RoleHandoff
+from raac.common.errors import AgentExecutionError, RunGuardError
 from raac.registry import load_registry
 from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
@@ -232,3 +238,97 @@ async def test_caller_fixed_criteria_replace_the_analyst_criteria_and_become_the
     plain = await Engine(registry=None, runner=runner).invoke_agent(
         "Analyst", {**state, "task": {"task_id": "t"}}, output_key="analysis")
     assert plain["analysis"]["acceptance_criteria"] == ["hiển thị mode", "AC tự thêm từ NFR"]
+
+
+def test_engine_has_no_reverse_import_from_levels():
+    src = inspect.getsource(engine_module)
+    assert "levels." not in src
+    assert "from .handoff import prepare_role_request" in src
+
+
+@pytest.mark.asyncio
+async def test_invoke_agent_preserves_tester_and_reviewer_runtime_and_computes_baseline_patch_hash():
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n"
+    expected_hash = compute_patch_hash(patch, "base-ref")
+    tester_payload = {
+        "tests_to_run": ["test_a"],
+        "results": [{"test": "test_a", "status": "passed", "details": ""}],
+        "verdict": "pass",
+        "covered_ac_ids": ["AC1"],
+        "blocking_issues": [],
+    }
+    reviewer_payload = {
+        "decision": "approve",
+        "stop": True,
+        "completion_status": "completed",
+        "summary": "ok",
+        "comments": [],
+        "covered_ac_ids": ["AC1"],
+    }
+
+    async def runner(role, request):
+        if role == "Tester":
+            assert request["artifacts"]["patch_hash"] == expected_hash
+            return RoleHandoff(
+                tester_payload,
+                {
+                    "status": "passed",
+                    "tests_run": 3,
+                    "failed": 0,
+                    "skipped": 1,
+                    "patch_hash": expected_hash,
+                    "summary": "ok",
+                },
+            )
+        if role == "Reviewer":
+            return RoleHandoff(reviewer_payload, {"patch_hash": expected_hash})
+        return {}
+
+    engine = Engine(registry=None, runner=runner)
+    state = {"run_id": "r", "task": {"task_id": "t1", "baseline_ref": "base-ref"}, "patch": patch}
+    test_update = await engine.invoke_agent("Tester", state, output_key="test_results")
+    assert test_update["test_results"]["tests_run"] == 3
+    assert test_update["test_results"]["skipped"] == 1
+    assert test_update["test_results"]["patch_hash"] == expected_hash
+
+    review_update = await engine.invoke_agent("Reviewer", state, output_key="review")
+    assert review_update["review"]["verdict"] == "PASS"
+    assert review_update["review"]["patch_hash"] == expected_hash
+
+    async def bad_runner(role, request):
+        return ["not a mapping"] if role == "Reviewer" else {"tests_to_run": []}
+
+    bad_engine = Engine(registry=None, runner=bad_runner)
+    with pytest.raises(AgentExecutionError) as exc_info:
+        await bad_engine.invoke_agent("Tester", state, output_key="test_results")
+    assert exc_info.value.code == "invalid_output"
+    with pytest.raises(AgentExecutionError) as rev_exc_info:
+        await bad_engine.invoke_agent("Reviewer", state, output_key="review")
+    assert rev_exc_info.value.code == "invalid_output"
+
+
+@pytest.mark.asyncio
+async def test_graph_builder_records_structured_error_code_from_agent_exceptions():
+    class RaisingLevel(BaseLevel):
+        name = "raising"
+
+        def __init__(self, exc):
+            self.exc = exc
+
+        def build_graph(self, task, registry, config):
+            exc = self.exc
+
+            async def fail_node(state):
+                raise exc
+
+            return LevelGraph(nodes={"fail": fail_node}, edges=(), entry_node="fail", exit_node="fail")
+
+    for exc, expected in (
+        (AgentExecutionError("agent_call_limit"), "agent_call_limit"),
+        (RunGuardError("budget_exceeded"), "budget_exceeded"),
+        (TimeoutError(), "timeout"),
+    ):
+        engine = Engine(registry=load_registry())
+        result = await engine.run(run_id=f"err-{expected}", task={"requirement": "x"}, level=RaisingLevel(exc))
+        assert result.state["status"] == "failed"
+        assert result.state["error"]["kind"] == expected

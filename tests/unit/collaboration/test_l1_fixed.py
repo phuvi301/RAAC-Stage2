@@ -57,9 +57,11 @@ def _payload(role_id: str, *, test_pass: bool = True, approve: bool = True, fail
                 "failure_scope": failure_scope}
     if role_id == "reviewer":
         if approve:
-            return {"decision": "approve", "summary": "Patch satisfies AC1.", "comments": [],
+            return {"decision": "approve", "stop": True, "completion_status": "completed",
+                    "summary": "Patch satisfies AC1.", "comments": [],
                     "covered_ac_ids": ["AC1"]}
-        return {"decision": "reject", "summary": "Needs changes.",
+        return {"decision": "request_changes", "stop": False, "completion_status": "needs_changes",
+                "summary": "Needs changes.",
                 "comments": [{"file": "app.py", "line": 1, "severity": "blocker",
                               "message": "Handle the edge case required by AC1."}],
                 "covered_ac_ids": ["AC1"]}
@@ -174,7 +176,7 @@ async def test_review_changes_loop_back_and_round_two_approval_ends_early():
     assert result.result["verdict"] == "PASS" and result.result["rounds_completed"] == 2
     retry = [request for role, request in runner.requests if role == "Coder"][1]
     assert retry["incoming_message"]["from"] == "Code Reviewer"
-    assert retry["artifacts"]["review_report"]["decision"] == "reject"
+    assert retry["artifacts"]["review_report"]["decision"] == "request_changes"
     loops = [e for e in engine.events if e.get("event") == "feedback_loop"]
     assert [(e["source"], e["reason"]) for e in loops] == [("Code Reviewer", "review_changes_requested")]
 
@@ -459,3 +461,106 @@ async def test_l1_deduplicates_test_report_incoming_message_and_forwards_reposit
     assert "patch" not in tester_req["artifacts"] and "patch_context" in tester_req["artifacts"]
     assert "previous_patch" not in coder_retry["artifacts"] and "previous_patch_context" in coder_retry["artifacts"]
     assert reviewer_req["artifacts"]["patch"] == long_diff
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_incomplete_plan():
+    class IncompletePlanRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Planner":
+                return {"steps": [{"id": 1, "description": "s", "files": ["app.py"], "ac_ids": []}],
+                        "covered_ac_ids": [], "interface_contracts": {}}
+            return _payload(role.lower())
+
+    runner = IncompletePlanRunner()
+    _, result = await _run(runner)
+    assert runner.calls == ["Analyst", "Planner"]
+    assert result.result["status"] == "aborted"
+    assert result.result["stop_reason"] == "incomplete_plan"
+    assert result.result["verdict"] is None
+
+
+@pytest.mark.asyncio
+async def test_l1_rejects_all_skipped_tests():
+    from raac.common.agent_contracts import RoleHandoff
+
+    class AllSkippedRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                out = {**_payload("tester", test_pass=True),
+                       "results": [{"test": "t1", "status": "skipped", "details": ""}]}
+                return RoleHandoff(out, {"status": "passed", "tests_run": 1, "failed": 0, "skipped": 1})
+            return _payload(role.lower())
+
+    _, result = await _run(AllSkippedRunner())
+    assert result.result["verdict"] == "REJECT"
+    assert result.result["status"] == "completed_with_failures"
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_test_execution_error():
+    from raac.common.agent_contracts import RoleHandoff
+
+    class ErrorTesterRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                return RoleHandoff(_payload("tester", test_pass=False),
+                                   {"status": "error", "tests_run": 0, "failed": 0, "summary": "boom"})
+            return _payload(role.lower())
+
+    _, result = await _run(ErrorTesterRunner())
+    assert result.result["status"] == "aborted"
+    assert result.result["stop_reason"] == "test_execution_error"
+    assert result.result["verdict"] is None
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_stale_test_and_review_patch_hash():
+    from raac.common.agent_contracts import RoleHandoff
+
+    class StaleTesterRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                return RoleHandoff(_payload("tester", test_pass=True), {"patch_hash": "wrong-hash"})
+            return _payload(role.lower())
+
+    _, test_res = await _run(StaleTesterRunner())
+    assert test_res.result["status"] == "aborted"
+    assert test_res.result["stop_reason"] == "stale_test_report"
+
+    class StaleReviewerRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Reviewer":
+                return RoleHandoff(_payload("reviewer", approve=True), {"patch_hash": "wrong-hash"})
+            return _payload(role.lower())
+
+    _, rev_res = await _run(StaleReviewerRunner())
+    assert rev_res.result["status"] == "aborted"
+    assert rev_res.result["stop_reason"] == "stale_review_report"
+
+
+@pytest.mark.asyncio
+async def test_l1_rejects_reviewer_missing_ac_coverage():
+    class UncoveredReviewerRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Reviewer":
+                return {**_payload("reviewer", approve=True), "covered_ac_ids": []}
+            return _payload(role.lower())
+
+    runner = UncoveredReviewerRunner()
+    _, result = await _run(runner)
+    assert runner.calls.count("Coder") == 2
+    assert result.result["verdict"] == "REJECT"
+    assert result.result["status"] == "rejected"
