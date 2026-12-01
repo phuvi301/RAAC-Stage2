@@ -198,7 +198,7 @@ class StarGraphTests(unittest.TestCase):
         data = json.loads(done.stdout)
         self.assertEqual(data["back"], [])
         at = data["at"]
-        self.assertLess(at["environment"][0], at["hub"][0])  # Environment enters the star before the Hub
+        self.assertNotIn("environment", at)
         self.assertLess(at["hub"][0], at["result"][0])
         spokes = [at[name] for name in ("analyst", "planner", "coder", "tester", "reviewer")]
         self.assertEqual(len({tuple(point) for point in spokes}), 5)

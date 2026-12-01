@@ -52,7 +52,7 @@ class MasLive:
 
     def _agent(self, key: str) -> dict:
         return self.agents.setdefault(key.lower(), {"status": "idle", "calls": 0, "prompt_tokens": 0,
-                                                    "completion_tokens": 0, "runs": 0, "last": ""})
+                                                    "completion_tokens": 0, "runs": 0, "last": "", "context": None})
 
     def _apply(self, event: dict) -> None:
         kind = event.get("event")
@@ -73,6 +73,24 @@ class MasLive:
             self._agent(agent)["status"] = "failed" if kind == "agent_failed" else "running"
         elif kind == "agent_skipped" and agent:
             self._agent(agent)["status"] = "skipped"
+        elif kind == "context_metrics" and agent:
+            after = event.get("after") or {}
+            before = event.get("before") or {}
+            after_total = after.get("total") or {}
+            before_total = before.get("total") or {}
+            groups = {k: (v or {}).get("chars", 0) for k, v in (after.get("groups") or {}).items()}
+            groups["tool_schemas"] = (after.get("tool_schemas") or {}).get("chars", 0)
+            self._agent(agent)["context"] = {
+                "turn": event.get("turn"),
+                "round": event.get("round"),
+                "chars": after_total.get("chars", 0),
+                "before_chars": before_total.get("chars", 0),
+                "estimated_tokens": after_total.get("estimated_tokens", 0),
+                "compaction_enabled": bool((event.get("policy") or {}).get("enabled")),
+                "groups": groups,
+                "model": (event.get("model_settings") or {}).get("model"),
+                "at": event.get("timestamp"),
+            }
         elif kind == "llm_call" and agent:
             usage = event.get("usage") or {}
             item = self._agent(agent)
@@ -81,6 +99,11 @@ class MasLive:
                 self.totals[key] += usage.get(key) or 0
             item["calls"] += 1
             self.totals["calls"] += 1
+            if item.get("context") is not None and usage.get("prompt_tokens") is not None:
+                item["context"]["prompt_tokens"] = usage.get("prompt_tokens")
+                item["context"]["completion_tokens"] = usage.get("completion_tokens")
+            if event.get("requested_model"):
+                item["model"] = event.get("requested_model")
         elif kind == "tool_call_started" and agent:
             self._agent(agent)["last"] = str(event.get("tool_name") or "")
         elif kind == "approval_requested" and agent:
@@ -121,7 +144,7 @@ class MasLive:
             node["agent"] = node["id"].lower() if node["id"].lower() in self.agents else str(node["role"]).lower()
             node.update(self.agents.get(node["id"].lower()) or self.agents.get(str(node["role"]).lower())
                         or {"status": "idle", "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "runs": 0,
-                            "last": ""})
+                            "last": "", "context": None})
         return {"run_id": self.path.parent.name, "level": self.level, "status": self.status,
                 "stop_reason": self.stop_reason, "started_at": self.started_at, "updated_at": self.updated_at,
                 "totals": self.totals, "sequence": self.sequence[-30:], **graph}
@@ -180,3 +203,258 @@ def inputs(path: Path, agent: str) -> list[dict]:
                           "input": content, "input_chars": len(user) if isinstance(user, str) else None,
                           "model": (event.get("request") or {}).get("model")})
     return found
+
+
+MAX_MSG_DISPLAY_CHARS = 200_000
+
+
+def _describe_tool_call(tc: dict) -> str:
+    fn = tc.get("function") if isinstance(tc, dict) else {}
+    fn = fn if isinstance(fn, dict) else {}
+    name = str(fn.get("name") or tc.get("name") or "tool")
+    raw = fn.get("arguments") or tc.get("arguments") or ""
+    raw_str = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+    hint = ""
+    try:
+        parsed = json.loads(raw_str) if isinstance(raw, str) else raw
+        if isinstance(parsed, dict):
+            if "path" in parsed:
+                hint = str(parsed["path"])
+            elif "paths" in parsed and isinstance(parsed["paths"], list):
+                hint = ", ".join(str(p) for p in parsed["paths"][:3]) + ("…" if len(parsed["paths"]) > 3 else "")
+            elif "command" in parsed:
+                cmd = parsed["command"]
+                hint = " ".join(str(x) for x in cmd) if isinstance(cmd, list) else str(cmd)
+            elif "commands" in parsed and isinstance(parsed["commands"], list):
+                hint = f"{len(parsed['commands'])} lệnh"
+            elif "query" in parsed:
+                hint = str(parsed["query"])
+            elif "pattern" in parsed:
+                hint = str(parsed["pattern"])
+    except (ValueError, TypeError):
+        pass
+    hint = hint[:60] + ("…" if len(hint) > 60 else "")
+    return f"{name}({hint})" if hint else f"{name}()"
+
+
+def _message_entry(idx: int, message: dict, tool_names_by_id: dict[str, str]) -> dict:
+    role = str(message.get("role") or "unknown")
+    group = ("system" if role == "system" else "task_handoff" if idx == 1 and role == "user"
+             else "assistant_history" if role == "assistant" else "tool_results" if role == "tool"
+             else "synthesized_context")
+    raw_serialized = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+    chars = len(raw_serialized)
+    tcs = message.get("tool_calls") or []
+    if role == "system":
+        label = "System prompt"
+        body = str(message.get("content") or "")
+    elif role == "user" and idx == 1:
+        label = "Đầu vào task / handoff"
+        body = str(message.get("content") or "")
+    elif role == "assistant":
+        if tcs:
+            parts = [_describe_tool_call(tc) for tc in tcs if isinstance(tc, dict)]
+            label = "Gọi tool: " + "; ".join(parts)
+            text = str(message.get("content") or "").strip()
+            blocks = ([text, ""] if text else [])
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                blocks.append(f"### {fn.get('name') or tc.get('name') or 'tool'} (id={tc.get('id') or ''})")
+                args = fn.get("arguments") or tc.get("arguments") or ""
+                if isinstance(args, str):
+                    try:
+                        args = json.dumps(json.loads(args), ensure_ascii=False, indent=2)
+                    except ValueError:
+                        pass
+                else:
+                    args = json.dumps(args, ensure_ascii=False, indent=2)
+                blocks.append(args)
+            body = "\n".join(blocks)
+        else:
+            label = "Phản hồi assistant"
+            body = str(message.get("content") or "")
+    elif role == "tool":
+        cid = str(message.get("tool_call_id") or "")
+        tname = tool_names_by_id.get(cid) or "tool"
+        body = str(message.get("content") or "")
+        status_note = ""
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict) and "ok" in parsed:
+                status_note = " · ok" if parsed.get("ok") else " · LỖI"
+        except ValueError:
+            pass
+        label = f"Kết quả {tname}{status_note}"
+    else:
+        label = f"Tin nhắn ({role})"
+        body = str(message.get("content") or "")
+    preview = " ".join(body[:220].split())
+    truncated = len(body) > MAX_MSG_DISPLAY_CHARS
+    if truncated:
+        body = body[:MAX_MSG_DISPLAY_CHARS] + f"\n\n... [cắt bớt, tổng {len(body):,} ký tự]"
+    return {
+        "index": idx, "role": role, "group": group, "chars": chars,
+        "estimated_tokens": (chars + 3) // 4, "label": label, "preview": preview,
+        "content": body, "truncated": truncated,
+    }
+
+
+def _fallback_groups(messages: list[dict], tools: list[dict]) -> tuple[dict[str, int], int]:
+    groups = {name: 0 for name in ("system", "task_handoff", "assistant_history", "tool_results", "synthesized_context")}
+    for idx, msg in enumerate(messages):
+        role = msg.get("role")
+        name = ("system" if role == "system" else "task_handoff" if idx == 1 and role == "user"
+                else "assistant_history" if role == "assistant" else "tool_results" if role == "tool"
+                else "synthesized_context")
+        groups[name] += len(json.dumps(msg, ensure_ascii=False, separators=(",", ":")))
+    groups["tool_schemas"] = len(json.dumps(tools, ensure_ascii=False, separators=(",", ":"))) if tools else 0
+    total = sum(groups.values())
+    return groups, total
+
+
+def context_trace(path: Path, agent: str, *, turn_index: int | None = None) -> dict:
+    """Theo dõi context từng lượt gọi (turn-by-turn) của một role trong run (kể cả khi đang chạy):
+    nhóm dung lượng (system/task_handoff/assistant_history/tool_results/tool_schemas), tiết kiệm compaction,
+    usage thực từ provider, và danh sách từng message gửi model ở lượt đang chọn."""
+    key = agent.lower()
+    needles = (f'"agent_id": "{key}"'.encode(), f'"agent_id":"{key}"'.encode())
+    event_markers = (b'"context_metrics"', b'"llm_request"', b'"llm_call"')
+
+    turns: list[dict] = []
+    by_key: dict[tuple, dict] = {}
+    requests_by_index: list[dict | None] = []
+    activations: dict[str, int] = {}
+
+    def get_slot(event: dict) -> dict:
+        call_id = str(event.get("agent_call_id") or "")
+        if call_id not in activations:
+            activations[call_id] = len(activations) + 1
+        llm_id = event.get("llm_call_id")
+        slot_key = ("id", llm_id) if llm_id else ("turn", call_id, event.get("turn"))
+        slot = by_key.get(slot_key)
+        if slot is None:
+            idx = len(turns)
+            slot = {
+                "index": idx, "activation": activations[call_id], "agent_call_id": call_id,
+                "round": event.get("round"), "turn": event.get("turn"), "at": event.get("timestamp"),
+                "model": (event.get("model_settings") or {}).get("model"),
+                "compaction_enabled": None, "before_chars": None, "after_chars": None,
+                "saved_chars": 0, "estimated_tokens": None, "groups": {},
+                "prompt_tokens": None, "completion_tokens": None, "latency_ms": None,
+                "status": "streaming", "error": None, "message_count": 0, "tool_count": 0,
+                "delta_chars": None, "last_action": "",
+            }
+            turns.append(slot)
+            requests_by_index.append(None)
+            by_key[slot_key] = slot
+        return slot
+
+    with Path(path).open("rb") as handle:
+        for raw in handle:
+            if not raw.endswith(b"\n"):
+                break
+            if not any(m in raw for m in event_markers):
+                continue
+            if not any(n in raw for n in needles):
+                # fallback cho log cũ dùng role thay agent_id
+                if key.encode() not in raw.lower():
+                    continue
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                continue
+            if str(event.get("agent_id") or event.get("role") or "").lower() != key:
+                continue
+            kind = event.get("event")
+            if kind == "context_metrics":
+                slot = get_slot(event)
+                before = event.get("before") or {}
+                after = event.get("after") or {}
+                b_chars = (before.get("total") or {}).get("chars")
+                a_chars = (after.get("total") or {}).get("chars")
+                groups = {k: (v or {}).get("chars", 0) for k, v in (after.get("groups") or {}).items()}
+                groups["tool_schemas"] = (after.get("tool_schemas") or {}).get("chars", 0)
+                slot.update(
+                    compaction_enabled=bool((event.get("policy") or {}).get("enabled")),
+                    before_chars=b_chars, after_chars=a_chars,
+                    saved_chars=max(0, (b_chars or 0) - (a_chars or 0)),
+                    estimated_tokens=(after.get("total") or {}).get("estimated_tokens"),
+                    groups=groups,
+                    at=slot["at"] or event.get("timestamp"),
+                    model=slot["model"] or (event.get("model_settings") or {}).get("model"),
+                )
+            elif kind == "llm_request":
+                slot = get_slot(event)
+                req = event.get("request") or {}
+                msgs = req.get("messages") or []
+                tools = req.get("tools") or []
+                requests_by_index[slot["index"]] = req
+                slot["message_count"] = len(msgs)
+                slot["tool_count"] = len(tools)
+                slot["model"] = req.get("model") or slot["model"]
+                slot["at"] = slot["at"] or event.get("timestamp")
+                if slot["after_chars"] is None:
+                    groups, total = _fallback_groups(msgs, tools)
+                    slot["groups"] = groups
+                    slot["after_chars"] = total
+                    slot["before_chars"] = total
+                    slot["estimated_tokens"] = (total + 3) // 4
+                if len(msgs) > 2:
+                    last = msgs[-1]
+                    if last.get("role") == "tool":
+                        prev_tc = next((tc for m in reversed(msgs[:-1]) if m.get("role") == "assistant"
+                                        for tc in (m.get("tool_calls") or [])
+                                        if tc.get("id") == last.get("tool_call_id")), None)
+                        slot["last_action"] = ("← " + _describe_tool_call(prev_tc)) if prev_tc else "← tool result"
+                    elif last.get("role") == "assistant" and last.get("tool_calls"):
+                        slot["last_action"] = "→ " + _describe_tool_call(last["tool_calls"][-1])
+                    else:
+                        slot["last_action"] = str(last.get("role") or "")
+                else:
+                    slot["last_action"] = "khởi tạo"
+            elif kind == "llm_call":
+                slot = get_slot(event)
+                usage = event.get("usage") or {}
+                slot["prompt_tokens"] = usage.get("prompt_tokens")
+                slot["completion_tokens"] = usage.get("completion_tokens")
+                slot["latency_ms"] = event.get("latency_ms")
+                slot["status"] = event.get("status")
+                slot["error"] = event.get("error")
+                if event.get("requested_model"):
+                    slot["model"] = event.get("requested_model")
+
+    # Tính chênh lệch dung lượng giữa các lượt trong cùng activation
+    prev_by_act: dict[str, int] = {}
+    for slot in turns:
+        act = slot["agent_call_id"]
+        cur = slot.get("after_chars")
+        if cur is not None and act in prev_by_act:
+            slot["delta_chars"] = cur - prev_by_act[act]
+        if cur is not None:
+            prev_by_act[act] = cur
+
+    selected_index = None
+    messages_out: list[dict] = []
+    tools_out: list[str] = []
+    if turns:
+        selected_index = len(turns) - 1 if turn_index is None else max(0, min(len(turns) - 1, turn_index))
+        req = requests_by_index[selected_index]
+        if req:
+            msgs = req.get("messages") or []
+            tool_names_by_id: dict[str, str] = {}
+            for m in msgs:
+                if m.get("role") == "assistant":
+                    for tc in m.get("tool_calls") or []:
+                        if isinstance(tc, dict) and tc.get("id"):
+                            fn = tc.get("function") or {}
+                            tool_names_by_id[str(tc["id"])] = str(fn.get("name") or tc.get("name") or "tool")
+            messages_out = [_message_entry(i, m, tool_names_by_id) for i, m in enumerate(msgs)]
+            tools_out = [str((t.get("function") or {}).get("name") or t.get("name") or "")
+                         for t in (req.get("tools") or []) if isinstance(t, dict)]
+
+    return {
+        "agent": key, "turn_count": len(turns), "selected_index": selected_index,
+        "turns": turns, "messages": messages_out, "tools": tools_out,
+    }

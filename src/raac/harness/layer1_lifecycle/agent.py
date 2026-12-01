@@ -62,9 +62,11 @@ class AgentRunner:
         auto_approve: bool = True,
         approval_handler=None,
         approval_tools: frozenset[str] | None = None,
+        role_model_refs: dict[str, str] | None = None,
     ):
+        self.role_model_refs = dict(role_model_refs or {})
         client.config.resolve_role_models(
-            {role.id: role.model.ref for role in registry.roles.values()}
+            {role.id: self._model_ref(role) for role in registry.roles.values()}
         )
         self.registry, self.client, self.tools = registry, client, tools
         self.provenance = provenance
@@ -79,6 +81,9 @@ class AgentRunner:
         self._active_states = {}
         # (run, work, role) -> the role's most recent turn, handed to its next turn as previous_attempt.
         self._last_transcripts = {}
+
+    def _model_ref(self, role_spec) -> str:
+        return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
 
     def role_timeout(self, name, default):
         timeout = self.registry.get(name).spec.timeout_seconds
@@ -285,7 +290,7 @@ class AgentRunner:
             "prompt_version": role.spec.prompt_version,
             "prompt_hash": role.prompt_hash,
             "provenance": self.provenance,
-            "model_ref": role.spec.model.ref,
+            "model_ref": self._model_ref(role.spec),
             "role": name,
             "round": request.get("round", 0),
             "topology": request.get("topology"),
@@ -386,7 +391,12 @@ class AgentRunner:
                     if key in report
                 },
             )
-        if name not in {"Hub", "Environment"} and self.memory_policy.enabled:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        # Coder có role_memory + previous_coder_report, Tester có previous_test_round (test đã sinh + ca fail):
+        # không gửi lặp transcript vòng trước.
+        summarized = ((name == "Coder" and request.get("role_memory"))
+                      or (name == "Tester" and artifacts.get("previous_test_round")))
+        if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
                 request["previous_attempt"] = previous
@@ -844,7 +854,7 @@ class AgentRunner:
                 context=call_context,
                 tools=[] if final_call else declarations,
                 allow_empty=role.spec.name == "Coder",
-                model_ref=role.spec.model.ref,
+                model_ref=self._model_ref(role.spec),
             )
         except CompletionFormatError as exc:
             call_context["llm_call_id"] = exc.call_id

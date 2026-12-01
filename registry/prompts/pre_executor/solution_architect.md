@@ -37,8 +37,10 @@ Write:
 - `data_models` (DM-n) and `api_contracts` (API-n): only shared models and public or inter-module interfaces that
   tasks must agree on, each with its `module_id`; API contracts list the `fr_ids` they serve.
 - `security_architecture`: fill it only when there is a security NFR, and list every security NFR in `nfr_ids`.
-- `runtime_contract`: portable versions and commands (install, build, run, test). `test_command` runs the
-  automated tests without interaction. `env_vars` maps a name to a description or a non-secret default.
+- `runtime_contract`: portable versions and commands (install, build, run, test). In `runtime_versions`, use
+  compatible version ranges (for example `>=3.9`, `3.9.x`, `21`, `>=20`) — never pin an exact patch version such as
+  `3.9.9`. `test_command` runs the automated tests without interaction. `env_vars` maps a name to a description or a
+  non-secret default.
 - `decisions` (ADR-n): the important choices with the rejected alternatives and the rationale.
 Language rule: write descriptive text in natural Vietnamese. Keep JSON field names, enum values, IDs, paths,
 commands, env var names, API signatures, technology names and standard technical terms in English where natural; do

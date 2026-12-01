@@ -19,7 +19,7 @@ from raac.common.errors import (
     WorkspaceSnapshotError,
 )
 
-from .chain_handoff import prepare_role_request
+from .chain_handoff import prepare_role_request, previous_test_summary
 from .chain_state import (
     ChainState,
     CodeOutput,
@@ -280,6 +280,14 @@ class ChainNodes:
         patch_hash = hashlib.sha256(
             (state["work"]["baseline_ref"] + "\0" + output["patch"]).encode("utf-8")
         ).hexdigest()
+        if feedback is not None and state["patch"] is not None and output["patch"] == state["patch"]:
+            # Vòng sửa không đổi gì code: test lại chỉ ra đúng kết quả cũ. Giữ báo cáo cũ, để Limit chuyển Reviewer.
+            return {
+                "coder_evidence": output["execution_evidence"], "coder_summary": output["summary"],
+                "coder_report": step_report, "round_number": state["round_number"] + 1,
+                "coder_stalled": True, "hub_note": "", "next_node": self._next(state, "tester"),
+                "events": [*events, self._event(state, "coder", "coder_no_progress", round=state["round_number"] + 1)],
+            }
         return {
             "patch": output["patch"], "patch_hash": patch_hash,
             "coder_evidence": output["execution_evidence"],
@@ -287,6 +295,7 @@ class ChainNodes:
             "coder_summary": output["summary"],
             "coder_report": step_report,
             "round_number": state["round_number"] + 1,
+            "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": False,
             "test_report": None, "review_report": None, "review_feedback": None, "tests_passed": False,
             "plan_changed": False, "hub_note": "",
             "verdict": None, "stop_reason": None,
@@ -294,6 +303,11 @@ class ChainNodes:
         }
 
     async def tester(self, state: ChainState) -> dict:
+        if state.get("coder_stalled") and state.get("test_report") is not None:
+            # Patch không đổi so với lần test trước: dùng lại báo cáo, không gọi model.
+            return {"rounds_completed": state["round_number"], "next_node": self._next(state, "check"),
+                    "events": [self._event(state, "tester", "test_skipped_no_changes", round=state["round_number"])]}
+        previous = previous_test_summary(state.get("previous_test_report"))
         output, failure, events = await self._call(
             state, "tester", "Tester",
             {"from": "Hub" if state.get("review_report") is not None else "Coder",
@@ -301,6 +315,7 @@ class ChainNodes:
             {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary")},
              # A re-test after a review (star): show what the Reviewer asked for and the Hub's instruction.
              **({"review_report": state["review_report"]} if state.get("review_report") is not None else {}),
+             **({"previous_test_round": previous} if previous else {}),
              **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
         if failure:
@@ -361,8 +376,8 @@ class ChainNodes:
             return {"next_node": "result", "stop_reason": stop, "events": decided}
         update = {"next_node": choice, "hub_dispatches": used + 1, "hub_note": note, "events": decided}
         if (choice == "reviewer" and not passed and state["stop_reason"] is None
-                and state.get("round_number", 0) >= limits["max_rounds"]):
-            update["stop_reason"] = "max_rounds_reached"
+                and (state.get("round_number", 0) >= limits["max_rounds"] or state.get("coder_stalled"))):
+            update["stop_reason"] = "coder_no_progress" if state.get("coder_stalled") else "max_rounds_reached"
         if state.get("review_report") is not None and passed and state.get("verdict") != "PASS" and choice in {"coder", "planner", "analyst", "tester"}:
             update.update(review_feedback=state["review_report"], review_rounds=state.get("review_rounds", 0) + 1)
         return update
@@ -375,14 +390,13 @@ class ChainNodes:
         }
 
     def limit(self, state: ChainState) -> dict:
-        repeat = state["rounds_completed"] < state["limits"]["max_rounds"]
+        stalled = bool(state.get("coder_stalled"))
+        repeat = state["rounds_completed"] < state["limits"]["max_rounds"] and not stalled
+        reason = "retry" if repeat else "coder_no_progress" if stalled else "max_rounds_reached"
         return {
             "next_node": "coder" if repeat else "reviewer",
-            "stop_reason": None if repeat else "max_rounds_reached",
-            "events": [self._event(
-                state, "limit", "round_limit_evaluated", repeat=repeat,
-                reason="retry" if repeat else "max_rounds_reached",
-            )],
+            "stop_reason": None if repeat else reason,
+            "events": [self._event(state, "limit", "round_limit_evaluated", repeat=repeat, reason=reason)],
         }
 
     async def reviewer(self, state: ChainState) -> dict:

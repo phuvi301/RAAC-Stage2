@@ -44,7 +44,7 @@ function starLayout(topology, {marginX, marginY, radiusX = 205, radiusY = 135}) 
   for (const [from, to] of topology.edges) {degree.set(from, degree.get(from) + 1); degree.set(to, degree.get(to) + 1);}
   const hub = [...degree.entries()].sort((a, b) => b[1] - a[1])[0][0];
   const spokes = topology.steps.map(step => step.node_id).filter(id => ![hub, topology.entry_node, topology.exit_node].includes(id));
-  const cx = marginX + radiusX + 150, cy = marginY + radiusY + 24;
+  const cx = marginX + radiusX + (topology.entry_node === hub ? 0 : 150), cy = marginY + radiusY + 24;
   const positions = new Map([[topology.entry_node, {x: marginX, y: cy}], [hub, {x: cx, y: cy}],
     [topology.exit_node, {x: cx + radiusX + 140, y: cy}]]);
   spokes.forEach((id, index) => {

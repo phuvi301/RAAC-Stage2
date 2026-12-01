@@ -54,10 +54,26 @@ class RepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("src/pkg/core.py", {row["path"] for row in listing["files"]})
         self.assertEqual(self.tools.search_repo("value")["matches"][0]["path"], "src/pkg/core.py")
         self.assertEqual(self.tools.read_file("src/pkg/core.py")["content"], "value = 1\n")
-        for name in ("../outside", "src/../../outside", "C:/outside", "/tmp/outside", ".env", ".git/config",
-                     ".GIT/config", ".env ", "NUL.txt", ".npmrc"):
+        for name in ("../outside", "src/../../outside", "C:/outside", "/tmp/outside", ".env", ".env.local",
+                     ".env.production", ".git/config", ".GIT/config", ".env ", "NUL.txt", ".npmrc"):
             with self.subTest(path=name), self.assertRaises(ValueError):
                 self.tools.edit_file(role="Coder", path=name, content="forbidden")
+
+    async def test_env_template_files_are_allowed_while_real_dotenv_stays_blocked(self):
+        self.tools.edit_file(role="Coder", path=".env.example", content="PORT=8080\nDATABASE_PASSWORD=\n")
+        self.tools.apply_patch("--- /dev/null\n+++ b/.env.sample\n@@ -0,0 +1 @@\n+PORT=8080\n")
+        self.assertEqual(self.tools.read_file(".env.example")["content"], "PORT=8080\nDATABASE_PASSWORD=\n")
+        self.assertIn(".env.example", {row["path"] for row in self.tools.list_files()["files"]})
+        snapshot = self.tools._snapshot()
+        self.assertIn(".env.example", snapshot)
+        self.assertIn(".env.sample", snapshot)
+        patch = self.tools.current_patch()
+        changes = apply_repo_patch(self.tools._baseline_text(), patch)
+        self.assertEqual(changes[".env.example"], "PORT=8080\nDATABASE_PASSWORD=\n")
+        self.assertEqual(changes[".env.sample"], "PORT=8080\n")
+        for blocked in (".env", ".env.local", ".env.prod", ".ENV.LOCAL"):
+            with self.subTest(path=blocked), self.assertRaises(ValueError):
+                self.tools.edit_file(role="Coder", path=blocked, content="SECRET=1\n")
 
     async def test_patch_covers_nested_edit_creation_empty_file_deletion_and_eof(self):
         self.tools.edit_file(role="Coder", path="src/pkg/core.py", content="value = 2\n")

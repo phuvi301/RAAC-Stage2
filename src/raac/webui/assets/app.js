@@ -16,7 +16,7 @@ const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)
   architecture_impact: "Architecture impact (A)" };
 
 const app = { graphRun: null, overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
-  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true } };
+  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" } };
 
 // ---------------------------------------------------------------- tiện ích
 function h(tag, attrs = {}, ...children) {
@@ -118,6 +118,7 @@ async function refreshOverview() {
     t.append(h("span", {}, "Tầng Macro + RA: ", h("b", {}, tokens(macro))),
              h("span", {}, "MAS: ", h("b", {}, tokens(data.micro_usage))));
   }
+  updateModelsButton(data.models);
   renderSteps();
   if (data.job && (!app.job || app.job.id !== data.job.id)) {
     app.job = data.job; app.jobLines = 0;
@@ -307,6 +308,13 @@ async function renderTasks(view) {
     h("label", {}, h("input", { type: "checkbox", checked: opts.approve === "all", onchange: (e) => { opts.approve = e.target.checked ? "all" : "ask"; } }), " Tự duyệt mọi lệnh của agent"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.gate, onchange: (e) => { opts.gate = e.target.checked; } }), " Task Gate (chạy ", h("code", {}, data.test_command || "test_command"), ")"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.force, onchange: (e) => { opts.force = e.target.checked; } }), " Cho chạy khi task phụ thuộc chưa passed"),
+    h("label", { title: "Harness cắt bớt kết quả tool cũ và nội dung file đã đọc để giảm token mỗi lượt gọi. Tắt: model giữ đủ ngữ cảnh, không phải đọc lại file (mặc định theo configs/harness.yaml)." },
+      h("input", { type: "checkbox", checked: opts.context ?? data.context_compaction,
+        onchange: (e) => { opts.context = e.target.checked; } }), " Cắt bớt context (compaction)"),
+    h("label", { title: "Topology khi task chạy L3 (chọn tay hoặc Controller chọn L3)" }, "Topology L3 ",
+      h("select", { class: "small", onchange: (e) => { opts.topology = e.target.value; } },
+        [["chain", "chain"], ["chain_review_loop", "chain_review_loop"], ["star", "star (Hub LLM)"]].map(([v, label]) =>
+          h("option", { value: v, selected: opts.topology === v }, label)))),
     h("span", { class: "spacer" }),
     allLevel,
     h("button", { disabled: running, title: "Chạy lần lượt mọi task chưa passed theo thứ tự ở level đã chọn, dừng ở task đầu tiên fail",
@@ -320,9 +328,11 @@ async function renderTasks(view) {
       h("td", {}, task.title, h("div", { class: "muted", style: "font-size:12px" }, [task.kind, task.depends_on.length ? `sau ${task.depends_on.join(", ")}` : ""].filter(Boolean).join(" · "))),
       ...[0, 1, 2, 3].map((i) => h("td", {}, scoreCell(task.profile && task.profile[i]))),
       h("td", {}, task.stale ? badge("cũ", "stale") : null),
-      h("td", {}, micro.status && micro.status !== "pending" ? badge(`${micro.status} · ${micro.level}`, micro.status) : badge("chưa chạy")),
+      h("td", { title: micro.error || "" }, micro.status && micro.status !== "pending" ? badge(`${micro.status} · ${micro.level}`, micro.status) : badge("chưa chạy")),
       h("td", { onclick: (e) => e.stopPropagation() }, h("div", { class: "row", style: "flex-wrap:nowrap" },
         h("button", { class: "ghost small", disabled: running, onclick: () => startJob("/api/ra/analyze", { task: task.id }) }, task.profile ? "Chấm lại" : "Chấm"),
+        micro.gate_retry ? h("button", { class: "ghost small", disabled: running, title: "MAS đã PASS, chỉ Task Gate fail: chạy lại riêng Task Gate",
+          onclick: () => startJob("/api/orch/gate", { task: task.id, approve: opts.approve }) }, "Chạy lại Gate") : null,
         level,
         h("button", { class: "small", disabled: running, onclick: () => startJob("/api/micro/run", { task: task.id, level: level.value, ...opts }) }, "Chạy MAS"))));
   });
@@ -410,7 +420,7 @@ function s(tag, attrs = {}, text) {
 const kTokens = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0);
 
 function graphSvg(snap) {
-  const W = 114, H = 78, GAP = 22, TOP = 64, PAD = 10;
+  const W = 124, H = 90, GAP = 22, TOP = 64, PAD = 10;
   const index = Object.fromEntries(snap.nodes.map((n, i) => [n.id, i]));
   const x = (i) => PAD + i * (W + GAP);
   const width = PAD * 2 + snap.nodes.length * W + (snap.nodes.length - 1) * GAP;
@@ -441,14 +451,26 @@ function graphSvg(snap) {
   snap.nodes.forEach((node, i) => {
     const g = s("g", { class: `node ${node.status}${app.handoffAgent === node.agent ? " selected" : ""}`,
       transform: `translate(${x(i)},${TOP})`, tabindex: 0, role: "button" });
-    g.addEventListener("click", () => openHandoff(snap.run_id, node.agent, node.role));
-    g.addEventListener("keydown", (e) => { if (e.key === "Enter") openHandoff(snap.run_id, node.agent, node.role); });
-    g.append(s("title", {}, `${node.role}: ${NODE_STATUS[node.status] || node.status}, ${node.calls} lần gọi model, ${fmt(node.prompt_tokens)} token vào / ${fmt(node.completion_tokens)} ra${node.last ? `, gần nhất: ${node.last}` : ""}`));
+    const open = () => {
+      if (app.handoffAgent !== node.agent) {
+        app.contextTurn = null;
+        if (!app.roleTab || node.status === "running") app.roleTab = "context";
+      }
+      openHandoff(snap.run_id, node.agent, node.role);
+    };
+    g.addEventListener("click", open);
+    g.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+    const ctx = node.context;
+    const ctxTip = ctx ? `, context lượt ${ctx.turn ?? "?"}: ${fmt(ctx.chars)} ký tự (~${fmt(ctx.estimated_tokens)} token)` : "";
+    g.append(s("title", {}, `${node.role}: ${NODE_STATUS[node.status] || node.status}, ${node.calls} lần gọi model, ${fmt(node.prompt_tokens)} token vào / ${fmt(node.completion_tokens)} ra${ctxTip}${node.last ? `, gần nhất: ${node.last}` : ""}`));
     g.append(s("rect", { width: W, height: H, rx: 10 }));
     g.append(s("text", { x: 10, y: 20, class: "n-role" }, node.role));
-    g.append(s("text", { x: 10, y: 42, class: "n-tokens" }, node.calls ? `${kTokens(node.prompt_tokens)} vào · ${kTokens(node.completion_tokens)} ra` : "–"));
-    g.append(s("text", { x: 10, y: 62, class: "n-last" }, [NODE_STATUS[node.status] || node.status,
+    g.append(s("text", { x: 10, y: 40, class: "n-tokens" }, node.calls ? `${kTokens(node.prompt_tokens)} vào · ${kTokens(node.completion_tokens)} ra` : "–"));
+    g.append(s("text", { x: 10, y: 58, class: "n-last" }, [NODE_STATUS[node.status] || node.status,
       node.calls ? `${node.calls} lượt` : "", node.status === "running" && node.last ? node.last : ""].filter(Boolean).join(" · ").slice(0, 22)));
+    if (ctx && ctx.chars) {
+      g.append(s("text", { x: 10, y: 76, class: "n-ctx" }, `ctx ${kTokens(ctx.chars)}c · ~${kTokens(ctx.estimated_tokens)}t`));
+    }
     svg.append(g);
   });
   return svg;
@@ -464,7 +486,7 @@ function graphCard(snap, { live }) {
       h("button", { class: "ghost small", onclick: () => openTrace(snap.run_id) }, "Trace đầy đủ"),
       live ? null : h("button", { class: "ghost small", onclick: () => { app.graphRun = null; renderView(); } }, "Ẩn")),
     h("div", { class: "graph-wrap" }, graphSvg(snap)),
-    h("div", { class: "muted", style: "font-size:12.5px" }, "Bấm vào một role để xem đầu vào và bản bàn giao của nó."),
+    h("div", { class: "muted", style: "font-size:12.5px" }, "Bấm vào một role để theo dõi context từng lượt, đầu vào và bản bàn giao của nó."),
     snap.sequence && snap.sequence.length ? h("div", { class: "muted", style: "font-size:12.5px" },
       "Thứ tự chạy: ", snap.sequence.join(" → ")) : null,
     snap.stop_reason ? h("div", { class: "muted", style: "font-size:12.5px" }, `Lý do dừng: ${snap.stop_reason}`) : null);
@@ -584,33 +606,152 @@ function inputView(item, index, total) {
     h("details", {}, h("summary", { class: "muted" }, "JSON gốc"), h("pre", { class: "output" }, JSON.stringify(value, null, 2))));
 }
 
-async function openHandoff(runId, agent, role) {
+const CTX_GROUPS = [
+  ["system", "System prompt"],
+  ["task_handoff", "Đầu vào task"],
+  ["assistant_history", "Assistant / patch"],
+  ["tool_results", "Kết quả tool"],
+  ["tool_schemas", "Schema tool"],
+  ["synthesized_context", "Khác"],
+];
+
+function contextView(ctxData, runId, agent, role) {
+  const turns = ctxData.turns || [];
+  if (!turns.length) return h("div", { class: "empty" }, `${role} chưa gửi lượt nào có context trong run này.`);
+  const selIdx = ctxData.selected_index ?? (turns.length - 1);
+  const current = turns[selIdx] || turns[turns.length - 1];
+  const groups = current.groups || {};
+  const totalChars = Object.values(groups).reduce((sum, n) => sum + (n || 0), 0) || current.after_chars || 1;
+  const savedPct = current.before_chars && current.saved_chars
+    ? Math.round((current.saved_chars / current.before_chars) * 100) : 0;
+
+  const summaryRow = h("div", { class: "row", style: "margin-bottom:6px" },
+    badge(`Lượt ${current.turn ?? (selIdx + 1)}` + (current.round !== null && current.round !== undefined ? ` · vòng ${current.round}` : ""), "accent"),
+    current.model ? badge(current.model) : null,
+    current.status === "streaming"
+      ? badge("đang gọi model…", "running")
+      : current.error
+        ? badge(`lỗi: ${current.error}`, "failed")
+        : badge(`vào ${fmt(current.prompt_tokens)} / ra ${fmt(current.completion_tokens)} token`, "passed"),
+    current.compaction_enabled !== null && current.compaction_enabled !== undefined
+      ? badge(current.compaction_enabled
+          ? (current.saved_chars > 0 ? `compaction: -${fmt(current.saved_chars)}c (-${savedPct}%)` : "compaction: bật")
+          : "compaction: tắt", current.saved_chars > 0 ? "approved" : "")
+      : null,
+    h("span", { class: "spacer" }),
+    app.contextTurn !== null && app.contextTurn !== undefined
+      ? h("button", { class: "ghost small", onclick: () => { app.contextTurn = null; openHandoff(runId, agent, role, { silent: true }); } }, "Theo dõi lượt mới nhất")
+      : (isRunning() ? badge("tự cập nhật", "running") : null));
+
+  const bar = h("div", { class: "ctx-bar" }, CTX_GROUPS.map(([key, label]) => {
+    const val = groups[key] || 0;
+    if (!val) return null;
+    const pct = (val / totalChars) * 100;
+    return h("div", { class: `ctx-seg ctx-c-${key}`, style: `width:${pct.toFixed(2)}%`,
+      title: `${label}: ${fmt(val)} ký tự (${pct.toFixed(1)}%)` });
+  }));
+
+  const legend = h("div", { class: "ctx-legend" },
+    h("b", { style: "color:var(--text)" }, `${fmt(current.after_chars || totalChars)} ký tự (~${fmt(current.estimated_tokens || Math.ceil(totalChars / 4))} token)`),
+    ...CTX_GROUPS.map(([key, label]) => {
+      const val = groups[key] || 0;
+      if (!val) return null;
+      const pct = Math.round((val / totalChars) * 100);
+      return h("span", { class: "ctx-legend-item" },
+        h("span", { class: `ctx-swatch ctx-c-${key}` }),
+        `${label}: ${fmt(val)}c (${pct}%)`);
+    }));
+
+  const turnTable = h("div", { class: "ctx-turns" }, h("table", {},
+    h("thead", {}, h("tr", {},
+      h("th", {}, "Lượt"), h("th", {}, "Context"), h("th", {}, "+/-"), h("th", {}, "Nén"),
+      h("th", {}, "Token vào / ra"), h("th", {}, "Gần nhất"))),
+    h("tbody", {}, [...turns].reverse().map((t) => {
+      const delta = t.delta_chars;
+      const deltaEl = delta === null || delta === undefined ? h("span", { class: "muted" }, "–")
+        : h("span", { class: delta >= 20000 ? "ctx-delta-up" : delta < 0 ? "ctx-delta-down" : "muted" },
+            `${delta > 0 ? "+" : ""}${kTokens(Math.abs(delta))}c`);
+      const tokText = t.status === "streaming" ? "đang chạy…"
+        : (t.prompt_tokens !== null && t.prompt_tokens !== undefined ? `${fmt(t.prompt_tokens)} / ${fmt(t.completion_tokens)}` : (t.error || "–"));
+      return h("tr", { class: t.index === selIdx ? "sel" : "",
+        onclick: () => { app.contextTurn = t.index === turns.length - 1 ? null : t.index; openHandoff(runId, agent, role, { silent: true }); } },
+        h("td", {}, `#${t.turn ?? (t.index + 1)}`, t.activation > 1 ? h("span", { class: "muted" }, ` (lần ${t.activation})`) : null),
+        h("td", {}, `${fmt(t.after_chars || 0)}c`),
+        h("td", {}, deltaEl),
+        h("td", {}, t.saved_chars > 0 ? h("span", { class: "ctx-delta-down" }, `-${kTokens(t.saved_chars)}c`) : h("span", { class: "muted" }, "0")),
+        h("td", {}, tokText),
+        h("td", { class: "muted", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: t.last_action || "" }, t.last_action || ""));
+    }))));
+
+  const messages = ctxData.messages || [];
+  const sortMode = app.contextSort || "order";
+  const ordered = sortMode === "size" ? [...messages].sort((a, b) => b.chars - a.chars) : messages;
+  const maxMsg = Math.max(1, ...messages.map((m) => m.chars || 0));
+
+  const msgHeader = h("div", { class: "row", style: "margin-bottom:8px" },
+    h("b", {}, `Chi tiết ${messages.length} tin nhắn gửi model ở lượt #${current.turn ?? (selIdx + 1)}`),
+    (ctxData.tools || []).length ? h("span", { class: "muted", style: "font-size:12px" }, `· ${ctxData.tools.length} tool (${ctxData.tools.join(", ")})`) : null,
+    h("span", { class: "spacer" }),
+    h("button", { class: `ghost small${sortMode === "order" ? " models-active" : ""}`,
+      onclick: () => { app.contextSort = "order"; openHandoff(runId, agent, role, { silent: true }); } }, "Theo thứ tự"),
+    h("button", { class: `ghost small${sortMode === "size" ? " models-active" : ""}`,
+      onclick: () => { app.contextSort = "size"; openHandoff(runId, agent, role, { silent: true }); } }, "Lớn nhất trước"));
+
+  const msgList = h("div", {}, ordered.map((m) => {
+    const pct = Math.max(2, Math.round(((m.chars || 0) / maxMsg) * 100));
+    const roleKind = { system: "accent", user: "approved", assistant: "draft", tool: "stale" }[m.role] || "";
+    return h("details", { class: "ctx-msg" },
+      h("summary", {},
+        h("span", { class: "muted", style: "font-family:var(--mono);font-size:11.5px" }, `[${m.index}]`),
+        badge(m.role, roleKind),
+        h("span", { style: "font-weight:500" }, m.label),
+        h("span", { class: "spacer" }),
+        h("span", { class: "ctx-msg-meter", title: `${fmt(m.chars)} ký tự` },
+          h("span", { class: `ctx-c-${m.group}`, style: `width:${pct}%` })),
+        h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(m.chars)}c (~${fmt(m.estimated_tokens)}t)`),
+        m.preview ? h("span", { class: "ctx-msg-preview" }, m.preview) : null),
+      h("div", { class: "ctx-msg-body" }, h("pre", { class: "output", style: "max-height:360px" }, m.content || "")));
+  }));
+
+  return h("div", {}, summaryRow, bar, legend, turnTable, msgHeader, msgList);
+}
+
+async function openHandoff(runId, agent, role, { silent = false } = {}) {
   app.handoffAgent = agent; app.handoffRole = role;
   let panel = document.getElementById("handoff-panel");
   const graph = document.getElementById("mas-graph");
   if (!panel && graph) { panel = h("div", { class: "card", id: "handoff-panel" }); graph.after(panel); }
   if (!panel) return;
-  document.querySelectorAll(".graph .node").forEach((n) => n.classList.remove("selected"));
-  panel.replaceChildren(h("div", { class: "muted" }, `Đang tải đầu vào và bàn giao của ${role}…`));
-  const data = await act(() => api(`/api/mas_handoffs?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}`));
-  if (!data) return;
+  if (!silent) {
+    panel.replaceChildren(h("div", { class: "muted" }, `Đang tải context, đầu vào và bàn giao của ${role}…`));
+  }
+  const turnQuery = app.contextTurn !== null && app.contextTurn !== undefined ? `&turn=${encodeURIComponent(app.contextTurn)}` : "";
+  const [data, ctxData] = await Promise.all([
+    act(() => api(`/api/mas_handoffs?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}`)),
+    act(() => api(`/api/mas_context?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}${turnQuery}`)),
+  ]);
+  if (!data || !ctxData) return;
   const list = data.handoffs;
   const ins = data.inputs || [];
-  const tab = app.roleTab || "handoff";
-  const tabs = h("div", { class: "tabs" }, [["input", `Đầu vào (${ins.length})`], ["handoff", `Bàn giao (${list.length})`]].map(([key, label]) =>
-    h("button", { class: `tab ${tab === key ? "active" : ""}`, onclick: () => { app.roleTab = key; openHandoff(runId, agent, role); } }, label)));
-  const body = tab === "input"
-    ? (ins.length ? h("div", {}, [...ins].map((item, i) => inputView(item, i, ins.length)).reverse())
-      : h("div", { class: "empty" }, `${role} chưa gửi request nào trong run này.`))
-    : (list.length ? h("div", {}, [...list].map((item, i) => handoffView(item, i, list.length)).reverse())
-      : h("div", { class: "empty" }, `${role} chưa bàn giao lần nào trong run này.`));
+  const turnCount = ctxData.turn_count || 0;
+  const tab = app.roleTab || "context";
+  const tabs = h("div", { class: "tabs" },
+    [["context", `Context (${turnCount} lượt)`], ["input", `Đầu vào (${ins.length})`], ["handoff", `Bàn giao (${list.length})`]].map(([key, label]) =>
+      h("button", { class: `tab ${tab === key ? "active" : ""}`, onclick: () => { app.roleTab = key; openHandoff(runId, agent, role, { silent: true }); } }, label)));
+  const body = tab === "context"
+    ? contextView(ctxData, runId, agent, role)
+    : tab === "input"
+      ? (ins.length ? h("div", {}, [...ins].map((item, i) => inputView(item, i, ins.length)).reverse())
+        : h("div", { class: "empty" }, `${role} chưa gửi request nào trong run này.`))
+      : (list.length ? h("div", {}, [...list].map((item, i) => handoffView(item, i, list.length)).reverse())
+        : h("div", { class: "empty" }, `${role} chưa bàn giao lần nào trong run này.`));
   panel.replaceChildren(
-    h("div", { class: "row" }, h("h2", { style: "margin:0" }, role), badge(`${ins.length} lần chạy`, "accent"),
+    h("div", { class: "row" }, h("h2", { style: "margin:0" }, role), badge(`${turnCount} lượt gọi`, "accent"),
       h("span", { class: "spacer" }),
-      h("button", { class: "ghost small", onclick: () => openHandoff(runId, agent, role) }, "Tải lại"),
-      h("button", { class: "ghost small", onclick: () => { app.handoffAgent = null; panel.remove(); } }, "Đóng")),
+      h("button", { class: "ghost small", onclick: () => openHandoff(runId, agent, role, { silent: true }) }, "Tải lại"),
+      h("button", { class: "ghost small", onclick: () => { app.handoffAgent = null; app.contextTurn = null; app.lastContextSig = null; panel.remove(); } }, "Đóng")),
     tabs, body);
-  panel.scrollIntoView({ block: "nearest" });
+  if (!silent) panel.scrollIntoView({ block: "nearest" });
 }
 
 async function refreshGraph() {
@@ -619,6 +760,15 @@ async function refreshGraph() {
   const snap = await api(`/api/mas_live?run_id=${encodeURIComponent(runId)}`).catch(() => null);
   const current = document.getElementById("mas-graph");
   if (snap && current) current.replaceWith(graphCard(snap, { live: isRunning() }));
+  if (snap && app.handoffAgent && (app.roleTab || "context") === "context" && app.contextTurn === null) {
+    const node = (snap.nodes || []).find((n) => n.agent === app.handoffAgent);
+    const ctx = node && node.context;
+    const sig = node ? `${node.status}|${node.calls}|${ctx ? `${ctx.turn}|${ctx.chars}|${ctx.prompt_tokens}` : ""}` : "";
+    if (sig && sig !== app.lastContextSig) {
+      app.lastContextSig = sig;
+      openHandoff(snap.run_id, app.handoffAgent, app.handoffRole || (node && node.role) || app.handoffAgent, { silent: true });
+    }
+  }
   return snap;
 }
 
@@ -696,6 +846,144 @@ async function answer(id, approve) {
 
 function go(key) { app.step = key; renderSteps(); renderView(); window.scrollTo(0, 0); }
 
+// ---------------------------------------------------------------- cấu hình model từng thành phần
+function updateModelsButton(info) {
+  const btn = document.getElementById("models-btn");
+  if (!btn || !info) return;
+  const count = info.custom_count || 0;
+  btn.textContent = count ? `Model (${count} tuỳ chỉnh)` : "Model";
+  btn.classList.toggle("models-active", count > 0);
+  btn.title = `Cấu hình model từng thành phần · mặc định: ${info.default || "(chưa đặt)"}`;
+}
+
+function closeModelsModal() {
+  const modal = document.getElementById("models-modal");
+  if (modal) { modal.hidden = true; modal.replaceChildren(); }
+}
+
+async function openModelsModal() {
+  const data = await act(() => api("/api/models"));
+  if (!data) return;
+  renderModelsModal(data);
+}
+
+function renderModelsModal(data) {
+  const modal = document.getElementById("models-modal");
+  if (!modal) return;
+  const datalist = h("datalist", { id: "model-suggestions" },
+    (data.suggestions || []).map((m) => h("option", { value: m })));
+  const inputs = {};
+  const effLabels = {};
+  const clearBtns = {};
+
+  function refreshEffective() {
+    const defVal = (inputs.default ? inputs.default.value.trim() : "") || data.defaults.default || "";
+    for (const group of data.groups) {
+      for (const item of group.items) {
+        const key = item.id;
+        const own = inputs[key].value.trim();
+        const cfgDefault = data.defaults[key] || "";
+        const eff = key === "default" ? defVal : (own || cfgDefault || defVal);
+        const label = effLabels[key];
+        if (own) {
+          label.textContent = `tuỳ chỉnh → ${eff}`;
+          label.className = "model-row-eff custom";
+        } else if (key !== "default" && cfgDefault) {
+          label.textContent = `theo YAML → ${eff}`;
+          label.className = "model-row-eff";
+        } else {
+          label.textContent = eff ? `mặc định → ${eff}` : "chưa đặt model";
+          label.className = "model-row-eff";
+        }
+        inputs[key].placeholder = key === "default"
+          ? (data.defaults.default || "vd. cc/claude-opus-5-5")
+          : (cfgDefault || defVal || "theo mặc định");
+        if (clearBtns[key]) clearBtns[key].hidden = !own;
+      }
+    }
+  }
+
+  const fetchBtn = h("button", {
+    type: "button", class: "ghost small",
+    onclick: () => act(async () => {
+      fetchBtn.disabled = true; fetchBtn.textContent = "Đang tải…";
+      try {
+        const res = await api("/api/models/available");
+        if (res.error) toast(res.error, 6000);
+        else toast(`Đã nạp ${res.models.length} model từ ${res.base_url}`);
+        const fresh = await api("/api/models");
+        // Giữ nguyên các giá trị người dùng đang gõ dở trong form
+        const draft = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+        fresh.overrides = draft;
+        renderModelsModal(fresh);
+      } finally { fetchBtn.disabled = false; }
+    }),
+  }, data.available_loaded ? "Tải lại từ 9router" : "Tải danh sách từ 9router");
+
+  const body = h("div", { class: "modal-body" }, datalist, data.groups.map((group) =>
+    h("div", { class: "model-group" },
+      h("h3", {}, group.title),
+      h("p", { class: "desc" }, group.description),
+      h("div", { class: "model-grid" }, group.items.map((item) => {
+        const key = item.id;
+        const input = h("input", {
+          type: "text", list: "model-suggestions", autocomplete: "off",
+          value: (data.overrides && data.overrides[key]) || "",
+          oninput: refreshEffective,
+        });
+        const clr = h("button", {
+          type: "button", class: "ghost small", title: "Xoá để dùng mặc định",
+          onclick: () => { input.value = ""; refreshEffective(); },
+        }, "×");
+        const eff = h("div", { class: "model-row-eff" });
+        inputs[key] = input; effLabels[key] = eff; clearBtns[key] = clr;
+        return h("div", { class: "model-row" },
+          h("div", { class: "model-row-head" }, h("b", {}, item.label), h("span", { class: "role" }, item.role)),
+          h("div", { class: "model-row-input" }, input, clr),
+          eff);
+      })))));
+
+  const running = isRunning();
+  const panel = h("div", { class: "modal-panel", onclick: (e) => e.stopPropagation() },
+    h("div", { class: "modal-head" },
+      h("h2", {}, "Cấu hình model từng thành phần"),
+      badge(data.base_url || "9router"),
+      h("span", { class: "spacer" }),
+      fetchBtn,
+      h("button", { type: "button", class: "ghost small", onclick: closeModelsModal }, "Đóng")),
+    body,
+    h("div", { class: "modal-foot" },
+      h("span", { class: "muted", style: "font-size:12px" },
+        data.persisted_path
+          ? `Lưu theo workspace tại ${data.persisted_path} (không sửa file configs/*.yaml).`
+          : "Chưa mở workspace: cấu hình chỉ giữ trong phiên web hiện tại."),
+      h("span", { class: "spacer" }),
+      h("button", {
+        type: "button", class: "ghost", disabled: running,
+        onclick: () => act(async () => {
+          const updated = await api("/api/models", { reset: true });
+          updateModelsButton({ default: updated.effective.default, custom_count: updated.custom_count });
+          toast("Đã đặt lại toàn bộ model về mặc định");
+          renderModelsModal(updated);
+        }),
+      }, "Đặt lại mặc định"),
+      h("button", {
+        type: "button", disabled: running,
+        onclick: () => act(async () => {
+          const overrides = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value.trim()]));
+          const updated = await api("/api/models", { overrides });
+          updateModelsButton({ default: updated.effective.default, custom_count: updated.custom_count });
+          toast(updated.custom_count ? `Đã lưu ${updated.custom_count} cấu hình model` : "Đã lưu (dùng mặc định)");
+          closeModelsModal();
+        }),
+      }, "Lưu cấu hình")));
+
+  modal.onclick = closeModelsModal;
+  modal.replaceChildren(panel);
+  refreshEffective();
+  modal.hidden = false;
+}
+
 // ---------------------------------------------------------------- khởi động
 document.getElementById("workspace-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -704,6 +992,8 @@ document.getElementById("workspace-form").addEventListener("submit", (event) => 
     app.selectedTask = null; await refreshOverview(); renderView();
   });
 });
+document.getElementById("models-btn").addEventListener("click", openModelsModal);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModelsModal(); });
 document.getElementById("job-close").addEventListener("click", () => { app.jobHidden = true; document.getElementById("job").hidden = true; });
 
 (async () => {

@@ -7,20 +7,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from raac.harness.layer3_execution.tools.paths import SECRET_FILES, excluded_directory
+from raac.harness.layer3_execution.tools.paths import excluded_directory, is_secret_file
 
 from .controller import LevelDecision
 from .store import HandoffNote, utc_now_iso
 
 
 def _is_secret_file(name: str) -> bool:
-    lower = name.lower()
-    return (
-        lower in SECRET_FILES
-        or lower == ".env"
-        or lower.startswith(".env.")
-        or lower.endswith((".pem", ".key"))
-    )
+    return is_secret_file(name)
 
 
 def _in_targets(path: str, targets: Sequence[str]) -> bool:
@@ -110,6 +104,76 @@ def _dump_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
+VERSION_FLAGS = {"java": "java -version", "maven": "mvn -v", "gradle": "gradle -v", "node": "node --version",
+                 "npm": "npm --version", "python": "python --version"}
+
+
+def configure_env(resolved: dict[str, Any]) -> dict[str, str]:
+    """`env` cho configure_environment: JAVA_HOME/MAVEN_HOME... + PATH đầy đủ (thư mục công cụ ở đầu, PATH hiện có
+    phía sau), vì harness ghi đè cả PATH bằng giá trị trong env. Không chứa giá trị bí mật (.env không đưa vào)."""
+    if not resolved.get("env") and not resolved.get("path_prepend"):
+        return {}
+    current = os.environ.get("PATH", "")
+    parts = [*resolved.get("path_prepend", []), *[part for part in current.split(os.pathsep) if part]]
+    seen, path = set(), []
+    for part in parts:
+        if part.lower() not in seen:
+            seen.add(part.lower())
+            path.append(part)
+    return {**(resolved.get("env") or {}), "PATH": os.pathsep.join(path)}
+
+
+def check_command(resolved: dict[str, Any]) -> list[str] | None:
+    checks = [VERSION_FLAGS[tool] for tool in resolved.get("selected") or {} if tool in VERSION_FLAGS]
+    if not checks:
+        return None
+    joined = " && ".join(checks)
+    return ["cmd", "/c", joined] if os.name == "nt" else ["sh", "-c", joined]
+
+
+def machine_environment_section(resolved: dict[str, Any]) -> list[str]:
+    """Môi trường dò trên máy (raac.toolchains.resolve): công cụ đã nạp vào môi trường chạy lệnh; kèm `env` và
+    `check_command` cho role Environment nếu có."""
+    lines = ["", "## Môi trường trên máy này (đã dò sẵn bằng code)", "",
+             "Dùng đúng các bản đã cài dưới đây; không tự tìm hay tải bản khác khi đã có bản dùng được. Chỉ kiểm "
+             "phiên bản (một lần run_commands), KHÔNG chạy bộ test hay build đầy đủ: việc đó của Tester và Task Gate. "
+             "Đặt biến môi trường chỉ qua tham số `env`, không dùng `cmd /c set ...` hay `set \"PATH=...\"`."]
+    for tool, item in (resolved.get("selected") or {}).items():
+        state = {True: "khớp", False: "LỆCH", None: "chưa so được"}[item.get("matches")]
+        required = f", hợp đồng yêu cầu {item['required']} ({state})" if item.get("required") else ""
+        lines.append(f"- {tool} {item.get('version') or '?'}{required}: `{item.get('home') or item.get('bin')}`")
+    for item in resolved.get("missing") or []:
+        lines.append(f"- Chưa cài {item['tool']} (cần {item['required'] or 'bản bất kỳ'}): hỏi trước khi tải về.")
+    for item in resolved.get("mismatched") or []:
+        lines.append(f"- {item['tool']} trên máy là {', '.join(v or '?' for v in item['available'])}, hợp đồng ghi "
+                     f"{item['required']}: dùng bản có sẵn nếu vẫn chạy được, nếu không thì báo lại.")
+    command = (resolved.get("commands") or {}).get("test_command")
+    if command:
+        lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
+                      "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
+    env = configure_env(resolved)
+    if env:
+        lines += ["", "Gọi `configure_environment` một lần với `env` dưới đây, chép nguyên (PATH đã gồm thư mục công cụ "
+                      "ở đầu và PATH hiện có của máy; harness thay cả PATH bằng giá trị này):", "", "```json",
+                  json.dumps(env, ensure_ascii=False, indent=2), "```"]
+        check = check_command(resolved)
+        if check:
+            lines += ["", "`check_command` gợi ý (chỉ kiểm phiên bản):", "", "```json",
+                      json.dumps(check, ensure_ascii=False), "```"]
+    return lines
+
+
+def required_env_section(env_check: dict[str, Any] | None) -> list[str]:
+    """Chỉ tên biến và trạng thái có/thiếu; giá trị không bao giờ vào prompt."""
+    if not env_check or not env_check.get("required"):
+        return []
+    provided = env_check.get("provided") or {}
+    return ["", "## Biến môi trường bắt buộc", "",
+            "Các biến dưới đây đã được người dùng cung cấp trong môi trường chạy (giá trị không ghi ở đây, không in ra "
+            "log, không ghi vào code hay file commit):",
+            *[f"- `{name}`: " + ("đã có" if name in provided else "CHƯA CÓ") for name in env_check["required"]]]
+
+
 def build_micro_prompt(
     task: dict[str, Any],
     tasks_data: dict[str, Any],
@@ -118,6 +182,8 @@ def build_micro_prompt(
     dependency_handoffs: Sequence[HandoffNote],
     decision: LevelDecision,
     profile_entry: dict[str, Any] | None = None,
+    toolchain: dict[str, Any] | None = None,
+    env_check: dict[str, Any] | None = None,
 ) -> str:
     """Dựng prompt cô đọng cho L1/L2/L3 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
     ctx = task.get("context_slice") or {}
@@ -179,6 +245,8 @@ def build_micro_prompt(
         "```json",
         _dump_json(handoffs_payload),
         "```",
+        *(machine_environment_section(toolchain) if toolchain else []),
+        *required_env_section(env_check),
         "",
         "## Requirement Profile & Adaptivity Decision",
         f"- Profile (C,T,S,A): {decision.profile}",

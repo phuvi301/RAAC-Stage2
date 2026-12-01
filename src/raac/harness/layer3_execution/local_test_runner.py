@@ -8,6 +8,7 @@ import re
 import site
 import subprocess
 import sys
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -41,6 +42,41 @@ def normalize_pytest_report(command, report_path):
             selected.append(argument)
         index += 1
     return selected, None
+
+
+def default_junit_report_dir(command):
+    """Tự suy ra thư mục JUnit XML chuẩn của Maven/Gradle khi `run_tests` không truyền `report_path`."""
+    if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+        return None
+    name = Path(command[0].replace("\\", "/")).name.lower()
+    if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
+        pom = None
+        for i, arg in enumerate(command[1:]):
+            if arg in {"-f", "--file"} and i + 2 < len(command):
+                pom = command[i + 2]
+                break
+            if arg.startswith("--file="):
+                pom = arg.split("=", 1)[1]
+                break
+        if pom:
+            clean = pom.replace("\\", "/")
+            base = Path(clean).parent.as_posix() if clean.lower().endswith(".xml") else clean
+            return "target/surefire-reports" if base in {"", "."} else f"{base.rstrip('/')}/target/surefire-reports"
+        return "target/surefire-reports"
+    if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
+        proj = None
+        for i, arg in enumerate(command[1:]):
+            if arg in {"-p", "--project-dir"} and i + 2 < len(command):
+                proj = command[i + 2]
+                break
+            if arg.startswith("--project-dir="):
+                proj = arg.split("=", 1)[1]
+                break
+        if proj:
+            base = proj.replace("\\", "/")
+            return "build/test-results/test" if base in {"", "."} else f"{base.rstrip('/')}/build/test-results/test"
+        return "build/test-results/test"
+    return None
 
 
 def is_within(path, root):
@@ -92,6 +128,28 @@ def junit_report(path):
             "skipped": sum(case.find("skipped") is not None for case in cases),
             "expected_failures": expected_failures,
             "test_cases": [(case.get("classname", "") + "." + case.get("name", "")).strip(".") for case in cases]}
+
+
+def junit_directory_report(directory, since):
+    """Gộp các file JUnit XML trong một thư mục (vd. Maven target/surefire-reports, Gradle build/test-results/test).
+    Chỉ lấy file ghi trong lần chạy này (mtime >= since) để không đếm báo cáo cũ."""
+    merged = {"results": [], "tests_run": 0, "failed": 0, "skipped": 0, "expected_failures": 0, "test_cases": []}
+    if not directory.is_dir():
+        return None
+    for path in sorted(directory.rglob("*.xml")):
+        try:
+            if path.stat().st_mtime < since:
+                continue
+            stats = junit_report(path)
+        except (OSError, ET.ParseError):
+            continue
+        if stats is None:
+            continue
+        for key in ("results", "test_cases"):
+            merged[key] += stats[key]
+        for key in ("tests_run", "failed", "skipped", "expected_failures"):
+            merged[key] += stats[key]
+    return merged if merged["tests_run"] else None
 
 
 def unittest_text_report(text):
@@ -208,8 +266,15 @@ def main():
             report = (cwd / config["report_path"]).resolve()
             if not is_within(report, root):
                 raise ValueError("Invalid report path")
-        if report and report.exists():
+        elif not pytest:
+            inferred = default_junit_report_dir(command)
+            if inferred:
+                candidate = (cwd / inferred).resolve()
+                if is_within(candidate, root):
+                    report = candidate
+        if report and report.is_file():
             report.unlink()
+        started = time.time() - 1  # report_path là thư mục: chỉ gộp file JUnit ghi sau thời điểm này
         if pytest:
             command, _ = normalize_pytest_report(command, None)
             position = command.index("--") if "--" in command else len(command)
@@ -217,7 +282,8 @@ def main():
         completed = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors="replace", env=os.environ.copy())
         exit_code, text = completed.returncode, completed.stdout
-        stats = junit_report(report) if report else None
+        stats = (junit_directory_report(report, started) if report and report.is_dir()
+                 else junit_report(report) if report else None)
         if stats is None:
             # Node's TAP reporter. Other runners need JUnit; do not invent counts.
             stats = node_tap_report(text) or unittest_text_report(text)
