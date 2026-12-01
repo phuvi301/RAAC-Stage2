@@ -10,8 +10,10 @@ class CollaborationState(TypedDict, total=False):
     task: Any
     requirement: str
     analysis: Any
+    ac_catalog: dict[str, str]
     plan: Any
     patch: str | None
+    patch_hash: str | None
     repository_changes: list[dict[str, Any]]
     test_results: Any
     # Immutable per-round history for levels with feedback loops; current artifacts above stay latest-only.
@@ -41,8 +43,10 @@ def initial_state(*, run_id: str, task: Any, level: str, registry_version: str) 
         "task": task,
         "requirement": requirement,
         "analysis": None,
+        "ac_catalog": {},
         "plan": None,
         "patch": None,
+        "patch_hash": None,
         "repository_changes": [],
         "test_results": None,
         "iterations": [],

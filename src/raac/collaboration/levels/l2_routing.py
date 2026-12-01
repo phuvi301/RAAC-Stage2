@@ -8,10 +8,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
-from raac.collaboration.levels.l1_fixed import (
-    _require_engine,
-    _review_passed,
-    _tests_passed,
+from raac.collaboration.levels.l1_fixed import _require_engine
+from raac.collaboration.role_verdicts import (
+    is_stale_report,
+    planner_covers_criteria,
+    review_approved,
+    state_ac_catalog,
+    tests_passed,
 )
 from raac.collaboration.state import CollaborationState
 from raac.collaboration.topologies import TopologySpec, TopologyStep
@@ -253,13 +256,17 @@ class L2Routing(BaseLevel):
             sender = "Analyst" if analysis is not None else "Router"
             content = analysis if analysis is not None else state.get("requirement", "")
             artifacts = {"spec": analysis} if analysis is not None else {}
-            return await engine.invoke_agent(
+            update = dict(await engine.invoke_agent(
                 "Planner",
                 state,
                 incoming_message={"from": sender, "content": content},
                 artifacts=artifacts,
                 output_key="plan",
-            )
+            ))
+            if not planner_covers_criteria(update.get("plan"), state_ac_catalog(state)):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "planner", "kind": "incomplete_plan"}}
+            return update
 
         async def coder(state: CollaborationState) -> Mapping[str, Any]:
             if state.get("status") == "failed" or state.get("error"):
@@ -298,13 +305,22 @@ class L2Routing(BaseLevel):
                 artifacts["spec"] = analysis
             if plan is not None:
                 artifacts["plan"] = plan
-            return await engine.invoke_agent(
+            update = dict(await engine.invoke_agent(
                 "Tester",
                 state,
                 incoming_message={"from": "Coder", "patch": patch},
                 artifacts=artifacts,
                 output_key="test_results",
-            )
+            ))
+            report = update.get("test_results")
+            patch_hash = state.get("patch_hash")
+            if is_stale_report(report, patch_hash):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "tester", "kind": "stale_test_report"}}
+            if isinstance(report, Mapping) and report.get("status") == "error":
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "tester", "kind": "test_execution_error"}}
+            return update
 
         async def reviewer(state: CollaborationState) -> Mapping[str, Any]:
             if state.get("status") == "failed" or state.get("error"):
@@ -319,13 +335,17 @@ class L2Routing(BaseLevel):
                 artifacts["spec"] = analysis
             if plan is not None:
                 artifacts["plan"] = plan
-            return await engine.invoke_agent(
+            update = dict(await engine.invoke_agent(
                 "Reviewer",
                 state,
                 incoming_message={"from": "Tester", "content": test_results},
                 artifacts=artifacts,
                 output_key="review",
-            )
+            ))
+            if is_stale_report(update.get("review"), state.get("patch_hash")):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "reviewer", "kind": "stale_review_report"}}
+            return update
 
         def finish(state: CollaborationState) -> Mapping[str, Any]:
             routing = state.get("routing") or _fallback_routing(settings, "missing_routing")
@@ -357,9 +377,13 @@ class L2Routing(BaseLevel):
 
             test_results = state.get("test_results")
             review = state.get("review")
-            tests_ok = _tests_passed(test_results)
+            catalog = state_ac_catalog(state)
+            patch_hash = state.get("patch_hash")
+            tests_ok = tests_passed(test_results, ac_catalog=catalog, patch_hash=patch_hash)
             if "Reviewer" in selected:
-                review_verdict, stop_reason = _review_passed(review)
+                review_verdict, stop_reason = review_approved(
+                    review, ac_catalog=catalog, patch_hash=patch_hash
+                )
                 if review_verdict == "PASS" and tests_ok:
                     verdict, status, reason = "PASS", "completed", "tests_and_review_passed"
                 else:

@@ -80,6 +80,8 @@ def _role_payload(role_id: str) -> Any:
     if role_id == "reviewer":
         return {
             "decision": "approve",
+            "stop": True,
+            "completion_status": "completed",
             "summary": "Patch satisfies AC1 and tests pass.",
             "comments": [],
             "covered_ac_ids": ["AC1"],
@@ -328,3 +330,117 @@ async def test_l2_routing_runs_three_sample_tasks_through_llm_client_and_saves_l
             assert engine_log.is_file() and engine_log.stat().st_size > 0
         finally:
             await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_l2_skips_ac_coverage_when_analyst_skipped_and_no_fixed_criteria():
+    registry = load_registry(ROOT / "registry")
+
+    class Runner:
+        async def __call__(self, role, request):
+            if role == "Router":
+                return {"selected_roles": ["Coder", "Tester"],
+                        "skipped": [{"role": "Analyst", "reason": "ok"},
+                                    {"role": "Planner", "reason": "ok"},
+                                    {"role": "Reviewer", "reason": "ok"}],
+                        "reason": "minimal"}
+            if role == "Tester":
+                return {**_role_payload("tester"), "covered_ac_ids": []}
+            return _role_payload(role.lower())
+
+    result = await Engine(registry=registry, runner=Runner()).run(
+        run_id="l2-no-ac", task={"task_id": "t", "requirement": "fix"},
+        level=L2Routing(), config={"version": "l2-routing-v1"},
+    )
+    assert result.result["verdict"] == "PASS"
+    assert result.result["stop_reason"] == "tests_passed_no_review"
+
+
+@pytest.mark.asyncio
+async def test_l2_enforces_caller_fixed_ac_coverage_even_when_analyst_skipped():
+    registry = load_registry(ROOT / "registry")
+
+    class Runner:
+        async def __call__(self, role, request):
+            if role == "Router":
+                return {"selected_roles": ["Coder", "Tester"],
+                        "skipped": [{"role": "Analyst", "reason": "ok"},
+                                    {"role": "Planner", "reason": "ok"},
+                                    {"role": "Reviewer", "reason": "ok"}],
+                        "reason": "minimal"}
+            if role == "Tester":
+                return {**_role_payload("tester"), "covered_ac_ids": []}
+            return _role_payload(role.lower())
+
+    result = await Engine(registry=registry, runner=Runner()).run(
+        run_id="l2-fixed-ac",
+        task={"task_id": "t", "requirement": "fix",
+              "acceptance_criteria": [{"id": "FR-1.AC1", "description": "must pass"}]},
+        level=L2Routing(), config={"version": "l2-routing-v1"},
+    )
+    assert result.result["verdict"] == "REJECT"
+    assert result.result["stop_reason"] == "tests_failed"
+
+
+@pytest.mark.asyncio
+async def test_l2_rejects_all_skipped_tests_and_aborts_on_incomplete_plan_and_test_error():
+    from raac.common.agent_contracts import RoleHandoff
+
+    registry = load_registry(ROOT / "registry")
+
+    class SkippedRunner:
+        async def __call__(self, role, request):
+            if role == "Router":
+                return {"selected_roles": ["Coder", "Tester"],
+                        "skipped": [{"role": "Analyst", "reason": "ok"},
+                                    {"role": "Planner", "reason": "ok"},
+                                    {"role": "Reviewer", "reason": "ok"}],
+                        "reason": "minimal"}
+            if role == "Tester":
+                out = {**_role_payload("tester"),
+                       "results": [{"test": "t1", "status": "skipped", "details": ""}]}
+                return RoleHandoff(out, {"status": "passed", "tests_run": 1, "failed": 0, "skipped": 1})
+            return _role_payload(role.lower())
+
+    res_skip = await Engine(registry=registry, runner=SkippedRunner()).run(
+        run_id="l2-skip", task={"task_id": "t", "requirement": "fix"},
+        level=L2Routing(), config={"version": "l2-routing-v1"},
+    )
+    assert res_skip.result["verdict"] == "REJECT"
+
+    class IncompletePlanRunner:
+        async def __call__(self, role, request):
+            if role == "Router":
+                return {"selected_roles": ["Analyst", "Planner", "Coder", "Tester"],
+                        "skipped": [{"role": "Reviewer", "reason": "ok"}], "reason": "plan"}
+            if role == "Planner":
+                return {"steps": [{"id": 1, "description": "d", "files": ["app.py"], "ac_ids": []}],
+                        "covered_ac_ids": [], "interface_contracts": {}}
+            return _role_payload(role.lower())
+
+    res_plan = await Engine(registry=registry, runner=IncompletePlanRunner()).run(
+        run_id="l2-plan", task={"task_id": "t", "requirement": "fix"},
+        level=L2Routing(), config={"version": "l2-routing-v1"},
+    )
+    assert res_plan.result["status"] == "aborted"
+    assert res_plan.result["stop_reason"] == "incomplete_plan"
+
+    class ErrorTesterRunner:
+        async def __call__(self, role, request):
+            if role == "Router":
+                return {"selected_roles": ["Coder", "Tester"],
+                        "skipped": [{"role": "Analyst", "reason": "ok"},
+                                    {"role": "Planner", "reason": "ok"},
+                                    {"role": "Reviewer", "reason": "ok"}],
+                        "reason": "minimal"}
+            if role == "Tester":
+                return RoleHandoff(_role_payload("tester"),
+                                   {"status": "error", "tests_run": 0, "failed": 0, "summary": "boom"})
+            return _role_payload(role.lower())
+
+    res_err = await Engine(registry=registry, runner=ErrorTesterRunner()).run(
+        run_id="l2-err", task={"task_id": "t", "requirement": "fix"},
+        level=L2Routing(), config={"version": "l2-routing-v1"},
+    )
+    assert res_err.result["status"] == "aborted"
+    assert res_err.result["stop_reason"] == "test_execution_error"

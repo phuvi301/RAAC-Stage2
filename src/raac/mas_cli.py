@@ -234,6 +234,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
             engine = Engine(registry=registry, runner=runner, logger=routing_event)
             result = await asyncio.wait_for(engine.run(run_id=run_id,
                 task={"task_id": task_id, "requirement": workspace.requirement,
+                      "baseline_ref": workspace.baseline_ref,
                       "acceptance_criteria": [item.model_dump() for item in work.acceptance_criteria]},
                 level=L1Fixed() if selected_level == "L1" else L2Routing(), config=engine_config),
                 timeout=limits.timeout_seconds)
