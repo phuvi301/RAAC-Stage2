@@ -26,7 +26,8 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     Totals stay bounded by max_rounds, max_review_rounds and max_dispatches.
     """
     limits = state["limits"]
-    coder_left = state.get("round_number", 0) < limits["max_rounds"]
+    # Coder vòng trước không đổi patch: thêm vòng nữa cũng vậy, chỉ còn review/finish.
+    coder_left = state.get("round_number", 0) < limits["max_rounds"] and not state.get("coder_stalled")
     review_left = state.get("review_rounds", 0) < limits.get("max_review_rounds", 0)
     spec, plan, patch = state.get("spec"), state.get("plan"), state.get("patch")
     report, review = state.get("test_report"), state.get("review_report")

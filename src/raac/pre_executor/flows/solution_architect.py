@@ -27,6 +27,7 @@ OUTPUT_FILE = "solution_architecture.json"
 # Giá trị trông như khoá thật (OpenAI/Anthropic, GitHub, Google, AWS, Slack). Không chép giá trị vào thông điệp lỗi.
 SECRET_LIKE = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_\w{8,}|AIza[0-9A-Za-z_-]{8,}"
                          r"|AKIA[0-9A-Z]{12,}|xox[abprs]-[\w-]{8,})")
+EXACT_PATCH_VERSION = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
 
 
 def security_nfr_ids(ba_spec: dict) -> list[str]:
@@ -106,6 +107,13 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
                     or architecture.sensitive_data_rules or architecture.trust_boundaries):
                 problems.append("security NFRs exist: describe auth, authorization, sensitive data rules or trust "
                                 "boundaries in security_architecture")
+        for tool, version in output.runtime_contract.runtime_versions.items():
+            if EXACT_PATCH_VERSION.fullmatch(version.strip()):
+                major_minor = ".".join(version.strip().split(".")[:2])
+                problems.append(
+                    f"runtime_contract.runtime_versions[{tool!r}] pins exact patch version {version!r}; "
+                    f"use a compatible range like '>={major_minor}' or '{major_minor}.x' instead"
+                )
         for name, value in output.runtime_contract.env_vars.items():
             if SECRET_LIKE.search(value):
                 problems.append(f"env var {name} looks like a real secret: describe it instead of giving a value")

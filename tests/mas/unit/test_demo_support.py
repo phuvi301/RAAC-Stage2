@@ -731,8 +731,8 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         files = [path for path in (log.parent / "memory").glob("*.json") if not path.name.endswith(".transcript.json")]
         self.assertEqual(len(files), 1)
         self.assertEqual(len(list((log.parent / "memory").glob("coder-r*.transcript.json"))), 2)  # one per turn
-        # A fresh runner (as after a resume) still finds the previous turn on disk.
-        self.assertEqual(json.loads(payloads[-1]["messages"][1]["content"])["previous_attempt"]["round"], 1)
+        # Coder đã có role_memory (+ previous_coder_report) nên không gửi lặp transcript vòng trước (previous_attempt).
+        self.assertNotIn("previous_attempt", json.loads(payloads[-1]["messages"][1]["content"]))
         saved = json.loads(files[0].read_text())
         self.assertEqual(saved["compactions"], 0)  # Receipts no longer cross the 1024-token threshold.
         self.assertNotIn("memory-write-marker\n" * 100, json.dumps(saved))

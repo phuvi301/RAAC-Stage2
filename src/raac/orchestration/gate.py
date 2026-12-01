@@ -1,10 +1,13 @@
 """Task Gate: chạy global_runtime_contract.test_command sau mỗi task Micro."""
 
 import hashlib
+import inspect
 import json
 import os
 import shlex
+import subprocess
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +89,252 @@ def parse_test_command(test_command: str) -> list[str]:
     return argv
 
 
+def split_and_steps(test_command: str) -> list[str]:
+    """Tách lệnh theo `&&` nằm ngoài dấu ngoặc (vd. "mvn test && npm test") thành các bước chạy lần lượt.
+    Không có `&&` thì trả một bước. Các toán tử shell khác vẫn bị parse_test_command chặn trong từng bước."""
+    steps, current, quote, i = [], [], None, 0
+    while i < len(test_command):
+        ch = test_command[i]
+        if ch in ("'", '"'):
+            quote = None if quote == ch else (quote or ch)
+        if quote is None and test_command.startswith("&&", i):
+            steps.append("".join(current).strip())
+            current, i = [], i + 2
+            continue
+        current.append(ch)
+        i += 1
+    steps.append("".join(current).strip())
+    if len(steps) > 1 and any(not step for step in steps):
+        raise GateCommandError("test_command has an empty step around '&&'")
+    return steps
+
+
+WINDOWS_WRAPPERS = {"mvnw": "mvnw.cmd", "gradlew": "gradlew.bat"}
+
+
+def windows_wrapper(argv: list[str], workspace: Path) -> list[str]:
+    """Trên Windows, `./mvnw` hoặc `./gradlew` (script sh) đổi sang mvnw.cmd / gradlew.bat nếu repo có."""
+    if os.name != "nt" or not argv:
+        return argv
+    name = argv[0].replace("\\", "/").removeprefix("./")
+    wrapper = WINDOWS_WRAPPERS.get(name)
+    if wrapper and (Path(workspace) / wrapper).is_file():
+        return [str(Path(workspace) / wrapper), *argv[1:]]
+    return argv
+
+
+def _cd_target(argv: list[str]) -> str | None:
+    """Nhận diện bước `cd <dir>` (hỗ trợ `cd /d <dir>` trên Windows). Trả None nếu không phải lệnh cd."""
+    if not argv or argv[0].lower() != "cd":
+        return None
+    if len(argv) == 2:
+        target = argv[1]
+    elif len(argv) == 3 and argv[1].lower() == "/d":
+        target = argv[2]
+    else:
+        raise GateCommandError(f"Invalid cd step in test_command: {' '.join(argv)}")
+    if not target or target == "-":
+        raise GateCommandError(f"Unsupported cd target in test_command: {target!r}")
+    if Path(target).is_absolute():
+        raise GateCommandError(f"cd target must be relative to workspace: {target!r}")
+    return target
+
+
+def _flag_value(argv: list[str], flags: set[str]) -> str | None:
+    for i, arg in enumerate(argv):
+        if arg in flags and i + 1 < len(argv):
+            return argv[i + 1]
+        for flag in flags:
+            if flag.startswith("--") and arg.startswith(flag + "="):
+                return arg.split("=", 1)[1]
+    return None
+
+
+def _normalize_rel_subdir(cwd: str, raw: str | None) -> str | None:
+    if not raw or Path(raw).is_absolute():
+        return None
+    root = Path("/__raac_ws__").resolve()
+    base = root if cwd in {"", "."} else (root / cwd)
+    candidate = (base / raw).resolve()
+    if not candidate.is_relative_to(root):
+        return None
+    rel = candidate.relative_to(root).as_posix()
+    return None if rel in {"", "."} else rel
+
+
+def _step_subdir(cwd: str, argv: list[str]) -> str | None:
+    """Thư mục con tương đối trong workspace mà bước test nhắm tới (từ `cd` hoặc cờ `-f`/`--prefix`/`--cwd`/`-p`)."""
+    if cwd not in {"", "."}:
+        return cwd
+    if not argv:
+        return None
+    name = Path(argv[0].replace("\\", "/")).name.lower()
+    if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
+        pom = _flag_value(argv[1:], {"-f", "--file"})
+        if pom:
+            raw = Path(pom.replace("\\", "/")).parent.as_posix() if pom.lower().endswith(".xml") else pom
+            return _normalize_rel_subdir(cwd, raw)
+    if name in {"npm", "npm.cmd"}:
+        return _normalize_rel_subdir(cwd, _flag_value(argv[1:], {"--prefix"}))
+    if name in {"pnpm", "pnpm.cmd", "yarn", "yarn.cmd"}:
+        return _normalize_rel_subdir(cwd, _flag_value(argv[1:], {"--dir", "--cwd", "-C"}))
+    if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
+        return _normalize_rel_subdir(cwd, _flag_value(argv[1:], {"-p", "--project-dir"}))
+    return None
+
+
+def _path_matches_target(subdir: str, target_paths: Sequence[str] | None) -> bool:
+    if not target_paths:
+        return False
+    sub = subdir.replace("\\", "/").strip("/")
+    for item in target_paths:
+        norm = str(item or "").replace("\\", "/").strip().removeprefix("./").strip("/")
+        if not norm:
+            continue
+        if norm == sub or norm.startswith(sub + "/") or sub.startswith(norm + "/"):
+            return True
+    return False
+
+
+def plan_test_steps(test_command: str, workspace: Path | None = None) -> list[tuple[str, list[str]]]:
+    """Tách test_command theo `&&` thành danh sách `(cwd_rel, argv)` thực thi trực tiếp (không qua shell).
+    Các bước `cd <dir>` được chuyển thành đổi thư mục làm việc (giới hạn trong workspace)."""
+    if not isinstance(test_command, str) or not test_command.strip():
+        raise GateCommandError("test_command in global_runtime_contract is empty")
+    raw_steps = [parse_test_command(step) for step in split_and_steps(test_command)]
+    root = Path(workspace).resolve() if workspace is not None else Path("/__raac_ws__").resolve()
+    current = root
+    planned: list[tuple[str, list[str]]] = []
+    for step in raw_steps:
+        target = _cd_target(step)
+        if target is not None:
+            candidate = (current / target).resolve()
+            if not candidate.is_relative_to(root):
+                raise GateCommandError(f"cd target escapes workspace: {target!r}")
+            current = candidate
+            continue
+        rel_cwd = current.relative_to(root).as_posix() or "."
+        argv = windows_wrapper(step, current) if workspace is not None else step
+        planned.append((rel_cwd, argv))
+    if not planned:
+        raise GateCommandError("test_command contains no executable step")
+    return planned
+
+
+def parse_test_steps(test_command: str, workspace: Path | None = None) -> list[list[str]]:
+    """Các bước argv thực thi của test_command (tách `&&`, đã xử lý `cd` và wrapper Windows)."""
+    return [argv for _, argv in plan_test_steps(test_command, workspace)]
+
+
+def _display_command(planned: list[tuple[str, list[str]]]) -> list[str]:
+    tokens: list[str] = []
+    cur = "."
+    for cwd, argv in planned:
+        if cwd != cur:
+            rel = os.path.relpath(cwd, cur).replace("\\", "/")
+            if tokens:
+                tokens.append("&&")
+            tokens.extend(["cd", rel])
+            cur = cwd
+        if tokens:
+            tokens.append("&&")
+        tokens.extend(argv)
+    return tokens
+
+
+def _report_dir(planned: list[tuple[str, list[str]]]) -> str | None:
+    """Thư mục JUnit XML mà harness đọc được: Maven target/surefire-reports (theo `cd` và `-f <pom>`), Gradle
+    build/test-results/test. Không đoán được thì None (harness tự nhận pytest/unittest/Node TAP)."""
+    for cwd, argv in planned:
+        name = Path(argv[0].replace("\\", "/")).name.lower()
+        if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
+            pom = _flag_value(argv[1:], {"-f", "--file"})
+            pom_dir = Path(pom.replace("\\", "/")).parent.as_posix() if pom and pom.lower().endswith(".xml") else pom
+            base = _normalize_rel_subdir(cwd, pom_dir) if pom_dir else (None if cwd in {"", "."} else cwd)
+            return "target/surefire-reports" if not base else f"{base.rstrip('/')}/target/surefire-reports"
+        if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
+            proj = _flag_value(argv[1:], {"-p", "--project-dir"})
+            base = _normalize_rel_subdir(cwd, proj) if proj else (None if cwd in {"", "."} else cwd)
+            return "build/test-results/test" if not base else f"{base.rstrip('/')}/build/test-results/test"
+    return None
+
+
+def _shell_steps(planned: list[tuple[str, list[str]]], workspace: Path) -> list[list[str]]:
+    """Chuyển danh sách `(cwd, argv)` về chuỗi bước có `cd` khi phải gom thành một lệnh shell cho harness."""
+    root = Path(workspace).resolve()
+    cur = "."
+    out: list[list[str]] = []
+    for cwd, argv in planned:
+        if cwd != cur:
+            rel = os.path.relpath(cwd, cur)
+            if os.name != "nt":
+                rel = rel.replace("\\", "/")
+            out.append(["cd", rel])
+            cur = cwd
+        step_dir = root if cwd in {"", "."} else (root / cwd)
+        head = argv[0]
+        if os.name == "nt":
+            # Dùng tên wrapper cục bộ (vd. mvnw.cmd) khi chạy trong cmd /c tại đúng cwd.
+            head_path = Path(head)
+            if head_path.is_absolute() and head_path.parent.resolve() == step_dir.resolve() and head_path.name in WINDOWS_WRAPPERS.values():
+                head = head_path.name
+            else:
+                short = head.replace("\\", "/").removeprefix("./")
+                wrapper = WINDOWS_WRAPPERS.get(short)
+                if wrapper and (step_dir / wrapper).is_file():
+                    head = wrapper
+        out.append([head, *argv[1:]])
+    return out
+
+
+def mas_test_spec(
+    runtime_contract: dict[str, Any] | None,
+    workspace: Path,
+    *,
+    target_paths: Sequence[str] | None = None,
+) -> dict[str, Any] | None:
+    """Lệnh test của hợp đồng dạng `run_tests` của harness: `run_tests {}` chạy đúng lệnh này ngay."""
+    raw = str((runtime_contract or {}).get("test_command") or "").strip()
+    if not raw:
+        return None
+    root = Path(workspace)
+    try:
+        planned = plan_test_steps(raw, root)
+    except GateCommandError:
+        planned = None
+    if planned:
+        active = planned
+        if len(planned) > 1 and target_paths:
+            filtered = [
+                item for item in planned
+                if (sub := _step_subdir(item[0], item[1])) is None
+                or (root / sub).is_dir()
+                or _path_matches_target(sub, target_paths)
+            ]
+            if filtered:
+                active = filtered
+        if len(active) == 1:
+            cwd, command = active[0]
+            # local_test_runner.py nối `cwd / report_path`, nên report_path phải tính tương đối từ `cwd`.
+            return {"command": command, "cwd": cwd, "env": {}, "report_path": _report_dir([(".", command)])}
+        shell_steps = _shell_steps(active, root)
+        if os.name == "nt":
+            command = ["cmd", "/c", " && ".join(subprocess.list2cmdline(argv) for argv in shell_steps)]
+        else:
+            command = ["sh", "-c", " && ".join(shlex.join(argv) for argv in shell_steps)]
+        return {"command": command, "cwd": ".", "env": {}, "report_path": _report_dir(active)}
+    command = ["cmd", "/c", raw] if os.name == "nt" else ["sh", "-c", raw]
+    return {"command": command, "cwd": ".", "env": {}, "report_path": None}
+
+
+def _supports_cwd(runner: Any) -> bool:
+    try:
+        params = inspect.signature(runner.run_command).parameters
+    except (TypeError, ValueError, AttributeError):
+        return True
+    return "cwd" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 async def run_task_gate(
     workspace: Path,
     runtime_contract: dict[str, Any],
@@ -94,6 +343,8 @@ async def run_task_gate(
     executor=None,
     approval_handler=None,
     task_id: str = "",
+    env: dict[str, str] | None = None,
+    target_paths: Sequence[str] | None = None,
 ) -> TaskGateResult:
     """Kiểm tra global_runtime_contract.test_command trong workspace; không auto-escalate."""
     if not config.run_test_command:
@@ -104,11 +355,13 @@ async def run_task_gate(
             summary="Task Gate disabled by config",
         )
 
+    root = Path(workspace).resolve()
     raw_command = str((runtime_contract or {}).get("test_command") or "")
     try:
-        argv = parse_test_command(raw_command)
+        planned = plan_test_steps(raw_command, root)
     except GateCommandError as exc:
         return TaskGateResult(passed=False, status="invalid_command", summary=str(exc))
+    argv = _display_command(planned)
 
     if approval_handler is not None:
         args_payload = {"task_id": task_id, "command": argv}
@@ -134,17 +387,65 @@ async def run_task_gate(
             )
 
     runner = executor or LocalExecutor(LocalExecutionPolicy(timeout_seconds=config.test_timeout_seconds))
-    outcome = await runner.run_command(Path(workspace), command=argv)
+    can_cwd = _supports_cwd(runner)
+    stdout_parts, stderr_parts = [], []
+    skipped_dirs: list[str] = []
+    executed = 0
+    status, exit_code, outcome = "completed", 0, {}
+    failed_index = 0
+    for index, (cwd, step) in enumerate(planned, start=1):  # như `&&`: dừng ở bước đầu tiên không thành công
+        sub = _step_subdir(cwd, step)
+        if sub is not None and not (root / sub).is_dir():
+            if len(planned) > 1 and not _path_matches_target(sub, target_paths):
+                skipped_dirs.append(sub)
+                stdout_parts.append(
+                    f"[bước {index}/{len(planned)}] (bỏ qua: thư mục '{sub}' chưa tồn tại trong workspace)"
+                )
+                continue
+            status, exit_code = "error", None
+            outcome = {"summary": f"Thư mục kiểm thử không tồn tại trong workspace: {sub}"}
+            failed_index = index
+            stdout_parts.append(f"[bước {index}/{len(planned)}] (cwd={cwd}) {' '.join(step)}")
+            break
+
+        run_kwargs: dict[str, Any] = {"command": step, "env": env or None}
+        if can_cwd and cwd != ".":
+            run_kwargs["cwd"] = cwd
+        elif cwd != ".":
+            # Executor mock cũ không nhận `cwd`: truyền thư mục đích trực tiếp.
+            outcome = await runner.run_command(root / cwd, **run_kwargs)
+            run_kwargs = {}
+        if run_kwargs:
+            outcome = await runner.run_command(root, **run_kwargs)
+        executed += 1
+        cwd_note = f" (cwd={cwd})" if cwd != "." else ""
+        label = f"[bước {index}/{len(planned)}]{cwd_note} {' '.join(step)}"
+        stdout_parts.append(f"{label}\n{outcome.get('stdout') or ''}")
+        if outcome.get("stderr"):
+            stderr_parts.append(f"{label}\n{outcome.get('stderr')}")
+        status = str(outcome.get("status") or "error")
+        exit_code = outcome.get("exit_code")
+        if status != "completed" or exit_code != 0:
+            failed_index = index
+            break
+
     limit = config.max_output_tail_chars
-    stdout_tail = str(outcome.get("stdout") or "")[-limit:]
-    stderr_tail = str(outcome.get("stderr") or "")[-limit:]
-    status = str(outcome.get("status") or "error")
-    exit_code = outcome.get("exit_code")
-    passed = status == "completed" and exit_code == 0
-    if passed:
-        summary = f"Task Gate passed (exit 0): {' '.join(argv)}"
+    stdout_tail = "\n".join(stdout_parts)[-limit:]
+    stderr_tail = "\n".join(stderr_parts)[-limit:]
+    if executed == 0 and status == "completed":
+        passed = False
+        status = "error"
+        exit_code = None
+        summary = f"Task Gate failed: không có thư mục kiểm thử nào tồn tại ({', '.join(skipped_dirs)})"
     else:
-        summary = f"Task Gate failed (status={status}, exit_code={exit_code}): {outcome.get('summary') or ''}".strip()
+        passed = status == "completed" and exit_code == 0
+        if passed and skipped_dirs:
+            summary = f"Task Gate passed (exit 0; bỏ qua thư mục chưa tạo: {', '.join(skipped_dirs)}): {' '.join(argv)}"
+        elif passed:
+            summary = f"Task Gate passed (exit 0): {' '.join(argv)}"
+        else:
+            summary = (f"Task Gate failed at step {failed_index or len(planned)}/{len(planned)} "
+                       f"(status={status}, exit_code={exit_code}): {outcome.get('summary') or ''}").strip()
 
     return TaskGateResult(
         passed=passed,

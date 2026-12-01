@@ -203,6 +203,8 @@ def _security(**changes):
     (_security(), "security NFRs exist: describe auth"),
     (sa_output(runtime_contract={**sa_output()["runtime_contract"], "env_vars": {"OPENAI_KEY": "sk-abcdefghijklmnop"}}),
      "env var OPENAI_KEY looks like a real secret"),
+    (sa_output(runtime_contract={**sa_output()["runtime_contract"], "runtime_versions": {"maven": "3.9.9"}}),
+     "pins exact patch version '3.9.9'"),
 ])
 def test_rule_violations_are_sent_back_then_fixed(tmp_path, bad, problem):
     artifacts = ready(tmp_path)

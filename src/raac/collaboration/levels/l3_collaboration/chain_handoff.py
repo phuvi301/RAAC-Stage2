@@ -2,7 +2,16 @@
 
 from copy import deepcopy
 
-from raac.common.report_context import compact_environment_report, compact_test_report
+from raac.common.report_context import clip_text, compact_environment_report, compact_test_report
+
+# Tiêu đề mục hợp đồng toàn cục trong requirement do orchestration dựng (raac.orchestration.context). Mục này được cắt
+# ra gửi thẳng cho các role không nhận requirement, để DM/API/CON không phụ thuộc việc Analyst có chép lại hay không.
+IMMUTABLE_CONTRACT_HEADING = "## Immutable Global Contract (READ-ONLY)"
+IMMUTABLE_CONTRACT_HEADINGS = (
+    IMMUTABLE_CONTRACT_HEADING,
+    "## Hợp đồng toàn cục (IMMUTABLE, chỉ đọc)",
+)
+CONTRACT_ROLES = {"Planner", "Coder", "Tester", "Reviewer"}
 
 SPEC_KEEP = {
     "Coder": ("product_goal", "non_functional_requirements", "out_of_scope", "assumptions", "open_questions"),
@@ -15,6 +24,36 @@ SPEC_NOTE = {
              "remains in the run artifact.",
     "Tester": "acceptance_criteria are verbatim in artifacts.ac_catalog. The full spec remains in the run artifact.",
 }
+
+
+def extract_immutable_contract(requirement) -> str | None:
+    """Mục hợp đồng toàn cục (tới tiêu đề `## ` kế tiếp) trong requirement markdown, None nếu không có."""
+    if not isinstance(requirement, str):
+        return None
+    for heading in IMMUTABLE_CONTRACT_HEADINGS:
+        start = requirement.find(heading)
+        if start >= 0:
+            end = requirement.find("\n## ", start + len(heading))
+            return requirement[start:end if end >= 0 else None].strip()
+    return None
+
+
+def previous_test_summary(report) -> dict | None:
+    """Tester chạy lại: chỉ test đã sinh và các ca fail/blocker của vòng trước, thay cho cả transcript."""
+    if not isinstance(report, dict):
+        return None
+    failed = [{"test": clip_text(str(item.get("test", "")), 300), "status": item.get("status"),
+               "details": clip_text(str(item.get("details", "")), 400)}
+              for item in report.get("results") or [] if isinstance(item, dict)
+              and item.get("status") in {"failed", "error"}][:10]
+    return {key: value for key, value in {
+        "status": report.get("status"), "verdict": report.get("verdict"),
+        "generated_tests": report.get("generated_tests"),
+        "failed_results": failed,
+        "failed_runtime_checks": [item for item in report.get("runtime_test_results") or []
+                                  if isinstance(item, dict) and item.get("status") in {"failed", "error"}][:10],
+        "blocking_issues": report.get("blocking_issues"),
+    }.items() if value not in (None, [], "")}
 
 
 def _select_task_input(request, *, role=None):
@@ -49,6 +88,12 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
     result = deepcopy(request) if keep_requirement else _select_task_input(request, role=role)
     incoming = result.get("incoming_message")
     artifacts = result.get("artifacts", {})
+    contract = extract_immutable_contract(request.get("requirement"))
+    if contract and role in CONTRACT_ROLES and isinstance(artifacts, dict):
+        artifacts["immutable_contract"] = contract
+        if role == "Reviewer" and not keep_requirement and isinstance(artifacts.get("spec"), dict):
+            # Reviewer đối chiếu với spec + AC + hợp đồng; không gửi lại cả requirement.
+            result.pop("requirement", None)
     if isinstance(incoming, dict):
         for key, value in list(incoming.items()):
             if key == "from":

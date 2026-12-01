@@ -166,3 +166,21 @@ class ProfileClientTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
         assert count == 1
+
+
+def test_with_role_overrides_creates_per_role_profiles_without_mutating_base():
+    base = LLMConfig(model="base-model", temperature=0.1, max_tokens=4096)
+    updated, refs = base.with_role_overrides({"coder": "code-model", "analyst": "fast-model", "planner": "  "})
+    assert base.profiles == {}
+    assert refs == {"coder": "override_coder", "analyst": "override_analyst"}
+    resolved = updated.resolve_role_models({
+        "analyst": refs.get("analyst", "default"),
+        "planner": refs.get("planner", "default"),
+        "coder": refs.get("coder", "default"),
+    })
+    assert resolved["analyst"].model == "fast-model"
+    assert resolved["planner"].model == "base-model"
+    assert resolved["coder"].model == "code-model"
+    assert resolved["coder"].temperature == 0.1 and resolved["coder"].max_tokens == 4096
+    with pytest.raises(ValueError, match="Invalid role id"):
+        base.with_role_overrides({"../bad": "m"})

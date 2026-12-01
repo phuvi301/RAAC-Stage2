@@ -4,9 +4,12 @@
   clarify luôn chạy được.
 - approve(flow): ghi sha256 của file được duyệt (artifacts.APPROVED_FILE) + thời điểm.
 - invalidate_from(flow): chạy lại/revise một flow thì flow đó về nháp và các flow sau mất duyệt.
+- Duyệt flow cuối (project_manager) mà workspace chưa có .git thì git init (ensure_git_repo): MAS chỉ
+  áp .gitignore (bỏ target/, node_modules/...) khi workspace là repo git.
 """
 
 import hashlib
+import subprocess
 from datetime import datetime, timezone
 
 from .artifacts import APPROVED_FILE, FLOWS, Artifacts
@@ -50,7 +53,22 @@ def approve(artifacts: Artifacts, flow: str) -> str:
     approvals = artifacts.read_json("approvals.json") or {}
     approvals[flow] = {"sha256": digest, "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     artifacts.write_json("approvals.json", approvals)
+    if flow == FLOWS[-1]:
+        ensure_git_repo(artifacts.workspace)
     return digest
+
+
+def ensure_git_repo(workspace) -> bool:
+    """git init workspace nếu chưa có .git (chỉ tạo repo rỗng, không commit). True nếu vừa tạo.
+    Máy không có git hoặc git lỗi thì bỏ qua: không chặn việc duyệt."""
+    if (workspace / ".git").exists():
+        return False
+    try:
+        done = subprocess.run(["git", "init", "-q", str(workspace)], capture_output=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
 
 
 def invalidate_from(artifacts: Artifacts, flow: str) -> None:

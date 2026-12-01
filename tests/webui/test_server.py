@@ -1,6 +1,7 @@
 """raac.webui: API cục bộ (Host, chỉ nhận JSON), chạy flow/MAS nền với runtime và MAS giả, duyệt lệnh qua web."""
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -257,3 +258,143 @@ def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatc
     assert "pw" not in client.get("/api/env").text.replace("DB_PASSWORD", "")
     client.post("/api/micro/run", json={"task": "T1", "level": "L2", "gate": False})
     assert wait_job(client)["status"] == "done"
+
+
+def test_manual_l3_topology_and_context_compaction_toggle(server, tmp_path):
+    seen = []
+
+    class InspectMas(FakeMas):
+        async def __call__(self, ws, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+            seen.append((level, topology, kwargs.get("hub"), kwargs.get("context_enabled")))
+            return await super().__call__(ws, requirement, topology, approval_handler, level=level, **kwargs)
+    client = server(WebState(plan_workspace(tmp_path), mas=InspectMas(), run_ra=fake_ra))
+    assert isinstance(client.get("/api/tasks").json()["context_compaction"], bool)
+    assert "Topology phải là" in client.post("/api/micro/run", json={"task": "T1", "level": "L3",
+                                                                     "topology": "ring"}).json()["error"]
+    client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False, "context": False})
+    assert wait_job(client)["status"] == "done"
+    client.post("/api/micro/run", json={"task": "T2", "level": "L3", "topology": "star", "gate": False, "context": True})
+    assert wait_job(client)["status"] == "done"
+    assert seen == [("L3", "chain", None, False), ("L3", "star", "llm", True)]
+
+
+def test_rerun_gate_button_and_endpoint_after_gate_failure(server, tmp_path):
+    ws = plan_workspace(tmp_path)
+    flag = ws / "ok.flag"
+    tasks_path = ws / ".raac/pre_executor/tasks.json"
+    tasks_data = json.loads(tasks_path.read_text(encoding="utf-8"))
+    tasks_data["global_runtime_contract"]["test_command"] = (
+        f'"{sys.executable}" -c "import pathlib, sys; sys.exit(0 if pathlib.Path(\'ok.flag\').exists() else 1)"'
+    )
+    tasks_path.write_text(json.dumps(tasks_data), encoding="utf-8")
+    from raac.pre_executor import gate as pe_gate
+    pe_gate.approve(Artifacts(ws), "project_manager")
+
+    client = server(WebState(ws, mas=FakeMas(), run_ra=fake_ra))
+    client.post("/api/micro/run", json={"task": "T1", "level": "L1", "gate": True, "approve": "all"})
+    job = wait_job(client)
+    assert job["status"] == "done" and job["result"]["status"] == "failed"
+    row = next(t for t in client.get("/api/tasks").json()["tasks"] if t["id"] == "T1")
+    assert row["micro"]["gate_retry"] is True and row["micro"]["error"]
+
+    flag.write_text("1", encoding="utf-8")
+    client.post("/api/orch/gate", json={"task": "T1", "approve": "all"})
+    gate_job = wait_job(client)
+    assert gate_job["status"] == "done" and gate_job["result"]["status"] == "passed"
+    row_after = next(t for t in client.get("/api/tasks").json()["tasks"] if t["id"] == "T1")
+    assert row_after["micro"]["status"] == "passed" and row_after["micro"]["gate_retry"] is False
+
+
+def test_models_api_persists_per_component_overrides_and_forwards_to_macro_ra_and_mas(server, tmp_path):
+    ws = plan_workspace(tmp_path)
+    Artifacts(ws).save_request("demo request")
+    seen_runtime = []
+    seen_ra = []
+    seen_mas = []
+
+    async def recording_runtime(workspace, req, flow, *, model=None, **kwargs):
+        seen_runtime.append((flow, model))
+        raise RuntimeError("stop-after-model-check")
+
+    async def recording_ra(workspace, task_id, *, model=None, **kwargs):
+        seen_ra.append((task_id, model))
+        await fake_ra(workspace, task_id)
+
+    class RecordingMas(FakeMas):
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+            seen_mas.append((kwargs.get("model"), kwargs.get("role_models")))
+            return await super().__call__(workspace, requirement, topology, approval_handler, level=level, **kwargs)
+
+    state = WebState(ws, mas=RecordingMas(), open_runtime=recording_runtime, run_ra=recording_ra,
+                     list_models=lambda: ["cc/claude-opus-5-5", "ds/deepseek-v4-pro"])
+    client = server(state)
+
+    # 1. GET /api/models & /api/models/available
+    initial = client.get("/api/models").json()
+    assert initial["custom_count"] == 0 and initial["overrides"] == {}
+    avail = client.get("/api/models/available").json()
+    assert avail["error"] is None and avail["models"] == ["cc/claude-opus-5-5", "ds/deepseek-v4-pro"]
+
+    # 2. Validate bad key
+    assert client.post("/api/models", json={"overrides": {"unknown_role": "x"}}).status_code == 400
+
+    # 3. Save per-component overrides -> persisted to .raac/webui_models.json
+    saved = client.post("/api/models", json={"overrides": {
+        "default": "ds/deepseek-v4-pro",
+        "business_analyst": "cc/claude-opus-5-5",
+        "requirement_analyzer": "ds/deepseek-v4.1-flash",
+        "coder": "cx/gpt-6-astra",
+        "reviewer": "cc/claude-opus-5-5",
+    }}).json()
+    assert saved["custom_count"] == 5
+    assert saved["effective"]["clarifier"] == "ds/deepseek-v4-pro"  # kế thừa default
+    assert saved["effective"]["business_analyst"] == "cc/claude-opus-5-5"
+    assert saved["effective"]["coder"] == "cx/gpt-6-astra"
+    assert (ws / ".raac/webui_models.json").is_file()
+    assert client.get("/api/overview").json()["models"]["custom_count"] == 5
+
+    # 4. Macro flow receives its specific override
+    assert client.post("/api/flow/run", json={"flow": "business_analyst", "note": "sửa chút"}).status_code == 200
+    wait_job(client)
+    assert seen_runtime[-1] == ("business_analyst", "cc/claude-opus-5-5")
+
+    # 5. Direct RA analyze receives requirement_analyzer override
+    assert client.post("/api/ra/analyze", json={"task": "T1"}).status_code == 200
+    wait_job(client)
+    assert seen_runtime[-1] == ("analyze", "ds/deepseek-v4.1-flash")
+
+    # 6. Orchestration/MAS receives default model, ra_model, and per-role role_models
+    assert client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False}).status_code == 200
+    assert wait_job(client)["status"] == "done"
+    assert seen_ra[-1] == ("T1", "ds/deepseek-v4.1-flash")
+    assert seen_mas[-1] == ("ds/deepseek-v4-pro", {"coder": "cx/gpt-6-astra", "reviewer": "cc/claude-opus-5-5"})
+
+    # 7. Reloading state from same workspace restores overrides; reset clears file
+    reloaded = WebState(ws)
+    assert reloaded.models_status()["overrides"]["coder"] == "cx/gpt-6-astra"
+    reset = client.post("/api/models", json={"reset": True}).json()
+    assert reset["custom_count"] == 0 and not (ws / ".raac/webui_models.json").exists()
+
+
+def test_mas_context_endpoint_returns_live_turns_and_validates_params(server, tmp_path, monkeypatch):
+    from raac.webui import server as srv_mod
+
+    monkeypatch.setattr(srv_mod, "RESULTS", tmp_path)
+    run_dir = tmp_path / "chain-livectx"
+    run_dir.mkdir()
+    (run_dir / "llm.jsonl").write_text("\n".join([
+        json.dumps({"event": "llm_request", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+                    "round": 1, "turn": 1, "request": {"model": "m1", "messages": [
+                        {"role": "system", "content": "S"}, {"role": "user", "content": "U"}]}}),
+        json.dumps({"event": "llm_call", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+                    "round": 1, "turn": 1, "status": 200, "usage": {"prompt_tokens": 50, "completion_tokens": 10}}),
+    ]) + "\n", encoding="utf-8")
+
+    client = server(WebState(None))
+    assert client.get("/api/mas_context", params={"run_id": "chain-livectx", "agent": "../x"}).status_code == 400
+    assert client.get("/api/mas_context", params={"run_id": "chain-livectx", "agent": "coder", "turn": "abc"}).status_code == 400
+    resp = client.get("/api/mas_context", params={"run_id": "chain-livectx", "agent": "coder"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["turn_count"] == 1 and body["turns"][0]["prompt_tokens"] == 50
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]

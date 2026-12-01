@@ -1,6 +1,7 @@
 """Central 9router settings; secrets come from the process environment only."""
 
 import os
+import re
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -80,6 +81,26 @@ class LLMConfig(BaseModel):
         if errors:
             raise ValueError("Invalid role models: " + "; ".join(errors))
         return resolved
+
+    def with_role_overrides(self, role_models: dict[str, str] | None) -> tuple["LLMConfig", dict[str, str]]:
+        """Trả bản sao LLMConfig bổ sung profile tạm `override_<role_id>` cho các role có model riêng và map
+        `{role_id: profile_ref}` để truyền vào AgentRunner. Không sửa đối tượng config gốc."""
+        cleaned = {
+            str(role_id).strip(): str(model_id).strip()
+            for role_id, model_id in (role_models or {}).items()
+            if str(role_id).strip() and str(model_id or "").strip()
+        }
+        if not cleaned:
+            return self, {}
+        profiles = dict(self.profiles)
+        refs: dict[str, str] = {}
+        for role_id, model_id in cleaned.items():
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", role_id):
+                raise ValueError(f"Invalid role id for model override: {role_id!r}")
+            ref = f"override_{role_id}"
+            profiles[ref] = ModelProfile(model=model_id)
+            refs[role_id] = ref
+        return self.model_copy(update={"profiles": profiles}), refs
 
 
 def load_dotenv(path: Path) -> None:
