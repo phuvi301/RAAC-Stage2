@@ -403,7 +403,8 @@ class ChainNodes:
         output, failure, events = await self._call(
             state, "reviewer", "Reviewer",
             {"from": "Tester", "content": state["test_report"]},
-            {key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "test_report", "coder_evidence", "coder_summary")},
+            {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "test_report", "coder_evidence", "coder_summary")},
+             **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
         if failure:
             return failure

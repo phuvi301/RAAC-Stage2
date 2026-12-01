@@ -22,7 +22,8 @@ class JobBusy(RuntimeError):
 class Job:
     def __init__(self, kind: str, label: str):
         self.id, self.kind, self.label = uuid.uuid4().hex[:10], kind, label
-        self.status = "running"  # running | done | failed
+        self.status = "running"  # running | done | failed | cancelled
+        self.cancel_requested = False
         self.lines: list[str] = []
         self.approvals: dict[str, dict] = {}  # id -> {request, future}
         self.result = None
@@ -31,6 +32,7 @@ class Job:
         self.started = time.time()
         self.finished = None
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.task: asyncio.Task | None = None
         self.lock = threading.Lock()
 
     def log(self, text: str) -> None:
@@ -71,9 +73,33 @@ class Job:
         self.loop.call_soon_threadsafe(lambda: item["future"].done() or item["future"].set_result(approved))
         return True
 
+    def cancel(self) -> bool:
+        """Yêu cầu hủy coroutine đang chạy (gửi CancelledError vào asyncio Task và nhả mọi approval đang treo)."""
+        with self.lock:
+            if self.status != "running":
+                return False
+            self.cancel_requested = True
+            loop = self.loop
+            task = self.task
+            pending = [item["future"] for item in self.approvals.values()]
+        self.log("⏹ Đang dừng theo yêu cầu người dùng...")
+        if loop is not None and not loop.is_closed():
+            def _abort():
+                for fut in pending:
+                    if not fut.done():
+                        fut.cancel()
+                if task is not None and not task.done():
+                    task.cancel()
+            try:
+                loop.call_soon_threadsafe(_abort)
+            except RuntimeError:
+                pass
+        return True
+
     def snapshot(self, since: int = 0) -> dict:
         with self.lock:
             return {"id": self.id, "kind": self.kind, "label": self.label, "status": self.status,
+                    "cancel_requested": self.cancel_requested,
                     "lines": self.lines[since:], "line_count": len(self.lines),
                     "approvals": [{"id": key, "request": item["request"]} for key, item in self.approvals.items()],
                     "result": self.result, "error": self.error, "meta": self.meta,
@@ -85,6 +111,15 @@ class JobRunner:
         self.current: Job | None = None
         self.lock = threading.Lock()
 
+    def stop(self) -> dict | None:
+        """Dừng việc đang chạy nếu có; trả snapshot mới nhất hoặc None nếu không có việc nào đang chạy."""
+        with self.lock:
+            job = self.current
+        if job is None or job.status != "running":
+            return None
+        job.cancel()
+        return job.snapshot()
+
     def start(self, kind: str, label: str, work) -> Job:
         """work(job) -> coroutine. Ném JobBusy nếu đang có việc khác chạy."""
         with self.lock:
@@ -95,10 +130,25 @@ class JobRunner:
 
         def target():
             loop = asyncio.new_event_loop()
-            job.loop = loop
+            asyncio.set_event_loop(loop)
+            with job.lock:
+                job.loop = loop
             try:
-                job.result = loop.run_until_complete(work(job))
+                async def _runner():
+                    task = asyncio.current_task()
+                    with job.lock:
+                        job.task = task
+                        already_cancelled = job.cancel_requested
+                    if already_cancelled:
+                        raise asyncio.CancelledError
+                    return await work(job)
+
+                job.result = loop.run_until_complete(_runner())
                 job.status = "done"
+            except asyncio.CancelledError:
+                job.error = "Đã dừng theo yêu cầu người dùng"
+                job.status = "cancelled"
+                job.log("⏹ Đã dừng.")
             except Exception as exc:  # noqa: BLE001 -- hiện lỗi trên web, kết quả trước đó đã lưu
                 job.error = f"{type(exc).__name__}: {exc}" if not isinstance(exc, ValueError) else str(exc)
                 job.status = "failed"
@@ -106,7 +156,8 @@ class JobRunner:
             finally:
                 job.finished = time.time()
                 for item in list(job.approvals.values()):  # không để future treo
-                    loop.call_soon_threadsafe(lambda f=item["future"]: f.done() or f.set_result(False))
+                    if not item["future"].done():
+                        item["future"].set_result(False)
                 loop.close()
 
         threading.Thread(target=target, name=f"raac-webui-{job.id}", daemon=True).start()

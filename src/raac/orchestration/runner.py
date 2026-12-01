@@ -218,6 +218,13 @@ async def _execute_task(
 
     mas_record: dict[str, Any] = {}
     gate_res: TaskGateResult | None = None
+    started_run_id: list[str] = []
+
+    def _capture_run(info: dict) -> None:
+        rid = info.get("run_id") if isinstance(info, dict) else None
+        if rid:
+            started_run_id.append(str(rid))
+
     before_digests = workspace_digests(workspace)
     mas_extra = _accepted_kwargs(mas_fn, {
         "test_spec": mas_test_spec(
@@ -226,6 +233,7 @@ async def _execute_task(
         "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task),
+        "run_handler": _capture_run,
     })
     try:
         with envvars.exported(workspace, toolchain=resolved):
@@ -311,13 +319,14 @@ async def _execute_task(
         _emit(on_task_event, "task_passed", task_id=tid, level=decision.level, mas_run_id=rec.mas_run_id)
         return {"task_id": tid, "status": "passed", "mas_run_id": rec.mas_run_id, "decision": decision.model_dump()}
     except asyncio.CancelledError:
+        run_id = mas_record.get("run_id") or (started_run_id[-1] if started_run_id else None)
         rec.status = "failed"
-        rec.mas_run_id = mas_record.get("run_id") or rec.mas_run_id
+        rec.mas_run_id = run_id or rec.mas_run_id
         rec.error = "cancelled"
         rec.attempts.append(TaskAttempt(
             attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
             profile=decision.profile, decision=decision.model_dump(),
-            mas_run_id=mas_record.get("run_id"), mas_status="cancelled",
+            mas_run_id=run_id, mas_status="cancelled",
             mas_verdict=mas_record.get("verdict"),
             gate_result=gate_res.model_dump() if gate_res else None,
             usage=mas_record.get("usage"), error="cancelled", **attempt_extra,
@@ -328,13 +337,14 @@ async def _execute_task(
         raise
     except Exception as exc:
         err = f"{type(exc).__name__}: {exc}"
+        run_id = mas_record.get("run_id") or (started_run_id[-1] if started_run_id else None)
         rec.status = "failed"
-        rec.mas_run_id = mas_record.get("run_id") or rec.mas_run_id
+        rec.mas_run_id = run_id or rec.mas_run_id
         rec.error = err
         rec.attempts.append(TaskAttempt(
             attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
             profile=decision.profile, decision=decision.model_dump(),
-            mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status") or "error",
+            mas_run_id=run_id, mas_status=mas_record.get("status") or "error",
             mas_verdict=mas_record.get("verdict"),
             gate_result=gate_res.model_dump() if gate_res else None,
             usage=mas_record.get("usage"), error=err, **attempt_extra,
@@ -541,3 +551,476 @@ async def rerun_gate(
     store.save_state(state)
     _write_summary(root, store, state, pre)
     return {"task_id": task_id, "status": rec.status, "gate": gate_dict, "mas_run_id": attempt.mas_run_id}
+
+
+L3_RESUME_ORDER = ("analyst", "planner", "coder", "tester", "reviewer")
+
+
+def _load_source_run_artifacts(run_id: str, results_dir: Path) -> dict[str, Any]:
+    """Đọc dữ liệu các role đã hoàn tất của một run L3 từ result.json và/hoặc llm.jsonl (hỗ trợ cả run bị Stop)."""
+    import json
+
+    run_dir = Path(results_dir) / run_id
+    result_file = run_dir / "result.json"
+    log_file = run_dir / "llm.jsonl"
+    if not result_file.is_file() and not log_file.is_file():
+        raise ValueError(f"Không tìm thấy dữ liệu của run {run_id}")
+
+    data: dict[str, Any] = {
+        "level": None, "topology": None, "status": None, "verdict": None, "stop_reason": None,
+        "spec": None, "ac_catalog": None, "plan": None,
+        "patch": None, "patch_hash": None, "diff": "",
+        "coder_evidence": [], "coder_summary": None, "coder_report": None, "repository_changes": [],
+        "test_report": None, "review_report": None,
+        "completed_roles": set(), "last_started_role": None, "failed_role": None,
+    }
+    if result_file.is_file():
+        try:
+            raw = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = {}
+        if isinstance(raw, dict):
+            for key in ("level", "topology", "status", "verdict", "stop_reason", "spec", "ac_catalog", "plan",
+                        "patch", "patch_hash", "coder_evidence", "coder_summary", "coder_report",
+                        "repository_changes", "test_report", "review_report"):
+                if raw.get(key) is not None:
+                    data[key] = raw[key]
+            data["diff"] = str(raw.get("diff") or raw.get("patch") or "")
+            if data["spec"] is not None:
+                data["completed_roles"].add("analyst")
+            if data["plan"] is not None:
+                data["completed_roles"].add("planner")
+            if data["patch"] is not None or data["coder_summary"] is not None or data["coder_report"] is not None:
+                data["completed_roles"].add("coder")
+            if data["test_report"] is not None:
+                data["completed_roles"].add("tester")
+            if data["review_report"] is not None:
+                data["completed_roles"].add("reviewer")
+            err_obj = raw.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("node"):
+                data["failed_role"] = str(err_obj["node"])
+
+    if log_file.is_file():
+        try:
+            with log_file.open("rb") as fh:
+                for raw_line in fh:
+                    if not (b'"run_started"' in raw_line or b'"agent_started"' in raw_line
+                            or b'"agent_completed"' in raw_line or b'"agent_failed"' in raw_line
+                            or b'"run_completed"' in raw_line or b'"run_cancelled"' in raw_line):
+                        continue
+                    try:
+                        ev = json.loads(raw_line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        continue
+                    kind = ev.get("event")
+                    if kind == "run_started":
+                        data["level"] = data["level"] or ev.get("level")
+                        dec = ev.get("decision") or {}
+                        data["topology"] = data["topology"] or dec.get("topology")
+                    elif kind == "agent_started":
+                        aid = ev.get("agent_id")
+                        if aid in L3_RESUME_ORDER:
+                            data["last_started_role"] = aid
+                    elif kind == "agent_failed":
+                        aid = ev.get("agent_id")
+                        if aid in L3_RESUME_ORDER:
+                            data["failed_role"] = aid
+                    elif kind == "agent_completed":
+                        aid = ev.get("agent_id")
+                        out = ev.get("output")
+                        if aid in L3_RESUME_ORDER:
+                            data["completed_roles"].add(aid)
+                            if data["last_started_role"] == aid:
+                                data["last_started_role"] = None
+                        if aid == "analyst" and isinstance(out, dict) and data["spec"] is None:
+                            data["spec"] = out
+                        elif aid == "planner" and isinstance(out, dict) and data["plan"] is None:
+                            data["plan"] = out
+                        elif aid == "coder" and out is not None:
+                            if data["coder_report"] is None and isinstance(out, dict):
+                                data["coder_report"] = out
+                            if data["coder_summary"] is None:
+                                data["coder_summary"] = (out.get("summary") if isinstance(out, dict)
+                                                         else str(out)[:400]) or "Coder completed in prior run"
+                        elif aid == "tester" and isinstance(out, dict) and data["test_report"] is None:
+                            data["test_report"] = out
+                        elif aid == "reviewer" and isinstance(out, dict) and data["review_report"] is None:
+                            data["review_report"] = out
+                    elif kind == "run_completed":
+                        data["status"] = data["status"] or ev.get("status")
+                        data["stop_reason"] = data["stop_reason"] or ev.get("stop_reason")
+                    elif kind == "run_cancelled":
+                        data["status"] = data["status"] or "cancelled"
+        except OSError:
+            pass
+    return data
+
+
+def inspect_l3_resume_options(run_id: str, *, results_dir: Path | None = None) -> dict[str, Any]:
+    """Liệt kê các role có đủ đầu vào để chạy tiếp/chạy lại từ run L3 và đề xuất role chạy tiếp hợp lý nhất."""
+    base = Path(results_dir) if results_dir is not None else (PROJECT / "results")
+    try:
+        data = _load_source_run_artifacts(run_id, base)
+    except ValueError:
+        return {"resumable_roles": [], "recommended_resume": None}
+    if data.get("level") and data["level"] != "L3":
+        return {"resumable_roles": [], "recommended_resume": None}
+
+    has_spec = data["spec"] is not None
+    has_plan = has_spec and data["plan"] is not None
+    has_code = has_plan and ("coder" in data["completed_roles"] or data["patch"] is not None or data["coder_summary"] is not None)
+    has_test = has_code and data["test_report"] is not None
+
+    resumable = ["analyst"]
+    if has_spec:
+        resumable.append("planner")
+    if has_plan:
+        resumable.append("coder")
+    if has_code:
+        resumable.append("tester")
+    if has_test:
+        resumable.append("reviewer")
+
+    recommended: str | None = None
+    status = data.get("status")
+    review_rep = data.get("review_report") if isinstance(data.get("review_report"), dict) else {}
+    rejected = (
+        data.get("verdict") == "REJECT"
+        or review_rep.get("verdict") == "REJECT"
+        or (review_rep.get("decision") not in (None, "approve"))
+    )
+    if status != "completed" or rejected:
+        test_rep = data.get("test_report") or {}
+        if data.get("stop_reason") == "test_execution_error" and test_rep.get("failure_scope") == "product" and "coder" in resumable:
+            recommended = "coder"
+        elif data.get("last_started_role") in resumable:
+            recommended = data["last_started_role"]
+        elif data.get("failed_role") in resumable:
+            recommended = data["failed_role"]
+        elif rejected and "coder" in resumable:
+            recommended = "coder"
+        else:
+            for role in L3_RESUME_ORDER:
+                if role in resumable and role not in data["completed_roles"]:
+                    recommended = role
+                    break
+            if recommended is None and "tester" in resumable:
+                recommended = "tester"
+    return {"resumable_roles": resumable, "recommended_resume": recommended}
+
+
+def extract_l3_resume_state(
+    run_id: str,
+    entry_node: str,
+    *,
+    results_dir: Path | None = None,
+    task: dict[str, Any] | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Tạo gói `resume_from` cho `mas_cli.run_local` để bắt đầu đồ thị L3 tại `entry_node`."""
+    from raac.collaboration.levels.l3_collaboration.chain_state import execution_report
+
+    if entry_node not in L3_RESUME_ORDER:
+        raise ValueError(f"Role không hợp lệ để chạy lại/chạy tiếp: {entry_node!r} (chọn: {', '.join(L3_RESUME_ORDER)})")
+    base = Path(results_dir) if results_dir is not None else (PROJECT / "results")
+    data = _load_source_run_artifacts(run_id, base)
+    if data.get("level") and data["level"] != "L3":
+        raise ValueError(f"Chỉ hỗ trợ chạy tiếp từng role cho run L3 (run {run_id} là {data['level']})")
+
+    idx = L3_RESUME_ORDER.index(entry_node)
+    state: dict[str, Any] = {}
+    if note and str(note).strip():
+        state["hub_note"] = str(note).strip()
+
+    if idx >= 1:  # planner, coder, tester, reviewer cần spec + ac_catalog
+        if data["spec"] is None:
+            raise ValueError(f"Run {run_id} chưa có đầu ra của Analyst (spec) nên chưa thể bắt đầu từ {entry_node}")
+        state["spec"] = data["spec"]
+        ac_catalog = data["ac_catalog"]
+        if not ac_catalog:
+            macro_acs = macro_acceptance_criteria(task) if task else []
+            if macro_acs:
+                ac_catalog = {item["id"]: item["description"] for item in macro_acs}
+            else:
+                ac_catalog = {f"AC{i}": text for i, text in enumerate(data["spec"].get("acceptance_criteria") or [], 1)}
+        state["ac_catalog"] = ac_catalog
+
+    if idx >= 2:  # coder, tester, reviewer cần plan
+        if data["plan"] is None:
+            raise ValueError(f"Run {run_id} chưa có đầu ra của Planner (plan) nên chưa thể bắt đầu từ {entry_node}")
+        state["plan"] = data["plan"]
+
+    if entry_node == "coder":
+        # Chạy lại Coder trên vòng mới (round_number=0 -> Coder vào round 1) nhưng giữ ngữ cảnh lỗi cũ nếu có.
+        state["round_number"] = 0
+        if data["patch"] is not None:
+            state["patch"] = data["patch"]
+        if data["patch_hash"] is not None:
+            state["patch_hash"] = data["patch_hash"]
+        if data["coder_report"] is not None:
+            state["coder_report"] = data["coder_report"]
+        if data["test_report"] is not None:
+            state["test_report"] = data["test_report"]
+        if data["review_report"] is not None:
+            state["review_feedback"] = data["review_report"]
+
+    if idx >= 3:  # tester, reviewer cần kết quả từ Coder
+        if "coder" not in data["completed_roles"] and data["patch"] is None and data["coder_summary"] is None:
+            raise ValueError(f"Run {run_id} chưa có đầu ra của Coder nên chưa thể bắt đầu từ {entry_node}")
+        state["round_number"] = 1
+        state["patch"] = data["patch"] if data["patch"] is not None else (data["diff"] or "")
+        if data["patch_hash"]:
+            state["patch_hash"] = data["patch_hash"]
+        state["coder_evidence"] = data["coder_evidence"] or []
+        state["coder_summary"] = data["coder_summary"] or "Code changes from prior run"
+        state["coder_report"] = data["coder_report"]
+        state["repository_changes"] = data["repository_changes"] or []
+
+    if idx >= 4:  # reviewer cần test_report hợp lệ của Tester
+        if data["test_report"] is None:
+            raise ValueError(f"Run {run_id} chưa có báo cáo Tester nên chưa thể bắt đầu từ reviewer")
+        tr = dict(data["test_report"])
+        if "patch_hash" not in tr or "status" not in tr or "tests_run" not in tr:
+            ph = state.get("patch_hash") or "resumed"
+            tr = execution_report(tr, {}, ph).model_dump()
+        state["test_report"] = tr
+        state["tests_passed"] = tr.get("status") == "passed" and tr.get("verdict") == "pass"
+        state["rounds_completed"] = 1
+
+    return {
+        "source_run_id": run_id,
+        "entry_node": entry_node,
+        "state": state,
+        "prior_diff": data["diff"] or (data["patch"] or ""),
+        "topology": data["topology"],
+    }
+
+
+async def resume_task_from_role(
+    workspace: Path,
+    task_id: str,
+    *,
+    source_run_id: str,
+    entry_node: str,
+    config: OrchestrationConfig | None = None,
+    config_path: Path | None = None,
+    topology: str | None = None,
+    hub_mode: str | None = None,
+    model: str | None = None,
+    role_models: Mapping[str, str] | None = None,
+    approval_handler=None,
+    auto_approve: bool = False,
+    event_handler=None,
+    on_task_event=None,
+    run_mas=None,
+    run_gate=None,
+    detect=None,
+    allow_missing_env: bool = False,
+    context_compaction: bool | None = None,
+    note: str | None = None,
+    results_dir: Path | None = None,
+    project: Path = PROJECT,
+) -> dict[str, Any]:
+    """Chạy tiếp hoặc chạy lại một task L3 bắt đầu từ `entry_node`, tái sử dụng đầu ra các role trước của `source_run_id`."""
+    from .controller import LevelDecision
+
+    root, cfg, pre, tasks_data, store, state = _prepare(
+        workspace, config=config, config_path=config_path, force_level=None,
+        project=project, enforce_provenance=False,
+    )
+    by_id = {str(item["id"]): item for item in tasks_data.get("tasks", [])}
+    if task_id not in by_id or task_id not in state.tasks:
+        raise ValueError(f"Không tìm thấy task {task_id} trong tasks.json")
+    task = by_id[task_id]
+    rec = state.tasks[task_id]
+
+    env_check = envvars.check(root)
+    if env_check["missing"] and not allow_missing_env:
+        raise MissingEnvError(root, env_check["missing"], env_check["required"])
+
+    resume_from = extract_l3_resume_state(
+        source_run_id, entry_node, results_dir=results_dir or (project / "results"), task=task, note=note,
+    )
+    effective_topology = topology or resume_from.get("topology") or (rec.decision or {}).get("topology") or "chain"
+    effective_hub = hub_mode or ((rec.decision or {}).get("hub_mode") if effective_topology == "star" else None)
+    effective_model = model or cfg.model or None
+
+    resolved = toolchains.resolve(tasks_data.get("global_runtime_contract") or {},
+                                  detect() if detect else toolchains.detect_all(max_age=60))
+    store.write_json("toolchain.json", resolved)
+
+    prompt_file = store.path(f"prompts/{task_id}.md")
+    if prompt_file.is_file():
+        prompt = prompt_file.read_text(encoding="utf-8")
+    else:
+        snap = snapshot_repo(root, task.get("target_paths") or [],
+                             max_tree_entries=cfg.snapshot.max_tree_entries,
+                             max_target_files=cfg.snapshot.max_target_files)
+        handoffs = store.load_handoffs(task.get("depends_on") or [])
+        ra_data = (RaArtifacts(root).read_json("requirement_profile.json") or {}).get("profiles", {})
+        profile_entry = ra_data.get(task_id)
+        decision_obj = decide(
+            (profile_entry or {}).get("profile") or rec.profile or [3, 3, 3, 3],
+            cfg.controller, force_level="L3", topology_override=effective_topology, hub_mode_override=effective_hub,
+        )
+        prompt = build_micro_prompt(
+            task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
+            decision=decision_obj, profile_entry=profile_entry, toolchain=resolved, env_check=env_check,
+        )
+        store.write_text(f"prompts/{task_id}.md", prompt)
+
+    decision_dict = dict(rec.decision or decide(
+        rec.profile or [3, 3, 3, 3], cfg.controller,
+        force_level="L3", topology_override=effective_topology, hub_mode_override=effective_hub,
+    ).model_dump())
+    decision_dict["level"] = "L3"
+    decision_dict["topology"] = effective_topology
+    decision_dict["hub_mode"] = effective_hub
+
+    attempt_extra = {
+        "toolchain": {tool: item.get("version") for tool, item in resolved["selected"].items()},
+        "env_vars": {"provided": sorted(env_check["provided"]), "missing": env_check["missing"]},
+    }
+    started_at = utc_now_iso()
+    attempt_no = len(rec.attempts) + 1
+    rec.status = "running"
+    rec.decision = decision_dict
+    rec.error = None
+    store.save_state(state)
+
+    _emit(on_task_event, "task_mas_started", task_id=task_id, level="L3", topology=effective_topology,
+          entry_node=entry_node, source_run_id=source_run_id)
+    effective_approval = approval_handler or (auto_approve_handler if auto_approve else None)
+    mas_fn = run_mas or mas_cli.run_local
+    gate_fn = run_gate or run_task_gate
+
+    mas_record: dict[str, Any] = {}
+    gate_res: TaskGateResult | None = None
+    started_run_id: list[str] = []
+
+    def _capture_run(info: dict) -> None:
+        rid = info.get("run_id") if isinstance(info, dict) else None
+        if rid:
+            started_run_id.append(str(rid))
+
+    before_digests = workspace_digests(root)
+    mas_extra = _accepted_kwargs(mas_fn, {
+        "test_spec": mas_test_spec(
+            tasks_data.get("global_runtime_contract"), root, target_paths=task.get("target_paths"),
+        ),
+        "context_enabled": context_compaction,
+        "role_models": dict(role_models) if role_models else None,
+        "acceptance_criteria": macro_acceptance_criteria(task),
+        "resume_from": resume_from,
+        "run_handler": _capture_run,
+    })
+    try:
+        with envvars.exported(root, toolchain=resolved):
+            mas_record = await mas_fn(
+                root, prompt, topology=effective_topology,
+                approval_handler=effective_approval, level="L3",
+                stream=bool(event_handler), event_handler=event_handler,
+                model=effective_model, hub=effective_hub, **mas_extra,
+            )
+        mas_ok = mas_record.get("status") == "completed" and mas_record.get("verdict") == "PASS"
+        if not mas_ok:
+            err = str(mas_record.get("stop_reason") or mas_record.get("status") or "mas_failed")
+            rec.status = "failed"
+            rec.mas_run_id = mas_record.get("run_id") or rec.mas_run_id
+            rec.error = err
+            rec.attempts.append(TaskAttempt(
+                attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
+                profile=rec.profile or decision_dict["profile"], decision=decision_dict,
+                mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
+                mas_verdict=mas_record.get("verdict"), gate_result=None,
+                usage=mas_record.get("usage"), error=err, **attempt_extra,
+            ))
+            store.save_state(state)
+            _write_summary(root, store, state, pre)
+            _emit(on_task_event, "task_failed", task_id=task_id, error=err, mas_run_id=rec.mas_run_id)
+            return {"task_id": task_id, "status": "failed", "error": err, "decision": decision_dict,
+                    "mas_run_id": rec.mas_run_id}
+
+        _emit(on_task_event, "task_gate_started", task_id=task_id)
+        gate_extra = _accepted_kwargs(gate_fn, {
+            "env": toolchains.environment(resolved, envvars.environment(root)),
+            "target_paths": task.get("target_paths"),
+        })
+        gate_res = await gate_fn(
+            root, tasks_data.get("global_runtime_contract") or {}, config=cfg.task_gate,
+            approval_handler=effective_approval, task_id=task_id, **gate_extra,
+        )
+        gate_dict = gate_res.model_dump()
+        rec.mas_run_id = mas_record.get("run_id")
+        rec.gate_result = gate_dict
+        if not gate_res.passed:
+            err = gate_res.summary or "task_gate_failed"
+            rec.status = "failed"
+            rec.error = err
+            rec.attempts.append(TaskAttempt(
+                attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
+                profile=rec.profile or decision_dict["profile"], decision=decision_dict,
+                mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
+                mas_verdict=mas_record.get("verdict"), gate_result=gate_dict,
+                usage=mas_record.get("usage"), error=err, **attempt_extra,
+            ))
+            store.save_state(state)
+            _write_summary(root, store, state, pre)
+            _emit(on_task_event, "task_failed", task_id=task_id, error=err, mas_run_id=rec.mas_run_id)
+            return {"task_id": task_id, "status": "failed", "error": err, "decision": decision_dict,
+                    "mas_run_id": rec.mas_run_id}
+
+        after_digests = workspace_digests(root)
+        note_obj = extract_handoff(
+            task, mas_record, LevelDecision.model_validate(decision_dict), gate_dict,
+            before_digests=before_digests, after_digests=after_digests,
+        )
+        store.save_handoff(note_obj)
+        rec.status = "passed"
+        rec.error = None
+        rec.attempts.append(TaskAttempt(
+            attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
+            profile=rec.profile or decision_dict["profile"], decision=decision_dict,
+            mas_run_id=mas_record.get("run_id"), mas_status=mas_record.get("status"),
+            mas_verdict=mas_record.get("verdict"), gate_result=gate_dict,
+            usage=mas_record.get("usage"), error=None, **attempt_extra,
+        ))
+        store.save_state(state)
+        _write_summary(root, store, state, pre)
+        _emit(on_task_event, "task_passed", task_id=task_id, level="L3", mas_run_id=rec.mas_run_id)
+        return {"task_id": task_id, "status": "passed", "mas_run_id": rec.mas_run_id, "decision": decision_dict}
+    except asyncio.CancelledError:
+        run_id = mas_record.get("run_id") or (started_run_id[-1] if started_run_id else None)
+        rec.status = "failed"
+        rec.mas_run_id = run_id or rec.mas_run_id
+        rec.error = "cancelled"
+        rec.attempts.append(TaskAttempt(
+            attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
+            profile=rec.profile or decision_dict["profile"], decision=decision_dict,
+            mas_run_id=run_id, mas_status="cancelled",
+            mas_verdict=mas_record.get("verdict"),
+            gate_result=gate_res.model_dump() if gate_res else None,
+            usage=mas_record.get("usage"), error="cancelled", **attempt_extra,
+        ))
+        store.save_state(state)
+        _write_summary(root, store, state, pre)
+        _emit(on_task_event, "task_failed", task_id=task_id, error="cancelled", mas_run_id=rec.mas_run_id)
+        raise
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+        run_id = mas_record.get("run_id") or (started_run_id[-1] if started_run_id else None)
+        rec.status = "failed"
+        rec.mas_run_id = run_id or rec.mas_run_id
+        rec.error = err
+        rec.attempts.append(TaskAttempt(
+            attempt=attempt_no, started_at=started_at, finished_at=utc_now_iso(),
+            profile=rec.profile or decision_dict["profile"], decision=decision_dict,
+            mas_run_id=run_id, mas_status=mas_record.get("status") or "error",
+            mas_verdict=mas_record.get("verdict"),
+            gate_result=gate_res.model_dump() if gate_res else None,
+            usage=mas_record.get("usage"), error=err, **attempt_extra,
+        ))
+        store.save_state(state)
+        _write_summary(root, store, state, pre)
+        _emit(on_task_event, "task_failed", task_id=task_id, error=err, mas_run_id=rec.mas_run_id)
+        raise

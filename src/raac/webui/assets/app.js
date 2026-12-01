@@ -15,7 +15,7 @@ const STATUS_LABEL = { clear: "rõ", partial: "một phần", missing: "thiếu"
 const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)", security: "Security (S)",
   architecture_impact: "Architecture impact (A)" };
 
-const app = { graphRun: null, overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
+const app = { graphRun: null, graphSnap: null, resumeNote: "", overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
   taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" } };
 
 // ---------------------------------------------------------------- tiện ích
@@ -476,17 +476,39 @@ function graphSvg(snap) {
   return svg;
 }
 
+const L3_ROLES = ["analyst", "planner", "coder", "tester", "reviewer"];
+const ROLE_LABEL = { analyst: "Analyst", planner: "Planner", coder: "Coder", tester: "Tester", reviewer: "Reviewer" };
+
+async function startResumeRole(taskId, runId, role, note = "") {
+  app.resumeNote = "";
+  const body = { task: taskId, run_id: runId, role, note: (note || "").trim(), ...app.runOptions };
+  await startJob("/api/orch/resume_role", body);
+}
+
 function graphCard(snap, { live }) {
+  app.graphSnap = snap;
   const t = snap.totals || {};
+  const canContinue = !live && !isRunning() && snap.task_id && snap.recommended_resume;
+  const stopPending = !!(app.job && app.job.cancel_requested);
+  const resumedNote = snap.resumed_from && snap.resumed_from.entry_node
+    ? `Chạy tiếp từ ${ROLE_LABEL[snap.resumed_from.entry_node] || snap.resumed_from.entry_node}`
+      + (snap.resumed_from.source_run_id ? ` (dùng lại dữ liệu từ ${snap.resumed_from.source_run_id})` : "")
+    : null;
   return h("div", { class: "card", id: "mas-graph" },
     h("div", { class: "row" }, h("h2", { style: "margin:0" }, `MAS ${snap.level || ""} · ${snap.topology}`),
       badge(RUN_STATUS[snap.status] || snap.status, { running: "running", completed: "passed", failed: "failed", cancelled: "failed" }[snap.status] || ""),
       h("span", { class: "muted" }, `${fmt(t.prompt_tokens)} token vào / ${fmt(t.completion_tokens)} ra · ${t.calls || 0} lượt gọi`),
       h("span", { class: "spacer" }),
+      live ? h("button", { class: "bad small", disabled: stopPending, onclick: stopJob }, stopPending ? "Đang dừng…" : "⏹ Dừng") : null,
+      canContinue ? h("button", { class: "small",
+        title: `Chạy tiếp task ${snap.task_id} từ ${ROLE_LABEL[snap.recommended_resume] || snap.recommended_resume}, dùng lại kết quả các role trước`,
+        onclick: () => startResumeRole(snap.task_id, snap.run_id, snap.recommended_resume) },
+        `▶ Chạy tiếp từ ${ROLE_LABEL[snap.recommended_resume] || snap.recommended_resume}`) : null,
       h("button", { class: "ghost small", onclick: () => openTrace(snap.run_id) }, "Trace đầy đủ"),
-      live ? null : h("button", { class: "ghost small", onclick: () => { app.graphRun = null; renderView(); } }, "Ẩn")),
+      live ? null : h("button", { class: "ghost small", onclick: () => { app.graphRun = null; app.graphSnap = null; renderView(); } }, "Ẩn")),
     h("div", { class: "graph-wrap" }, graphSvg(snap)),
-    h("div", { class: "muted", style: "font-size:12.5px" }, "Bấm vào một role để theo dõi context từng lượt, đầu vào và bản bàn giao của nó."),
+    h("div", { class: "muted", style: "font-size:12.5px" }, "Bấm vào một role để theo dõi context từng lượt, đầu vào, bản bàn giao hoặc chạy lại từ role đó."),
+    resumedNote ? h("div", { class: "muted", style: "font-size:12.5px" }, resumedNote) : null,
     snap.sequence && snap.sequence.length ? h("div", { class: "muted", style: "font-size:12.5px" },
       "Thứ tự chạy: ", snap.sequence.join(" → ")) : null,
     snap.stop_reason ? h("div", { class: "muted", style: "font-size:12.5px" }, `Lý do dừng: ${snap.stop_reason}`) : null);
@@ -717,6 +739,7 @@ function contextView(ctxData, runId, agent, role) {
 }
 
 async function openHandoff(runId, agent, role, { silent = false } = {}) {
+  if (app.handoffAgent !== agent) app.resumeNote = "";
   app.handoffAgent = agent; app.handoffRole = role;
   let panel = document.getElementById("handoff-panel");
   const graph = document.getElementById("mas-graph");
@@ -745,12 +768,34 @@ async function openHandoff(runId, agent, role, { silent = false } = {}) {
         : h("div", { class: "empty" }, `${role} chưa gửi request nào trong run này.`))
       : (list.length ? h("div", {}, [...list].map((item, i) => handoffView(item, i, list.length)).reverse())
         : h("div", { class: "empty" }, `${role} chưa bàn giao lần nào trong run này.`));
+  const snap = app.graphSnap && app.graphSnap.run_id === runId ? app.graphSnap : null;
+  let resumeBar = null;
+  if (!isRunning() && snap && snap.task_id && L3_ROLES.includes(agent)) {
+    const canResume = (snap.resumable_roles || []).includes(agent);
+    const noteInput = h("input", {
+      type: "text",
+      class: "role-resume-input",
+      placeholder: `Ghi chú bổ sung cho ${role} (tuỳ chọn)…`,
+      disabled: !canResume,
+      oninput: (e) => { app.resumeNote = e.target.value; },
+    });
+    noteInput.value = app.resumeNote || "";
+    const runBtn = h("button", {
+      class: "small",
+      disabled: !canResume,
+      title: canResume
+        ? `Chạy lại task ${snap.task_id} bắt đầu từ ${role}, tái sử dụng đầu ra các role trước trong ${runId}`
+        : `Chưa đủ đầu ra các role trước trong ${runId} để bắt đầu từ ${role}`,
+      onclick: () => startResumeRole(snap.task_id, runId, agent, noteInput.value),
+    }, `↻ Chạy lại từ ${role}`);
+    resumeBar = h("div", { class: "role-resume-bar" }, noteInput, runBtn);
+  }
   panel.replaceChildren(
     h("div", { class: "row" }, h("h2", { style: "margin:0" }, role), badge(`${turnCount} lượt gọi`, "accent"),
       h("span", { class: "spacer" }),
       h("button", { class: "ghost small", onclick: () => openHandoff(runId, agent, role, { silent: true }) }, "Tải lại"),
-      h("button", { class: "ghost small", onclick: () => { app.handoffAgent = null; app.contextTurn = null; app.lastContextSig = null; panel.remove(); } }, "Đóng")),
-    tabs, body);
+      h("button", { class: "ghost small", onclick: () => { app.handoffAgent = null; app.contextTurn = null; app.lastContextSig = null; app.resumeNote = ""; panel.remove(); } }, "Đóng")),
+    resumeBar, tabs, body);
   if (!silent) panel.scrollIntoView({ block: "nearest" });
 }
 
@@ -788,6 +833,18 @@ async function startJob(path, body) {
   renderView(); pollJob();
 }
 
+async function stopJob() {
+  const data = await act(() => api("/api/job/stop", {}));
+  if (!data) return;
+  app.job = data;
+  renderJob(data);
+  if (app.graphSnap && app.step === "tasks") {
+    const current = document.getElementById("mas-graph");
+    if (current) current.replaceWith(graphCard(app.graphSnap, { live: isRunning() }));
+  }
+  toast("Đã gửi yêu cầu dừng tác vụ…");
+}
+
 async function pollJob() {
   if (!app.job || pollJob.active) return;
   pollJob.active = true;
@@ -798,7 +855,10 @@ async function pollJob() {
       renderJob(data);
       if (data.status !== "running") {
         app.job = data;
-        toast(data.status === "done" ? `Xong: ${data.label}` : `Lỗi: ${data.error}`, 6000);
+        const msg = data.status === "done" ? `Xong: ${data.label}`
+          : data.status === "cancelled" ? `Đã dừng: ${data.label}`
+            : `Lỗi: ${data.error}`;
+        toast(msg, 6000);
         await refreshOverview(); renderView(); break;
       }
       app.job = data;
@@ -816,8 +876,14 @@ function renderJob(data) {
   const panel = document.getElementById("job");
   panel.hidden = app.jobHidden;
   document.getElementById("job-label").textContent = data.label;
-  const status = { running: "đang chạy", done: "xong", failed: "lỗi" }[data.status] || data.status;
+  const status = { running: "đang chạy", done: "xong", failed: "lỗi", cancelled: "đã dừng" }[data.status] || data.status;
   document.getElementById("job-status").textContent = `${status} · ${Math.round(data.elapsed)} giây`;
+  const stopBtn = document.getElementById("job-stop");
+  if (stopBtn) {
+    stopBtn.hidden = data.status !== "running";
+    stopBtn.disabled = !!data.cancel_requested;
+    stopBtn.textContent = data.cancel_requested ? "Đang dừng…" : "Dừng";
+  }
   const log = document.getElementById("job-log");
   if (data.lines.length) {
     const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
@@ -994,6 +1060,7 @@ document.getElementById("workspace-form").addEventListener("submit", (event) => 
 });
 document.getElementById("models-btn").addEventListener("click", openModelsModal);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModelsModal(); });
+document.getElementById("job-stop").addEventListener("click", stopJob);
 document.getElementById("job-close").addEventListener("click", () => { app.jobHidden = true; document.getElementById("job").hidden = true; });
 
 (async () => {

@@ -48,6 +48,7 @@ class MasLive:
         self.agents: dict[str, dict] = {}
         self.sequence: list[str] = []  # thứ tự role được kích hoạt
         self.status, self.stop_reason, self.started_at, self.updated_at = "running", None, None, None
+        self.resumed_from: dict | None = None
         self.totals = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
 
     def _agent(self, key: str) -> dict:
@@ -63,6 +64,17 @@ class MasLive:
             decision = event.get("decision") or {}
             self.level = self.level or event.get("level")
             self.topology = self.topology or decision.get("topology")
+        elif kind == "resumed_from_node":
+            entry = str(event.get("entry_node") or "").lower()
+            src = str(event.get("source_run_id") or "")
+            self.resumed_from = {"entry_node": entry, "source_run_id": src}
+            order = ("analyst", "planner", "coder", "tester", "reviewer")
+            if entry in order:
+                for prev in order[:order.index(entry)]:
+                    item = self._agent(prev)
+                    if item["status"] == "idle":
+                        item["status"] = "skipped"
+                        item["last"] = f"dùng lại ({src})" if src else "dùng lại"
         elif kind == "agent_started" and agent:
             item = self._agent(agent)
             item.update(status="running", runs=item["runs"] + 1, last="bắt đầu")
@@ -146,7 +158,8 @@ class MasLive:
                         or {"status": "idle", "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "runs": 0,
                             "last": "", "context": None})
         return {"run_id": self.path.parent.name, "level": self.level, "status": self.status,
-                "stop_reason": self.stop_reason, "started_at": self.started_at, "updated_at": self.updated_at,
+                "stop_reason": self.stop_reason, "resumed_from": self.resumed_from,
+                "started_at": self.started_at, "updated_at": self.updated_at,
                 "totals": self.totals, "sequence": self.sequence[-30:], **graph}
 
 

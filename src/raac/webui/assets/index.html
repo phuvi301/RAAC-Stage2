@@ -27,7 +27,10 @@
           <div id="job-label" class="job-label"></div>
           <div id="job-status" class="job-status"></div>
         </div>
-        <button id="job-close" class="ghost small" type="button" title="Ẩn">✕</button>
+        <div class="row" style="gap:6px">
+          <button id="job-stop" class="bad small" type="button" title="Dừng tác vụ đang chạy" hidden>Dừng</button>
+          <button id="job-close" class="ghost small" type="button" title="Ẩn">✕</button>
+        </div>
       </div>
       <div id="approvals"></div>
       <pre id="job-log" class="job-log"></pre>

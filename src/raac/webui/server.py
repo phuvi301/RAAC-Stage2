@@ -573,6 +573,8 @@ class WebState:
 
             def on_event(event: dict) -> None:
                 kind, tid = event.get("event"), event.get("task_id", "")
+                if tid:
+                    job.meta["task_id"] = tid
                 if kind == "task_ra_started":
                     job.log(f"[{tid}] Đang chấm Requirement Profile (C,T,S,A)...")
                 elif kind == "task_decided":
@@ -630,17 +632,100 @@ class WebState:
 
         async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=True,
                       event_handler=None, model=None, hub=None, test_spec=None, context_enabled=None,
-                      role_models=None, **_kwargs):
+                      role_models=None, acceptance_criteria=None, resume_from=None, run_handler=None, **_kwargs):
             def started(info):  # MAS báo run_id/log/topology ngay khi bắt đầu: web vẽ graph trực tiếp
                 job.meta["run"] = {key: info.get(key) for key in ("run_id", "level", "topology")}
+                if run_handler is not None:
+                    run_handler(info)
             return await mas_cli.run_local(
                 workspace, requirement, topology=topology,
                 approval_handler=approve_all if approve == "all" else (approval_handler or job.approve),
                 level=level, stream=True, event_handler=event_handler or job.on_trace,
                 run_handler=started, model=model, hub=hub, test_spec=test_spec,
                 context_enabled=context_enabled, role_models=role_models,
+                acceptance_criteria=acceptance_criteria, resume_from=resume_from,
             )
         return run
+
+    def stop_job(self) -> dict:
+        """Dừng việc nền đang chạy (hủy asyncio task + mở khóa hộp thoại duyệt nếu đang chờ)."""
+        snap = self.jobs.stop()
+        if snap is None:
+            raise ApiError("Không có tác vụ nào đang chạy", 400)
+        return snap
+
+    def start_resume_role(
+        self,
+        task_id: str,
+        run_id: str,
+        role: str,
+        approve: str,
+        gate_enabled: bool,
+        topology: str | None = None,
+        context_compaction: bool | None = None,
+        note: str | None = None,
+    ) -> dict:
+        """Chạy tiếp hoặc chạy lại một task L3 bắt đầu từ `role`, dùng lại đầu ra các role trước của `run_id`."""
+        workspace = self.workspace or self.artifacts().workspace
+        if not task_id:
+            raise ApiError("Thiếu mã task")
+        if role not in orch_runner.L3_RESUME_ORDER:
+            raise ApiError(f"Role phải là một trong {', '.join(orch_runner.L3_RESUME_ORDER)}")
+        if topology not in (None, *TOPOLOGIES):
+            raise ApiError(f"Topology phải là một trong {', '.join(TOPOLOGIES)}")
+        path = self._run_log(run_id)
+        results_dir = path.parent.parent
+        missing = envvars.check(workspace)["missing"]
+        if missing:
+            raise ApiError(f"Thiếu biến môi trường bắt buộc: {', '.join(missing)}. Điền ở khối Biến môi trường "
+                           "bắt buộc (trang task) rồi chạy lại.")
+        # Kiểm tra trước điều kiện tiên quyết của role để báo lỗi 400 ngay thay vì chết nền
+        orch_runner.extract_l3_resume_state(run_id, role, results_dir=results_dir)
+
+        default_model = self.model_overrides.get("default") or None
+        role_models = self._mas_role_overrides() or None
+        clean_note = (note or "").strip() or None
+        label = f"Chạy từ {role} · {task_id}"
+
+        async def work(job):
+            job.meta["task_id"] = task_id
+            model_note = []
+            if default_model:
+                model_note.append(f"default={default_model}")
+            if role_models:
+                model_note.extend(f"{k}={v}" for k, v in role_models.items())
+            job.log(f"▶ {label} (từ {run_id})"
+                    + (" · tự duyệt mọi lệnh" if approve == "all" else "")
+                    + ("" if context_compaction is None else
+                       f" · cắt bớt context: {'bật' if context_compaction else 'tắt'}")
+                    + (f" · model: {', '.join(model_note)}" if model_note else "")
+                    + (f" · ghi chú: {clean_note}" if clean_note else ""))
+            cfg = orch_cfg.load_config()
+            cfg.task_gate.run_test_command = gate_enabled
+            mas = self.mas or self._mas_runner(job, approve)
+
+            def on_event(event: dict) -> None:
+                kind, tid = event.get("event"), event.get("task_id", "")
+                if kind == "task_mas_started":
+                    job.log(f"[{tid}] Đang chạy tiếp L3 từ {event.get('entry_node')}...")
+                elif kind == "task_gate_started":
+                    job.log(f"[{tid}] Đang chạy Task Gate...")
+                elif kind == "task_passed":
+                    job.log(f"✔ PASSED {tid} ở L3 · run {event.get('mas_run_id')}")
+                elif kind == "task_failed":
+                    job.log(f"✖ FAILED {tid}: {event.get('error')}")
+
+            with envvars.exported(workspace):
+                return await orch_runner.resume_task_from_role(
+                    workspace, task_id, source_run_id=run_id, entry_node=role,
+                    config=cfg, topology=topology, model=default_model, role_models=role_models,
+                    auto_approve=(approve == "all"),
+                    approval_handler=None if approve == "all" else job.approve,
+                    event_handler=job.on_trace, on_task_event=on_event,
+                    run_mas=mas, context_compaction=context_compaction,
+                    note=clean_note, results_dir=results_dir, project=self.project,
+                )
+        return self.jobs.start("resume_role", label, work).snapshot()
 
     def start_gate(self, task_id: str, approve: str) -> dict:
         """Chạy lại riêng Task Gate cho task mà MAS đã PASS (vd. gate lỗi lệnh/môi trường), không chạy lại MAS."""
@@ -702,6 +787,18 @@ class WebState:
             raise ApiError(f"Không có log {path}", 404)
         return path
 
+    def _task_for_run(self, run_id: str) -> str | None:
+        if self.workspace:
+            state = OrchestrationArtifacts(self.workspace).load_state()
+            if state:
+                for tid, rec in state.tasks.items():
+                    if rec.mas_run_id == run_id or any(a.mas_run_id == run_id for a in rec.attempts):
+                        return tid
+        job = self.jobs.current
+        if job and (job.meta.get("run") or {}).get("run_id") == run_id:
+            return job.meta.get("task_id")
+        return None
+
     def mas_live(self, run_id: str) -> dict:
         """Graph role + token của một run MAS (đang chạy hoặc đã xong)."""
         path = self._run_log(run_id)
@@ -709,7 +806,15 @@ class WebState:
             meta = ((self.jobs.current.meta.get("run") if self.jobs.current else None) or {})
             self.live[run_id] = MasLive(path, meta.get("level") if meta.get("run_id") == run_id else None,
                                         meta.get("topology") if meta.get("run_id") == run_id else None)
-        return self.live[run_id].snapshot()
+        snap = self.live[run_id].snapshot()
+        snap["task_id"] = self._task_for_run(run_id)
+        try:
+            resume_info = orch_runner.inspect_l3_resume_options(run_id, results_dir=path.parent.parent)
+        except (ValueError, OSError):
+            resume_info = {"resumable_roles": [], "recommended_resume": None}
+        snap["resumable_roles"] = resume_info.get("resumable_roles", [])
+        snap["recommended_resume"] = resume_info.get("recommended_resume")
+        return snap
 
     def trace_url(self, run_id: str) -> dict:
         """Mở trace viewer của MAS (raac.common.trace_web) cho một run, trên cổng riêng."""
@@ -816,6 +921,17 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                 "/api/models": lambda: state.save_models(body.get("overrides"), reset=bool(body.get("reset"))),
                 "/api/orch/gate": lambda: state.start_gate(str(body.get("task", "")),
                                                            "all" if body.get("approve") == "all" else "ask"),
+                "/api/orch/resume_role": lambda: state.start_resume_role(
+                    str(body.get("task", "")),
+                    str(body.get("run_id", "")),
+                    str(body.get("role", "")),
+                    "all" if body.get("approve") == "all" else "ask",
+                    body.get("gate", True) is not False,
+                    str(body["topology"]) if body.get("topology") else None,
+                    None if body.get("context") is None else bool(body.get("context")),
+                    str(body.get("note", "")) or None,
+                ),
+                "/api/job/stop": lambda: state.stop_job(),
                 "/api/approval": lambda: {"ok": bool(state.jobs.current and state.jobs.current.answer(
                     str(body.get("id", "")), bool(body.get("approve"))))},
             }

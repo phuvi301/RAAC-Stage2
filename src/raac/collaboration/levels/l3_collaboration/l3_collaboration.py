@@ -73,13 +73,19 @@ def coordinate_chain(config: dict, *, max_rounds: int | None = None, topology: s
     )
 
 
-def build_collaboration_graph(decision: CoordinatorDecision, nodes, *, checkpointer=None):
+def build_collaboration_graph(
+    decision: CoordinatorDecision,
+    nodes,
+    *,
+    checkpointer=None,
+    entry_node: str | None = None,
+):
     """Dispatch only to implemented graph factories after the coordinator runs."""
     topology = get_topology(decision.topology)
     if decision.topology_version != topology.version:
         raise ValueError("Coordinator topology version does not match implementation")
     if decision.topology == "chain":
-        return build_chain_graph(nodes, checkpointer=checkpointer)
+        return build_chain_graph(nodes, checkpointer=checkpointer, entry_node=entry_node)
     if decision.topology in {"chain_review_loop", "star"}:
-        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology)
+        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology, entry_node=entry_node)
     raise ValueError(f"No graph factory for topology {decision.topology!r}")

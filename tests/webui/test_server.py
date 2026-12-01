@@ -398,3 +398,124 @@ def test_mas_context_endpoint_returns_live_turns_and_validates_params(server, tm
     body = resp.json()
     assert body["turn_count"] == 1 and body["turns"][0]["prompt_tokens"] == 50
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+def test_stop_job_cancels_running_job_and_records_run_id(server, tmp_path):
+    ws = plan_workspace(tmp_path)
+    started = threading.Event()
+
+    class BlockingMas:
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", run_handler=None, **_kwargs):
+            if run_handler:
+                run_handler({"run_id": "chain-stopped-1", "level": level, "topology": topology})
+            started.set()
+            if approval_handler:
+                await approval_handler({
+                    "invocation_id": "i1", "revision": 1, "operation_id": "o1", "arguments_hash": "h1",
+                    "role": "Tester", "tool": "run_tests", "arguments": {"command": "pytest"},
+                })
+            await asyncio.sleep(30)
+            return {"run_id": "chain-stopped-1", "status": "completed", "verdict": "PASS"}
+
+    client = server(WebState(ws, mas=BlockingMas(), run_ra=fake_ra))
+    # Idle -> 400
+    assert client.post("/api/job/stop", json={}).status_code == 400
+
+    assert client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain",
+                                               "approve": "ask", "gate": False}).status_code == 200
+    assert started.wait(timeout=5)
+    # Wait until approval is pending or job is clearly running inside MAS
+    for _ in range(50):
+        j = client.get("/api/job").json()
+        if j and j.get("approvals"):
+            break
+        time.sleep(0.02)
+
+    stop_resp = client.post("/api/job/stop", json={})
+    assert stop_resp.status_code == 200 and stop_resp.json()["cancel_requested"] is True
+    job = wait_job(client)
+    assert job["status"] == "cancelled"
+
+    tasks = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
+    assert tasks["T1"]["micro"]["status"] == "failed"
+    assert tasks["T1"]["micro"]["run_id"] == "chain-stopped-1"
+
+
+def test_mas_live_resume_metadata_and_resume_role_endpoint(server, tmp_path, monkeypatch):
+    from raac.orchestration.store import OrchestrationArtifacts, TaskAttempt, TaskRecord
+    from raac.webui import server as srv_mod
+
+    ws = plan_workspace(tmp_path / "ws")
+    results_dir = tmp_path / "results"
+    run_dir = results_dir / "chain-stopped-l3"
+    run_dir.mkdir(parents=True)
+    # Simulate an L3 run stopped mid-Tester (only llm.jsonl, NO result.json)
+    (run_dir / "llm.jsonl").write_text("\n".join([
+        json.dumps({"event": "run_started", "level": "L3", "decision": {"topology": "chain"}}),
+        json.dumps({"event": "agent_completed", "agent_id": "analyst", "output": {
+            "summary": "s", "acceptance_criteria": ["ac1"]}}),
+        json.dumps({"event": "agent_completed", "agent_id": "planner", "output": {
+            "summary": "p", "steps": ["step1"]}}),
+        json.dumps({"event": "agent_completed", "agent_id": "coder", "output": {
+            "summary": "c", "patch": "diff --git a/a.py b/a.py\n+ok\n", "evidence": ["e1"]}}),
+        json.dumps({"event": "agent_started", "agent_id": "tester"}),
+        json.dumps({"event": "run_cancelled", "stop_reason": "cancelled"}),
+    ]) + "\n", encoding="utf-8")
+    monkeypatch.setattr(srv_mod, "RESULTS", results_dir)
+
+    # Seed state.json linking T1 to chain-stopped-l3
+    from raac.orchestration import runner as orch_runner
+    _, _, _, _, store, state_obj = orch_runner._prepare(
+        ws, config=None, config_path=None, force_level=None, project=orch_runner.PROJECT, enforce_provenance=False,
+    )
+    state_obj.tasks["T1"].status = "failed"
+    state_obj.tasks["T1"].mas_run_id = "chain-stopped-l3"
+    state_obj.tasks["T1"].attempts.append(TaskAttempt(
+        attempt=1, started_at="2026-12-01T00:00:00Z", finished_at="2026-12-01T00:01:00Z",
+        profile=[2, 2, 2, 2], decision={"level": "L3", "topology": "chain", "profile": [2, 2, 2, 2]},
+        mas_run_id="chain-stopped-l3", mas_status="cancelled", error="cancelled",
+    ))
+    store.save_state(state_obj)
+
+    captured = []
+
+    class ResumeInspectMas(FakeMas):
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", resume_from=None, **kwargs):
+            captured.append((level, topology, resume_from))
+            return {"run_id": "chain-resumed-1", "status": "completed", "verdict": "PASS",
+                    "diff": "+++ b/a.py\n", "usage": {"prompt_tokens": 12, "completion_tokens": 3}}
+
+    client = server(WebState(ws, mas=ResumeInspectMas(), run_ra=fake_ra))
+
+    live = client.get("/api/mas_live", params={"run_id": "chain-stopped-l3"})
+    assert live.status_code == 200
+    snap = live.json()
+    assert snap["task_id"] == "T1"
+    assert snap["resumable_roles"] == ["analyst", "planner", "coder", "tester"]
+    assert snap["recommended_resume"] == "tester"
+
+    # Missing prerequisite (reviewer needs tester report) -> immediate 400
+    bad = client.post("/api/orch/resume_role", json={
+        "task": "T1", "run_id": "chain-stopped-l3", "role": "reviewer", "gate": False,
+    })
+    assert bad.status_code == 400 and "Tester" in bad.json()["error"]
+
+    # Valid resume from tester with user note
+    ok = client.post("/api/orch/resume_role", json={
+        "task": "T1", "run_id": "chain-stopped-l3", "role": "tester",
+        "gate": False, "note": "Chỉ chạy unit test",
+    })
+    assert ok.status_code == 200
+    job = wait_job(client)
+    assert job["status"] == "done" and job["result"]["status"] == "passed"
+    assert len(captured) == 1
+    lvl, topo, rf = captured[0]
+    assert lvl == "L3" and topo == "chain"
+    assert rf["entry_node"] == "tester" and rf["source_run_id"] == "chain-stopped-l3"
+    assert rf["state"]["spec"]["summary"] == "s"
+    assert rf["state"]["plan"]["summary"] == "p"
+    assert rf["state"]["hub_note"] == "Chỉ chạy unit test"
+    tasks = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
+    assert tasks["T1"]["micro"]["status"] == "passed" and tasks["T1"]["micro"]["run_id"] == "chain-resumed-1"
