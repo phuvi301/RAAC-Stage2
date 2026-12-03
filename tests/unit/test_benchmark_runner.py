@@ -164,7 +164,7 @@ async def test_l2_uses_shared_lifecycle_and_records_routing_provenance(tmp_path,
     output = tmp_path / "benchmark-l2"
     result = await run_task(task, level="L2", repetition=1, output_dir=output, config_path=ROOT / "configs/benchmark.yaml")
     assert result.level == "L2" and result.status == "completed" and result.evaluation_status == "resolved"
-    assert levels == ["l2-routing-v1"] and len(evaluated) == 1 and removed == [True]
+    assert levels == ["l2-routing-v2"] and len(evaluated) == 1 and removed == [True]
     assert "configs/levels/l2_routing.yaml" in result.provenance["configs"]
     assert result.provenance["routing"] == routing
     assert result.agent_activations == {"router": 1, "coder": 1, "tester": 1}

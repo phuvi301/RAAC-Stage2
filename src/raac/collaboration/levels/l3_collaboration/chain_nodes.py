@@ -16,6 +16,7 @@ from raac.collaboration.role_verdicts import (
     build_review_report,
     build_test_report,
     compute_patch_hash,
+    derive_ac_catalog,
     is_stale_report,
     is_test_side_failure,
     planner_covers_criteria,
@@ -114,11 +115,15 @@ class ChainNodes:
         if interrupted:
             return None, interrupted, []
         round_number = state["round_number"] + (node == "coder")
+        request_artifacts = {"ac_catalog": state["ac_catalog"], **artifacts}
+        task_artifact = state["work"].get("task_artifact")
+        if isinstance(task_artifact, dict):
+            request_artifacts["task"] = task_artifact
         request = prepare_role_request({
             **state["work"], "topology": get_topology(state.get("topology_id", "chain")).topology_id,
             "topology_version": get_topology(state.get("topology_id", "chain")).version,
             "round": round_number, "max_rounds": state["limits"]["max_rounds"],
-            "incoming_message": incoming, "artifacts": {"ac_catalog": state["ac_catalog"], **artifacts},
+            "incoming_message": incoming, "artifacts": request_artifacts,
             "repository_changes": state.get("repository_changes", []),
             "environment_report": state.get("environment_report"),
             "output_format": "json",
@@ -180,24 +185,19 @@ class ChainNodes:
         if failure:
             return failure
         output = output.output
+        task_art = state["work"].get("task_artifact")
         inherited = state["work"]["acceptance_criteria"]
-        if inherited:
-            # Inherited criteria are the contract: replace whatever the Analyst wrote, never add or drop.
-            output = {**output, "acceptance_criteria": [item["description"] for item in inherited]}
-        inherited_constraints = state["work"]["constraints"]
-        if inherited_constraints:
-            # The spec contract renamed constraints to non_functional_requirements; accept either.
-            kept = output.get("constraints", output.get("non_functional_requirements", []))
-            if not set(inherited_constraints).issubset(kept):
-                return self._abort(state, "analyst", "changed_constraints", events=events)
-        catalog = {item["id"]: item["description"] for item in inherited}
-        index = 1
-        for description in output["acceptance_criteria"]:
-            if description not in catalog.values():
-                while f"AC{index}" in catalog:
-                    index += 1
-                catalog[f"AC{index}"] = description
-                index += 1
+        if not task_art:
+            if inherited:
+                # Inherited criteria are the contract: replace whatever the Analyst wrote, never add or drop.
+                output = {**output, "acceptance_criteria": [item["description"] for item in inherited]}
+            inherited_constraints = state["work"]["constraints"]
+            if inherited_constraints:
+                # The spec contract renamed constraints to non_functional_requirements; accept either.
+                kept = output.get("constraints", output.get("non_functional_requirements", []))
+                if not set(inherited_constraints).issubset(kept):
+                    return self._abort(state, "analyst", "changed_constraints", events=events)
+        catalog = derive_ac_catalog(output, inherited, task_art)
         update = {"spec": output, "ac_catalog": catalog, "next_node": self._next(state, "planner"), "events": events}
         if rework:
             # A new spec makes the plan, patch verdicts and tests stale; the Hub must re-plan before anything else.
@@ -264,29 +264,31 @@ class ChainNodes:
         )
         if failure:
             return failure
-        step_report = output.runtime.get("step_report")
+        coder_report = output.output
         try:
-            output = CodeOutput(patch=output.output,
-                                summary=output.runtime.get("summary", "Coder supplied a cumulative patch"),
-                                execution_evidence=output.runtime.get("execution_evidence", []),
-                                repository_changes=output.runtime.get("repository_changes", [])).model_dump()
-        except (ValueError, TypeError):
+            code_output = CodeOutput(
+                patch=str(output.runtime.get("patch") or ""),
+                summary=coder_report["summary"],
+                execution_evidence=output.runtime.get("execution_evidence", []),
+                repository_changes=output.runtime.get("repository_changes", []),
+            ).model_dump()
+        except (ValueError, TypeError, KeyError):
             return self._abort(state, "coder", "invalid_output", events=events)
-        patch_hash = compute_patch_hash(output["patch"], state["work"]["baseline_ref"])
-        if feedback is not None and state["patch"] is not None and output["patch"] == state["patch"]:
+        patch_hash = compute_patch_hash(code_output["patch"], state["work"]["baseline_ref"])
+        if feedback is not None and state["patch"] is not None and code_output["patch"] == state["patch"]:
             # Vòng sửa không đổi gì code: test lại chỉ ra đúng kết quả cũ. Giữ báo cáo cũ, để Limit chuyển Reviewer.
             return {
-                "coder_evidence": output["execution_evidence"], "coder_summary": output["summary"],
-                "coder_report": step_report, "round_number": state["round_number"] + 1,
+                "coder_evidence": code_output["execution_evidence"], "coder_summary": code_output["summary"],
+                "coder_report": coder_report, "round_number": state["round_number"] + 1,
                 "coder_stalled": True, "hub_note": "", "next_node": self._next(state, "tester"),
                 "events": [*events, self._event(state, "coder", "coder_no_progress", round=state["round_number"] + 1)],
             }
         return {
-            "patch": output["patch"], "patch_hash": patch_hash,
-            "coder_evidence": output["execution_evidence"],
-            "repository_changes": output["repository_changes"],
-            "coder_summary": output["summary"],
-            "coder_report": step_report,
+            "patch": code_output["patch"], "patch_hash": patch_hash,
+            "coder_evidence": code_output["execution_evidence"],
+            "repository_changes": code_output["repository_changes"],
+            "coder_summary": code_output["summary"],
+            "coder_report": coder_report,
             "round_number": state["round_number"] + 1,
             "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": False,
             "test_report": None, "review_report": None, "review_feedback": None, "tests_passed": False,

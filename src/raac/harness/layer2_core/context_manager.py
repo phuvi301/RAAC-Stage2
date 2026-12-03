@@ -16,7 +16,7 @@ class RoleContextPolicy(BaseModel):
     enabled: bool = True
     command_output_filter: bool = False
     concise_output: bool = False
-    recent_tool_turns: int = Field(default=1, ge=0, le=4)
+    recent_tool_turns: int = Field(default=3, ge=0, le=4)
     max_tool_output_chars: int = Field(default=8000, ge=512, le=65536)
     max_old_tool_output_chars: int = Field(default=1200, ge=256, le=8192)
     max_file_context_chars: int = Field(default=12000, ge=0, le=65536)
@@ -344,12 +344,33 @@ def _file_context(groups, maximum, validator):
     return selected
 
 
-def _prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None):
-    """Retain valid tool-call/result pairs or replace the whole exchange with receipts.
+def _append_native_group(output, group, max_chars, files=None, *, only_over_limit=False):
+    """Append one native assistant/tool_calls + tool results group without splitting pairs."""
+    output.append(deepcopy(group[0]))
+    calls = {call["id"]: call for call in group[0]["tool_calls"]}
+    for message in group[1:]:
+        content = message.get("content", "")
+        if only_over_limit and (not isinstance(content, str) or len(content) <= max_chars):
+            output.append(deepcopy(message))
+            continue
+        name = calls[message["tool_call_id"]]["function"]["name"]
+        try:
+            observation = json.loads(content)
+        except (ValueError, TypeError):
+            compacted = _clip(content, max_chars) if isinstance(content, str) else content
+            output.append({**deepcopy(message), "content": compacted})
+        else:
+            output.append({**deepcopy(message), "content": _json(_observation(observation, max_chars, name, files))})
 
-    The system prompt and initial task message are never truncated. Recent read
-    exchanges retain their protocol messages. File writes become receipts
-    immediately, because their code is already saved in the real repository.
+
+def _prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None):
+    """Retain valid tool-call/result pairs or replace older exchanges with receipts.
+
+    The system prompt and initial task message are never truncated. Within
+    ``policy.recent_tool_turns``, groups stay strictly append-only (no
+    synthesized checkpoints or file-context headers) to preserve KV/prefix cache
+    and keep recent edits visible. Older turns beyond ``recent_tool_turns``
+    become compact receipts and pinned file context.
     """
     before = len(_json(messages))
     if not policy.enabled:
@@ -369,12 +390,17 @@ def _prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=Non
         if len(received) != len(expected) or set(received) != expected:
             return deepcopy(messages), {"before_chars": before, "after_chars": before, "compacted_turns": 0}
     output = deepcopy(messages[:2])
+    split = max(0, len(groups) - policy.recent_tool_turns)
+    if split == 0:
+        for group in groups:
+            _append_native_group(output, group, policy.max_tool_output_chars, only_over_limit=True)
+        after = len(_json(output))
+        return output, {"before_chars": before, "after_chars": after, "compacted_turns": 0}
     files = _file_context(groups, policy.max_file_context_chars, file_validator)
     if files:
         output.append({"role": "user", "content": _json({
             "role_file_context": list(files.values()),
             "note": "Latest complete file text already observed in this role; use it instead of re-reading unchanged files."})})
-    split = max(0, len(groups) - policy.recent_tool_turns)
     receipts = []
     for group in groups[:split]:
         receipts.extend(_receipts(group, policy.max_old_tool_output_chars, files))
@@ -386,19 +412,7 @@ def _prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=Non
             "tools": receipts})})
     compacted = split
     for group in groups[split:]:
-        names = {call.get("function", {}).get("name") for call in group[0]["tool_calls"]}
-        if names & {"edit_file", "apply_patch", "replace_text"}:
-            output.append({"role": "user", "content": _json({
-                "context_checkpoint": "Latest tool results; write payloads omitted, inspect observations for success.",
-                "tools": _receipts(group, policy.max_tool_output_chars, files)})})
-            compacted += 1
-        else:
-            output.append(deepcopy(group[0]))
-            calls = {call["id"]: call for call in group[0]["tool_calls"]}
-            for message in group[1:]:
-                observation = json.loads(message["content"])
-                name = calls[message["tool_call_id"]]["function"]["name"]
-                output.append({**message, "content": _json(_observation(observation, policy.max_tool_output_chars, name, files))})
+        _append_native_group(output, group, policy.max_tool_output_chars, files)
     after = len(_json(output))
     # Avoid expanding small histories with explanatory receipt metadata.
     if after >= before and not (files and after <= before + 1200):

@@ -33,18 +33,31 @@ class HubAgents(FakeAgents):
 
 
 def reject_always(output, request):
-    return {**output, "verdict": "REJECT", "blocking_issues": ["Wrong behaviour"]}
+    return {
+        **output,
+        "decision": "request_changes",
+        "comments": [{"severity": "blocker", "message": "Wrong behaviour"}],
+    }
 
 
 def reject_first_review(output, request):
     if request["round"] < 2:
-        return {**output, "verdict": "REJECT", "blocking_issues": ["Handle None too"]}
+        return {
+            **output,
+            "decision": "request_changes",
+            "comments": [{"severity": "blocker", "message": "Handle None too"}],
+        }
     return output
 
 
 def uncovered_first(output, request):
     if request["round"] < 2:
-        return {**output, "verdict": "REJECT", "covered_ac_ids": [], "blocking_issues": ["AC1 is not planned for"]}
+        return {
+            **output,
+            "decision": "request_changes",
+            "covered_ac_ids": [],
+            "comments": [{"severity": "blocker", "message": "AC1 is not planned for"}],
+        }
     return output
 
 
@@ -144,6 +157,8 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["artifacts"]["allowed"], ["analyst", "planner", "coder", "tester", "reviewer"])
         self.assertEqual(request["artifacts"]["default"], "coder")
         self.assertEqual(request["artifacts"]["summary"]["tests"]["failed"], 1)
+        self.assertEqual(request["artifacts"]["summary"]["tests"]["notes"], ["Empty input raises"])
+        self.assertNotIn("blocking_issues", request["artifacts"]["summary"]["tests"])
         self.assertNotIn("requirement", request)  # the Hub never receives the raw chat
         replanned = [r for role, r in agents.calls if role == "Planner"][1]
         self.assertEqual(replanned["incoming_message"]["from"], "Hub")
@@ -158,7 +173,7 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
                                               "Planner", "Coder", "Tester", "Reviewer"])
         again = [request for role, request in agents.calls if role == "Analyst"][1]
         self.assertEqual(again["incoming_message"]["from"], "Hub")
-        self.assertEqual(again["artifacts"]["previous_spec"]["summary"], "Handle empty input")
+        self.assertEqual(again["artifacts"]["previous_spec"]["code_context"][0]["note"], "Handle empty input")
         self.assertEqual(again["artifacts"]["test_report"]["failed"], 1)
         self.assertEqual(again["artifacts"]["hub_note"], "re-read the issue")
         # With a new spec the plan is stale, so the rule default is the Planner and the summary says so.
@@ -176,7 +191,8 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
             calls["tester"] += 1
             passed = calls["tester"] >= 2
             return {**output, "status": "passed" if passed else "failed", "failed": 0 if passed else 1,
-                    "blocking_issues": [] if passed else ["Contract not met"]}
+                    "failure_scope": "none" if passed else "product",
+                    "notes": [] if passed else ["Contract not met"]}
 
         agents = HubAgents(overrides={"Tester": flaky_tester}, choices=BEFORE_TEST_RESULT + [
             {"next": "planner", "reason": "the interface contract is wrong"},
@@ -371,7 +387,11 @@ class ReTestAfterReviewTests(unittest.IsolatedAsyncioTestCase):
         def evidence_first(output, request):
             reviews["n"] += 1
             if reviews["n"] == 1:
-                return {**output, "verdict": "REJECT", "blocking_issues": ["Run the full regression suite on this patch"]}
+                return {
+                    **output,
+                    "decision": "request_changes",
+                    "comments": [{"severity": "blocker", "message": "Run the full regression suite on this patch"}],
+                }
             return output
 
         agents = HubAgents(overrides={"Reviewer": evidence_first},

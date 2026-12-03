@@ -1,0 +1,13 @@
+id: security_reviewer
+role: Security Reviewer
+group: core
+prompt: prompts/security_reviewer.md
+prompt_version: security-reviewer-v1
+tools:
+  - list_files
+  - read_file
+  - search_repo
+model:
+  ref: default
+cost_weight: 1.0  # TODO: calibrate cost weight (default 1.0 until pilot data exists)
+max_llm_calls: 6

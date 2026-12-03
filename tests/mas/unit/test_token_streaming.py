@@ -225,7 +225,7 @@ async def test_terminal_tool_call_waits_for_clean_eof_before_execution(tmp_path,
         await asyncio.sleep(.02)
         assert not task.done() and not executed
         gate.set()
-        assert (await task)['summary'] == FINAL['summary'] and len(executed) == 1
+        assert (await task)['acceptance_criteria'] == FINAL['acceptance_criteria'] and len(executed) == 1
     finally:
         if not task.done():
             task.cancel()

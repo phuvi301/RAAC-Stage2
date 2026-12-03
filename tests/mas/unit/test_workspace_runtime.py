@@ -150,7 +150,8 @@ def test_coder_starts_after_environment_artifacts_with_full_context(project, tmp
 
     def handler(request):
         payloads.append(json.loads(request.content))
-        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": ""},
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant",
+                                                     "content": json.dumps({"summary": "No changes", "blockers": []})},
                                                      "finish_reason": "stop"}],
                                          "usage": {"prompt_tokens": 10, "completion_tokens": 1}})
 

@@ -417,3 +417,27 @@ def test_manual_nfrs_become_manual_checks_not_task_requirements(tmp_path):
     t2 = artifacts.read_json("tasks.json")["tasks"][1]["context_slice"]
     assert t2["non_functional_requirements"] == []
     assert [item["id"] for item in t2["manual_checks"]] == ["FR-2.AC2", "NFR-1"]
+
+
+def test_greenfield_root_task_must_include_manifest_for_test_command(tmp_path):
+    arch = sa_output(
+        files=[{"path": "package.json", "purpose": "npm manifest", "kind": "config"}, *sa_output()["files"][1:]],
+        runtime_contract={**sa_output()["runtime_contract"], "test_command": "npm test"},
+    )
+    bad = pm_output(tasks_with(0, target_paths=["src/shop/core", "tests"]))
+    fixed = pm_output(tasks_with(0, target_paths=["src/shop/core", "tests", "package.json"]))
+    runtime = FakeRuntime(bad, fixed)
+    run(project_manager.run(ready(tmp_path, architecture=arch), runtime, CONFIG))
+    violations = runtime.requests[1][1]["artifacts"]["rule_violations"]
+    assert any("package.json" in item and "T1" in item for item in violations), violations
+
+
+def test_brownfield_root_task_does_not_require_manifest_in_target_paths(tmp_path):
+    (tmp_path / "existing.js").write_text("export const x = 1;\n", encoding="utf-8")
+    arch = sa_output(
+        files=[{"path": "package.json", "purpose": "npm manifest", "kind": "config"}, *sa_output()["files"][1:]],
+        runtime_contract={**sa_output()["runtime_contract"], "test_command": "npm test"},
+    )
+    runtime = FakeRuntime(pm_output(tasks_with(0, target_paths=["src/shop/core", "tests"])))
+    run(project_manager.run(ready(tmp_path, architecture=arch), runtime, CONFIG))
+    assert len(runtime.requests) == 1

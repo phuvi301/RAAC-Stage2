@@ -13,12 +13,9 @@ from pathlib import Path
 from raac.common.agent_contracts import (
     OutputFormatError,
     RoleHandoff,
+    derive_ac_catalog,
     parse_role_output,
-)
-from raac.common.coder_report import (
-    looks_like_diff,
-    parse_coder_report,
-    render_coder_report,
+    planner_covers_criteria,
 )
 from raac.common.errors import (
     AgentExecutionError,
@@ -342,60 +339,9 @@ class AgentRunner:
             request["execution_environment"]["python_candidates"] = (
                 self.tools.workspace.python_candidates()
             )
-        if name == "Coder" and self.memory_policy.enabled:
-            identity = {
-                key: context[key]
-                for key in (
-                    "run_id",
-                    "task_id",
-                    "work_id",
-                    "scope",
-                    "agent_id",
-                    "registry_version",
-                    "prompt_version",
-                    "prompt_hash",
-                )
-            }
-            identity["baseline_ref"] = request.get(
-                "baseline_ref", self.tools.workspace.baseline_ref
-            )
-            memory = ShortTermMemory(
-                self.client.log_path.parent / "memory",
-                identity,
-                self.memory_policy,
-                redact=self.client.trace.redact,
-            )
-            if memory.revision:
-                request["role_memory"] = memory.view()
-                self.client.trace.emit(
-                    context,
-                    event="memory_loaded",
-                    path=str(memory.path),
-                    revision=memory.revision,
-                    memory=request["role_memory"],
-                )
-            self._memory_sessions[context["agent_call_id"]] = memory
-            self.tools.bind_memory(
-                context,
-                lambda notes, call_context: self._write_working_notes(
-                    call_context, notes
-                ),
-            )
-            report = request.get("artifacts", {}).get("test_report") or {}
-            self._remember(
-                context,
-                "round_started",
-                feedback={
-                    key: report[key]
-                    for key in ("status", "tests_run", "failed", "blocking_issues")
-                    if key in report
-                },
-            )
         artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
-        # Coder có role_memory + previous_coder_report, Tester có previous_test_round (test đã sinh + ca fail):
-        # không gửi lặp transcript vòng trước.
-        summarized = ((name == "Coder" and request.get("role_memory"))
-                      or (name == "Tester" and artifacts.get("previous_test_round")))
+        # Tester có previous_test_round (test đã sinh + ca fail): không gửi lặp transcript vòng trước.
+        summarized = name == "Tester" and artifacts.get("previous_test_round")
         if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
@@ -403,22 +349,6 @@ class AgentRunner:
         self.client.trace_event(context, "agent_started", request=request)
         try:
             output = await self._run(role, request, context)
-            if isinstance(output, RoleHandoff):
-                self._remember(
-                    context,
-                    "handoff",
-                    summary=output.runtime.get("summary"),
-                    repository_changes=output.runtime.get("repository_changes", []),
-                    patch_hash=hashlib.sha256(
-                        (
-                            request.get(
-                                "baseline_ref", self.tools.workspace.baseline_ref
-                            )
-                            + "\0"
-                            + str(output.output)
-                        ).encode()
-                    ).hexdigest(),
-                )
         except AgentPaused:
             raise
         except (Exception, asyncio.CancelledError) as exc:
@@ -731,9 +661,8 @@ class AgentRunner:
         return state
 
     async def _reason(self, state):
-        role, request, context = (
+        role, context = (
             self.registry.get(state["context"]["role"]),
-            state["request"],
             state["context"],
         )
         turn = state["turn"] + 1
@@ -742,35 +671,6 @@ class AgentRunner:
         state["turn"] = turn
         call_context = state["call_context"] = {**context, "turn": turn}
         messages = state["messages"]
-        memory = self._memory_sessions.get(state["invocation_id"])
-        if memory:
-            notes = next(
-                (
-                    item
-                    for item in memory.entries
-                    if item.get("kind") == "working_notes"
-                ),
-                None,
-            )
-            if notes:
-                task = deepcopy(request)
-                previous = task.get("role_memory", {})
-                task["role_memory"] = {
-                    "version": memory.VERSION,
-                    "identity": deepcopy(memory.identity),
-                    "revision": memory.revision,
-                    "entries": [
-                        deepcopy(notes),
-                        *[
-                            entry
-                            for entry in previous.get("entries", [])
-                            if entry.get("kind") != "working_notes"
-                        ],
-                    ],
-                }
-                messages[1] = hydrate_messages(
-                    role, task, compact=False
-                )[1]
         preparation_started = time.perf_counter()
         raw_declarations = self.tools.declarations(role)
         prepared, metrics = prepare_messages(
@@ -778,62 +678,23 @@ class AgentRunner:
         )
         if metrics["after_chars"] < metrics["before_chars"]:
             self.client.trace_event(call_context, "context_compacted", **metrics)
-        remaining = role.spec.max_llm_calls - turn
-        handoff_turn = role.spec.max_llm_calls - (role.spec.name in {"Analyst", "Tester"})
-        tool_turns_left = max(0, handoff_turn - turn)
-        if 0 < tool_turns_left <= 2:
-            prepared[0]["content"] += (
-                f"\nPrepare to hand off: {tool_turns_left} tool-enabled model call(s) remain including this call. "
-                f"Tools will be unavailable starting at call {handoff_turn}. "
-                "Stop broad exploration. Use remaining tools only for essential missing evidence, "
-                "then return the required handoff from observed results. Report uncertainties and "
-                "unfinished checks as blockers; do not invent results. Do not emit DSML to bypass unavailable tools."
-            )
-        if role.spec.name == "Tester" and tool_turns_left > 0:
-            if self.tools.workspace.test_spec is None:
-                prepared[0]["content"] += (
-                    "\nNo test suite has been selected. Prioritize identifying the repository's native test command "
-                    "and calling run_tests(command=[...], cwd='.', env={}) while tools are available. "
-                    "run_command/run_commands probes and Coder evidence do not select your test suite. "
-                    "Choose a focused suite covering the acceptance criteria before optional exploration; "
-                    "do not guess a framework or weaken assertions to obtain a pass."
-                )
-            elif tool_turns_left <= 2:
-                prepared[0]["content"] += (
-                    "\nA test suite is selected. Prioritize running it on any updated tests via run_tests, "
-                    "then hand off observed failures, coverage gaps and blockers. Avoid unrelated probes."
-                )
-        if role.spec.name == "Coder":
-            seconds = None if state["deadline_at"] is None else max(0, int(state["deadline_at"] - time.time()))
-            progress = {
-                "calls_left_including_this": remaining + 1,
-                "seconds_left": seconds,
-                "evidence": self.tools.coder_progress(context),
-                "code_edit_count": self.tools.workspace.code_edit_count,
-            }
-            prepared[0]["content"] += "\nRuntime progress: " + json.dumps(progress)
-            prepared[0]["content"] += (
-                " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
-            )
-            if seconds is not None and seconds <= 60:
-                prepared[0]["content"] += " Deadline is near: prioritize a truthful handoff and state unfinished checks."
-        if remaining <= 1:
-            prepared[0]["content"] += (
-                f"\nYou have {remaining + 1} model call(s) left including this call. "
-                "Prioritize a truthful structured handoff. Report unfinished work and blockers."
-            )
-        final_call = remaining == 0 or (role.spec.name in {"Analyst", "Tester"} and remaining == 1)
+        max_calls = role.spec.max_llm_calls
+        remaining = max_calls - turn
+        handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
+        final_call = turn >= handoff_turn
         if final_call:
-            prepared[0]["content"] += (
-                f" This {'final' if remaining == 0 else 'handoff'} call has no tools. Return the required output now: "
-                + (
-                    "a plain-text STEP/ISSUE/NOTES handoff report; saved files supply the patch."
-                    if role.spec.name == "Coder"
-                    else "one concise complete JSON object using observed results; avoid repeated explanations and do not claim unexecuted tests passed."
-                )
-            )
+            if not state.get("output_recoveries"):
+                prepared = [
+                    *prepared,
+                    {
+                        "role": "user",
+                        "content": "Tools are unavailable on this handoff turn. Return one complete JSON object matching output_schema using observed evidence only.",
+                    },
+                ]
             self.client.trace_event(
-                call_context, "agent_final_call", max_llm_calls=role.spec.max_llm_calls,
+                call_context,
+                "agent_final_call",
+                max_llm_calls=max_calls,
                 repair_call_reserved=remaining > 0,
             )
         declarations = raw_declarations
@@ -853,7 +714,7 @@ class AgentRunner:
                 prepared,
                 context=call_context,
                 tools=[] if final_call else declarations,
-                allow_empty=role.spec.name == "Coder",
+                allow_empty=False,
                 model_ref=self._model_ref(role.spec),
             )
         except CompletionFormatError as exc:
@@ -866,16 +727,76 @@ class AgentRunner:
         self._save(state)
         self._guard(state)
 
+    def _validate_contract(
+        self, role_name: str, content: str, state: dict
+    ) -> tuple[dict | None, tuple[str, str] | None]:
+        max_calls = self.registry.get(role_name).spec.max_llm_calls
+        handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
+        try:
+            model = parse_role_output(role_name, content)
+        except OutputFormatError as exc:
+            if has_dsml_tool_call(content):
+                detail = (
+                    "Tools are unavailable. Return one JSON object matching output_schema; no tool calls or DSML."
+                    if state["turn"] >= handoff_turn
+                    else "Use native tool_calls while tools are available, never DSML text. Otherwise return one JSON object matching output_schema."
+                )
+                return None, ("invalid_tool_call_format", detail)
+            return None, ("invalid_output", str(exc))
+        parsed = model.model_dump()
+        artifacts = state["request"].get("artifacts") or {}
+        catalog = artifacts.get("ac_catalog") or derive_ac_catalog(
+            artifacts.get("spec"), task_artifact=artifacts.get("task")
+        )
+        if role_name == "Planner":
+            if catalog and not planner_covers_criteria(parsed, catalog):
+                return None, (
+                    "invalid_output",
+                    f"steps[].ac_ids must cover all acceptance criteria exactly: {sorted(catalog)}",
+                )
+        elif role_name == "Tester":
+            if self.tools.workspace.test_spec is None:
+                return None, (
+                    "missing_test_command",
+                    "No test suite was selected. Inspect the repo and call run_tests(command=[...], cwd='.', env={}) before handing off.",
+                )
+            if catalog and not set(parsed["covered_ac_ids"]).issubset(catalog):
+                return None, (
+                    "invalid_output",
+                    f"covered_ac_ids contains unknown IDs; allowed: {sorted(catalog)}",
+                )
+        elif role_name == "Reviewer":
+            if catalog and not set(parsed["covered_ac_ids"]).issubset(catalog):
+                return None, (
+                    "invalid_output",
+                    f"covered_ac_ids contains unknown IDs; allowed: {sorted(catalog)}",
+                )
+            if (
+                catalog
+                and parsed["decision"] == "approve"
+                and set(parsed["covered_ac_ids"]) != set(catalog)
+            ):
+                return None, (
+                    "invalid_output",
+                    f"Approving review must cover all acceptance criteria in covered_ac_ids: {sorted(catalog)}",
+                )
+        return parsed, None
+
     async def _decide(self, state):
         message, context = state["message"], state["call_context"]
+        max_calls = self.registry.get(context["role"]).spec.max_llm_calls
+        handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
         completion_error = state.pop("completion_error", None)
         if completion_error:
-            self._recover_output(state, completion_error,
-                                 ("Tools are unavailable. Return the required handoff JSON, no DSML. "
-                                  if state["turn"] >= self.registry.get(context["role"]).spec.max_llm_calls - (context["role"] in {"Analyst", "Tester"})
-                                  else "Use native tool_calls while tools are available; otherwise return the required handoff. ") +
-                                 "The prior completion had an invalid format or was empty/cut off. Return a complete replacement. "
-                                 "Preserve all required fields and acceptance criteria; avoid repeated explanations.")
+            self._recover_output(
+                state,
+                completion_error,
+                ("Tools are unavailable. Return the required handoff JSON, no DSML. "
+                 if state["turn"] >= handoff_turn
+                 else "Use native tool_calls while tools are available; otherwise return the required handoff. ")
+                + "The prior completion had an invalid format or was empty/cut off. Return a complete replacement. "
+                "Preserve all required fields and acceptance criteria; avoid repeated explanations.",
+            )
             return
         if message.get("content"):
             self._remember(context, "assistant", content=message["content"])
@@ -889,8 +810,7 @@ class AgentRunner:
                     and not function["arguments"].strip():
                 function["arguments"] = "{}"
         if calls:
-            maximum = self.registry.get(context["role"]).spec.max_llm_calls
-            if state["turn"] == maximum or (context["role"] in {"Analyst", "Tester"} and state["turn"] == maximum - 1):
+            if state["turn"] >= handoff_turn:
                 raise AgentExecutionError("agent_call_limit")
             if not isinstance(calls, list) or len(calls) > 8:
                 raise AgentExecutionError("too_many_tool_calls")
@@ -904,27 +824,11 @@ class AgentRunner:
             state.update(calls=calls, tool_index=0, phase="act")
         else:
             content = message.get("content") or ""
-            role = context["role"]
-            try:
-                parse_role_output(role, content)
-            except OutputFormatError as exc:
-                if has_dsml_tool_call(content):
-                    maximum = self.registry.get(role).spec.max_llm_calls
-                    handoff = state["turn"] >= maximum - (role in {"Analyst", "Tester"})
-                    detail = ("Tools are unavailable. Return the required handoff JSON using observed results; no tool calls or DSML."
-                              if handoff else "Use native tool_calls while tools are available, never DSML text. Otherwise return the required handoff.")
-                    self._recover_output(state, "invalid_tool_call_format", detail)
-                elif role == "Coder" and (
-                    self.tools.workspace.code_edit_count != state["code_edits_before"]
-                    or self.tools.workspace.coder_paths
-                    or (not looks_like_diff(content) and not content.lstrip().startswith(("{", "[", "```")))
-                ):
-                    # Reports and no-op retries finalize the saved workspace
-                    # patch. Unsaved malformed diffs/JSON still need recovery.
-                    state["phase"] = "finalize"
-                else:
-                    self._recover_output(state, "invalid_output", str(exc))
+            parsed, error = self._validate_contract(context["role"], content, state)
+            if error is not None:
+                self._recover_output(state, *error)
                 return
+            state["validated_output"] = parsed
             state["phase"] = "finalize"
 
     def _recover_output(self, state, code, detail):
@@ -1043,6 +947,18 @@ class AgentRunner:
                 context=context,
                 tool_call_id=call["id"],
             )
+            if (
+                function.get("name") == "run_tests"
+                and isinstance(observation, dict)
+                and observation.get("ok")
+                and isinstance(observation.get("result"), dict)
+            ):
+                state["last_test_run"] = {
+                    "code_edits": self.tools.workspace.code_edit_count,
+                    "test_edits": getattr(self.tools.workspace, "test_edit_count", 0),
+                    "test_spec": deepcopy(self.tools.workspace.test_spec),
+                    "result": deepcopy(observation["result"]),
+                }
         state.update(observation=observation, phase="observe")
 
     async def _observe(self, state):
@@ -1072,74 +988,19 @@ class AgentRunner:
         self._transition(state, "COMPLETED")
         state["phase"] = "done"
 
-    def _continue_testing(self, state, code, detail):
-        self._guard(state)
-        if state["turn"] >= self.registry.get("Tester").spec.max_llm_calls:
-            raise AgentExecutionError(code)
-        state["messages"].extend([
-            {"role": "assistant", "content": state["message"].get("content") or ""},
-            {"role": "user", "content": detail},
-        ])
-        state["phase"] = "reason"
-        self.client.trace_event(state["call_context"], "tester_handoff_incomplete", code=code)
-
     async def _finalize_output(self, state):
         context = state["context"]
         role = self.registry.get(context["role"])
         name, request = role.spec.name, state["request"]
         message, call_context = state["message"], state["call_context"]
-        code_edits_before = state["code_edits_before"]
         environment_revision = state["environment_revision"]
         content = message.get("content") or ""
+        output = (
+            deepcopy(state["validated_output"])
+            if state.get("validated_output") is not None
+            else parse_role_output(name, content).model_dump()
+        )
         if name == "Coder":
-            saved_edits = self.tools.workspace.code_edit_count != code_edits_before
-            rebuild_reason = None
-            try:
-                patch = validate_unified_diff(content)
-            except ValueError:
-                claims_diff = looks_like_diff(content)
-                if claims_diff and not saved_edits and not self.tools.workspace.coder_paths:
-                    # A patch was announced but nothing was saved and nothing can be rebuilt.
-                    raise AgentExecutionError("invalid_coder_patch") from None
-                # The final message is the handoff report, not the patch. File
-                # tools already saved the authoritative changes, in this turn
-                # or an earlier one, so a broken hunk or prose never discards
-                # them. The workspace patch is generated and validated below.
-                patch = ""
-                if saved_edits:
-                    rebuild_reason = "invalid_model_diff"
-                elif claims_diff:
-                    rebuild_reason = "no_new_edits"
-            if not saved_edits and not patch and self.tools.workspace.coder_paths:
-                rebuild_reason = "no_new_edits"
-            if not saved_edits and patch:
-                try:
-                    selected, already_applied = self.tools.workspace.select_coder_patch(
-                        patch, git_cwds=self.tools.git_diff_directories(call_context)
-                    )
-                except ValueError:
-                    raise AgentExecutionError("invalid_coder_patch") from None
-                if selected != patch:
-                    self.client.trace_event(
-                        call_context,
-                        "coder_patch_rebased",
-                        source="observed_git_worktree",
-                    )
-                patch = selected
-                if already_applied:
-                    # A retry may repeat a Git HEAD diff for code already on
-                    # disk. Verify its new side; never reapply that old base.
-                    rebuild_reason = "already_applied_diff"
-                else:
-                    applied = await self._execute_tool(
-                        role,
-                        "apply_patch",
-                        {"patch": patch, "base": "baseline"},
-                        context=call_context,
-                        origin="adapter_coder_patch",
-                    )
-                    if not applied["ok"]:
-                        raise AgentExecutionError("invalid_coder_patch")
             stage = "workspace_diff"
             try:
                 patch = self.tools.workspace.current_patch()
@@ -1155,31 +1016,13 @@ class AgentRunner:
             final_hash = hashlib.sha256(
                 (self.tools.workspace.baseline_ref + "\0" + patch).encode()
             ).hexdigest()
-            if rebuild_reason:
-                self.client.trace_event(
-                    call_context,
-                    "coder_patch_rebuilt",
-                    source="workspace",
-                    reason=rebuild_reason,
-                    patch_hash=final_hash,
-                    model_patch_chars=len(content),
-                    patch_chars=len(patch),
-                )
-            plan = (request.get("artifacts") or {}).get("plan")
-            step_ids = [
-                step["id"]
-                for step in (plan.get("steps", []) if isinstance(plan, dict) else [])
-                if isinstance(step, dict) and isinstance(step.get("id"), int)
-            ]
-            report = None if looks_like_diff(content) else parse_coder_report(content, step_ids)
-            account = render_coder_report(report) if report and (report["structured"] or report["notes"]) else ""
             return RoleHandoff(
-                patch,
+                output,
                 {
-                    # The Coder's own account when it gave one; otherwise the framework's fact.
-                    "summary": account
-                    or ("Workspace changes saved" if patch else "No workspace changes"),
-                    "step_report": report if report and report["structured"] else None,
+                    "patch": patch,
+                    "patch_hash": final_hash,
+                    "summary": output["summary"],
+                    "blockers": list(output.get("blockers") or []),
                     "execution_evidence": self.tools.execution_evidence(
                         context, final_hash
                     ),
@@ -1192,7 +1035,6 @@ class AgentRunner:
                     ],
                 },
             )
-        output = parse_role_output(name, content).model_dump()
         if name == "Environment":
             environment = self.tools.workspace.environment
             verified = environment.ready and environment.revision > environment_revision
@@ -1215,61 +1057,40 @@ class AgentRunner:
                 },
             )
         if name == "Tester":
-            if self.tools.workspace.test_spec is None:
-                self._continue_testing(state, "missing_test_command",
-                    "Inspect the project's test framework and call run_tests(command=[...], cwd='.', env=...). "
-                    "No suite has been selected. Do not guess a framework or report unobserved results.")
-                return None
-            checked = await self._execute_tool(
-                role, "run_tests", {}, context=call_context, origin="adapter_validation"
+            last = state.get("last_test_run")
+            fresh = (
+                isinstance(last, dict)
+                and last.get("code_edits") == self.tools.workspace.code_edit_count
+                and last.get("test_edits") == getattr(self.tools.workspace, "test_edit_count", 0)
+                and last.get("test_spec") == self.tools.workspace.test_spec
+                and self.tools.workspace.test_spec is not None
             )
-            observed = (
-                checked["result"]
-                if checked["ok"]
-                else {
-                    "status": "error",
-                    "tests_run": 0,
-                    "failed": 0,
-                    "test_cases": [],
-                    "summary": checked["error"],
-                }
-            )
-            catalog = request.get("artifacts", {}).get("ac_catalog", {})
-            # An AC the Tester explicitly reported (e.g. untested: manual-only) is accounted for; only silent omissions loop.
-            reported = set(output["covered_ac_ids"]) | {item["ac_id"] for item in output.get("acceptance_results", [])}
-            missing = set(catalog) - reported
-            if observed["status"] == "passed" and missing:
-                self._continue_testing(state, "incomplete_test_coverage",
-                    "The selected suite passed, but AC coverage is incomplete. Missing IDs: "
-                    + ", ".join(sorted(missing))
-                    + ". Add independent development tests and run_tests for these criteria before handing off. "
-                    "Do not invent coverage or weaken criteria. If implementation fails, report the observed failure. "
-                    "blocking_issues contains actionable unresolved problems only, never passing test counts.")
-                return None
-            # Per-test results come from the runner, never the model. Runners
-            # with aggregate reports get one explicitly labelled suite result.
+            if fresh:
+                observed = deepcopy(last["result"])
+            else:
+                checked = await self._execute_tool(
+                    role, "run_tests", {}, context=call_context, origin="adapter_validation"
+                )
+                observed = (
+                    checked["result"]
+                    if checked["ok"]
+                    else {
+                        "status": "error",
+                        "tests_run": 0,
+                        "failed": 0,
+                        "test_cases": [],
+                        "summary": checked["error"],
+                    }
+                )
             results = observed.get("results") or [
                 {
                     "test": "<observed test execution>",
-                    "status": observed["status"],
-                    "details": observed["summary"],
+                    "status": observed["status"]
+                    if observed.get("status") in {"passed", "failed", "error", "skipped"}
+                    else "error",
+                    "details": observed.get("summary", ""),
                 }
             ]
-            output["results"] = results
-            output["tests_to_run"] = observed["test_cases"] or [
-                "<observed test execution>"
-            ]
-            output["verdict"] = (
-                "fail"
-                if any(item["status"] in {"failed", "error"}
-                       for item in results + output.get("runtime_test_results", []))
-                or any(item["status"] in {"failed", "error", "untested"}
-                       for item in output.get("acceptance_results", []))
-                else "pass"
-            )
-            if observed["status"] != "passed":
-                output["blocking_issues"].append("Observed local tests did not pass")
-            output = parse_role_output(name, output).model_dump()
             runtime = {
                 key: observed[key]
                 for key in ("status", "tests_run", "failed", "test_cases", "summary")
@@ -1281,12 +1102,14 @@ class AgentRunner:
                     if key in observed
                 }
             )
+            runtime["results"] = results
             runtime["observation_ref"] = observed.get("observation_ref")
+            runtime["generated_tests"] = sorted(getattr(self.tools.workspace, "tester_paths", ()))
             runtime["summary"] = runtime["summary"] or "Observed local test execution"
-            runtime["patch_hash"] = request["artifacts"]["patch_hash"]
+            runtime["patch_hash"] = (request.get("artifacts") or {}).get("patch_hash", "")
             return RoleHandoff(output, runtime)
         if name == "Reviewer":
             return RoleHandoff(
-                output, {"patch_hash": request["artifacts"]["patch_hash"]}
+                output, {"patch_hash": (request.get("artifacts") or {}).get("patch_hash", "")}
             )
         return output

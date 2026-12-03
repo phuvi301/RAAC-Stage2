@@ -124,6 +124,21 @@ def _patch_ref(patch: str) -> dict[str, Any]:
     return {"patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(), "chars": len(patch)}
 
 
+def retry_artifacts(state: CollaborationState) -> dict[str, Any]:
+    """Artifacts a Developer retry receives: the report that triggered the loop plus earlier rounds."""
+    feedback = state.get("feedback") or {}
+    artifacts: dict[str, Any] = {"previous_patch": _patch(state),
+                                 "test_report": compact_test_report(state.get("test_results"))}
+    if feedback.get("from") in {"Code Reviewer", "Reviewer"}:  # L1 label / L2 role name
+        artifacts["review_report"] = state.get("review")
+    # The latest round is above; earlier rounds are otherwise invisible.
+    earlier = [entry for entry in state.get("iterations") or []
+               if entry.get("stage") != "developer" and entry.get("round", 0) < state.get("rounds", 0)]
+    if earlier:
+        artifacts["earlier_rounds"] = earlier
+    return artifacts
+
+
 def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
     return {
         "run_id": state.get("run_id"),
@@ -136,6 +151,8 @@ def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any
         "analysis": state.get("analysis"),
         "plan": state.get("plan"),
         "patch": state.get("patch"),
+        "coder_report": state.get("coder_report"),
+        "coder_summary": (state.get("coder_report") or {}).get("summary"),
         "test_results": state.get("test_results"),
         "review": state.get("review"),
         "iterations": list(state.get("iterations") or []),
@@ -193,7 +210,7 @@ def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
     approved = review_approved(state.get("review"), ac_catalog=catalog, patch_hash=patch_hash)[0] == "PASS"
     if tests_ok and approved:
         return "finish"  # early stop: the Code Reviewer accepted a passing patch
-    if is_test_side_failure(state.get("test_results")):
+    if is_test_side_failure(state.get("test_results")) and approved:
         return "finish"
     return "developer" if state.get("rounds", 0) < settings.max_rounds else "finish"
 
@@ -258,15 +275,7 @@ class L1Fixed(BaseLevel):
                                          "plan": state.get("plan")}
             if feedback:
                 # Retry: the Developer receives the structured report that triggered the loop.
-                artifacts["previous_patch"] = _patch(state)
-                artifacts["test_report"] = compact_test_report(state.get("test_results"))
-                if feedback.get("from") == "Code Reviewer":
-                    artifacts["review_report"] = state.get("review")
-                # The latest round is above; earlier rounds are otherwise invisible.
-                earlier = [entry for entry in state.get("iterations") or []
-                           if entry.get("stage") != "developer" and entry.get("round", 0) < state.get("rounds", 0)]
-                if earlier:
-                    artifacts["earlier_rounds"] = earlier
+                artifacts.update(retry_artifacts(state))
                 incoming = {"from": feedback["from"], "content": feedback.get("content")}
             else:
                 incoming = {"from": "Planner", "content": state.get("plan")}
@@ -315,12 +324,18 @@ class L1Fixed(BaseLevel):
             patch = _patch(state)
             test_results = state.get("test_results")
             compact_report = compact_test_report(test_results)
+            artifacts: dict[str, Any] = {
+                "spec": state.get("analysis"),
+                "plan": state.get("plan"),
+                "patch": patch,
+                "test_report": compact_report,
+            }
+            if state.get("coder_report"):
+                artifacts["coder_report"] = state.get("coder_report")
             update = dict(await invoke(
                 "Code Reviewer", state,
                 incoming_message={"from": "Tester", "content": compact_report},
-                artifacts={"spec": state.get("analysis"),
-                           "plan": state.get("plan"), "patch": patch,
-                           "test_report": compact_report},
+                artifacts=artifacts,
                 output_key="review",
             ))
             review = update.get("review")

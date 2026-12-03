@@ -57,37 +57,54 @@ class EnvelopesTests(unittest.TestCase):
 
 
 def commit_payload(data):
-    """Serialize existing scenario fixtures using the commit's wire fields."""
+    """Serialize existing scenario fixtures using the current wire fields."""
     if not isinstance(data, dict):
         return data
     if "status" in data and "blocking_issues" in data and "tests_run" not in data:
         return data
     if "acceptance_criteria" in data:
-        return {**data, "requirements": [{"id": "R1", "description": data["summary"]}],
-                "acceptance_criteria": [item["description"] if isinstance(item, dict) else item
-                                        for item in data["acceptance_criteria"]], "open_questions": []}
+        return {
+            "code_context": data.get("code_context", []),
+            "conflicts": data.get("conflicts", []),
+            "assumptions": data.get("assumptions", []),
+            "acceptance_criteria": [
+                item["description"] if isinstance(item, dict) else item
+                for item in data["acceptance_criteria"]
+            ],
+            "constraints": data.get("constraints", []),
+        }
     if "steps" in data:
-        return {**data, "steps": [{"id": int(str(step["id"]).removeprefix("S")),
-                "description": step["approach"], "files": [step["target"].split("::")[0]],
-                "depends_on": [], "ac_ids": step["ac_ids"]} for step in data["steps"]]}
+        return {
+            "steps": [
+                {
+                    "id": int(str(step["id"]).removeprefix("S")),
+                    "description": step.get("description") or step["approach"],
+                    "files": step.get("files") or [step["target"].split("::")[0]],
+                    "ac_ids": step.get("ac_ids", []),
+                }
+                for step in data["steps"]
+            ],
+            "interface_contracts": data.get("interface_contracts", {}),
+        }
     if "tests_run" in data:
-        names = data["test_cases"] or ["<no tests executed>"]
-        status = data["status"]
-        results = [{"test": name, "status": ("error" if status == "error" else
-                    "failed" if index < data["failed"] else "passed" if data["test_cases"] else "skipped"),
-                    "details": data["summary"]} for index, name in enumerate(names)]
-        return {"tests_to_run": names, "results": results,
-                "verdict": "fail" if any(item["status"] in {"failed", "error"} for item in results) else "pass",
-                "covered_ac_ids": data["covered_ac_ids"], "blocking_issues": data["blocking_issues"]}
+        return {
+            "covered_ac_ids": data.get("covered_ac_ids", []),
+            "failure_scope": data.get("failure_scope", "none" if data.get("failed", 0) == 0 else "product"),
+            "notes": data.get("notes") or data.get("blocking_issues", []),
+        }
     if "verdict" in data:
         rejected = data["verdict"] == "REJECT"
-        comments = [{"severity": "blocker", "message": issue} for issue in data["blocking_issues"]]
+        comments = [{"severity": "blocker", "message": issue} for issue in data.get("blocking_issues", [])]
         if rejected and not comments:
-            comments = [{"severity": "major", "message": "Fixture review rejects this change"}]
-        return {"decision": "reject" if rejected else "approve", "summary": data["summary"],
-                "comments": comments, "covered_ac_ids": data["covered_ac_ids"]}
+            comments = [{"severity": "blocker", "message": "Fixture review rejects this change"}]
+        return {
+            "decision": "request_changes" if rejected else "approve",
+            "summary": data["summary"],
+            "comments": comments,
+            "covered_ac_ids": data.get("covered_ac_ids", []),
+        }
     if "summary" in data:
-        return data.get("patch", "")
+        return {"summary": data["summary"], "blockers": data.get("blockers", [])}
     return data
 
 
@@ -133,7 +150,7 @@ class LocalChainTests(unittest.IsolatedAsyncioTestCase):
         with patch(__name__ + ".execute", side_effect=local_execute):
             await self.test_cli_nested_src_project_selects_tests_without_solution_file()
         self.assertIn("run_tests", {entry["tool"] for entry in approvals})
-        self.assertIn("run_commands", {entry["tool"] for entry in approvals})
+        self.assertIn("run_command", {entry["tool"] for entry in approvals})
         self.assertNotIn("edit_file", {entry["tool"] for entry in approvals})
 
     async def test_cli_nested_src_project_selects_tests_without_solution_file(self):
@@ -172,7 +189,8 @@ class ServiceTests(unittest.TestCase):
             nonlocal wrote_code, wrote_tests, fixed_tests
             payload = json.loads(request.content)
             messages = payload["messages"]
-            role_id = next(role for role in registry.roles if role.capitalize() in messages[0]["content"].splitlines()[0])
+            system_head = messages[0]["content"].replace("**", "")
+            role_id = next(role for role in registry.roles if system_head.startswith(f"You are the {role.capitalize()}"))
             expected = {"coder": "code-specialist", "tester": "test-specialist"}.get(role_id, "mock-project")
             self.assertEqual(payload["model"], expected)
             self.assertEqual(payload["max_tokens"], 8192 if role_id == "coder" else config.max_tokens)
@@ -185,20 +203,21 @@ class ServiceTests(unittest.TestCase):
                 self.assertNotIn("spec", work["artifacts"])
             elif system.startswith(("You are the Planner", "You are the Coder", "You are the Tester")):
                 self.assertNotIn("requirement", work)
-                self.assertEqual(work["artifacts"]["spec"]["interface_contracts"]["add"],
-                                 "app.service.add(a, b) returns a + b")
+                self.assertEqual(work["artifacts"]["spec"]["acceptance_criteria"], ["Correct sum"])
             else:
                 self.assertIn("requirement", work)
             tool_calls = None
             if system.startswith("You are the Analyst"):
                 output = {"summary": "Fix add", "constraints": [],
-                          "interface_contracts": {"add": "app.service.add(a, b) returns a + b"},
                           "acceptance_criteria": [{"id": "AC1", "description": "Correct sum"}]}
             elif system.startswith("You are the Planner"):
                 output = {"steps": [{"id": "S1", "ac_ids": ["AC1"], "target": "src/app/service.py::add",
                                      "approach": "Choose addition instead of subtraction", "complexity": "O(1)",
                                      "risks": ["Preserve negative inputs"]}],
-                          "interface_contracts": {"test_command": "PYTHONPATH=src python -m unittest discover -s checks"},
+                          "interface_contracts": {
+                              "add": "app.service.add(a, b) returns a + b",
+                              "test_command": "PYTHONPATH=src python -m unittest discover -s checks",
+                          },
                           "covered_ac_ids": ["AC1"]}
             elif system.startswith("You are the Environment"):
                 if any(message.get("role") == "tool" for message in messages[2:]):
@@ -216,13 +235,13 @@ class ServiceTests(unittest.TestCase):
                 output = None
                 tool_calls = [{"id": "write-source", "type": "function", "function": {"name": "edit_file",
                     "arguments": json.dumps({"path": "src/app/service.py", "content": implementation})}},
-                    {"id": "inspect-runtime", "type": "function", "function": {"name": "run_commands",
-                     "arguments": json.dumps({"commands": [
-                         {"command": ["python", "--version"], "cwd": "."},
-                         {"command": ["python", "-c", "from app.service import add; assert add(2, 3) == 5; print('smoke-ok')"],
-                          "cwd": ".", "env": {"PYTHONPATH": "src"}}]})}}]
+                    {"id": "inspect-runtime", "type": "function", "function": {"name": "run_command",
+                     "arguments": json.dumps({
+                         "command": ["python", "-c", "from app.service import add; assert add(2, 3) == 5; print('smoke-ok')"],
+                         "cwd": ".", "env": {"PYTHONPATH": "src"},
+                     })}}]
             elif system.startswith("You are the Coder"):
-                output = "--- a/src/app/service.py\n+++ b/src/app/service.py\n@@ -1,1 +1,81 @@\n-old\n+new\n"
+                output = {"summary": "Workspace changes saved", "blockers": []}
             elif system.startswith("You are the Tester") and not wrote_tests:
                 wrote_tests = True
                 output = None
@@ -230,15 +249,15 @@ class ServiceTests(unittest.TestCase):
                 self.assertIn("patch_context", work["artifacts"])
                 self.assertEqual(work["repository_changes"], [{"path": "src/app/service.py", "deleted": False}])
                 evidence = work["artifacts"]["coder_evidence"]
-                self.assertEqual(len(evidence), 2)
-                self.assertIn("smoke-ok", evidence[1]["stdout"])
+                self.assertEqual(len(evidence), 1)
+                self.assertIn("smoke-ok", evidence[0]["stdout"])
                 self.assertTrue(all(item["matches_final_patch"] for item in evidence))
                 self.assertEqual(work["artifacts"]["coder_summary"], "Workspace changes saved")
                 self.assertEqual(set(work["artifacts"]["plan"]), {"interface_contracts"})
                 self.assertIn("checks", work["artifacts"]["plan"]["interface_contracts"]["test_command"])
                 self.assertNotIn("Choose addition instead of subtraction", json.dumps(work))
-                tool_calls = [{"id": "inspect-source", "type": "function", "function": {"name": "read_files",
-                    "arguments": json.dumps({"files": [{"path": "src/app/service.py"}, {"path": "src/app/__init__.py"}]})}},
+                tool_calls = [{"id": "inspect-source", "type": "function", "function": {"name": "read_file",
+                    "arguments": json.dumps({"path": "src/app/service.py"})}},
                     {"id": "write-tests", "type": "function", "function": {"name": "edit_file",
                     "arguments": json.dumps({"path": "checks/test_service.py", "content": tests.replace("self.assertEqual(add(2, 3), 5)", "self.assertEqual(add(2, 3), 4)")})}},
                     {"id": "run-project-tests", "type": "function", "function": {"name": "run_tests",
@@ -255,7 +274,7 @@ class ServiceTests(unittest.TestCase):
                           "failed": 0, "test_cases": ["claimed"], "covered_ac_ids": ["AC1"], "blocking_issues": [], "summary": "Observed tests"}
             else:
                 self.assertIn("src/app/service.py", work["artifacts"]["patch"])
-                self.assertIn("smoke-ok", work["artifacts"]["coder_evidence"][1]["stdout"])
+                self.assertIn("smoke-ok", work["artifacts"]["coder_evidence"][0]["stdout"])
                 self.assertNotIn("steps", work["artifacts"]["plan"])
                 self.assertEqual(work["artifacts"]["plan"]["decisions"][0]["files"], ["src/app/service.py"])
                 output = {"patch_hash": work["artifacts"]["patch_hash"], "verdict": "PASS", "covered_ac_ids": ["AC1"],
@@ -269,7 +288,7 @@ class ServiceTests(unittest.TestCase):
 
         stdout = io.StringIO()
         args = SimpleNamespace(command="run-chain", model="mock-project", base_url="http://mock.invalid/v1", max_rounds=1,
-                               topology="chain", project_dir=str(self.project_dir))
+                               topology="chain", project_dir=str(self.project_dir), stream=False)
         with patch("raac.mas_cli.load_registry", return_value=registry), \
                 patch("raac.mas_cli.load_llm_config", return_value=config), \
                 patch("raac.mas_cli.LLMClient", side_effect=client_factory), redirect_stdout(stdout):
@@ -277,7 +296,7 @@ class ServiceTests(unittest.TestCase):
         output_dir = Path(json.loads(stdout.getvalue())["output"])
         record = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(code, 0, {key: record.get(key) for key in ("status", "stop_reason", "error")})
-        self.assertEqual(set(selected), set(registry.roles) - {"hub", "router", "environment"})
+        self.assertEqual(set(selected), {"analyst", "planner", "coder", "tester", "reviewer"})
         self.assertGreater(selected.count("coder"), 1)
         self.assertGreater(selected.count("tester"), 1)
         role_models = record["provenance"]["effective_config"]["role_models"]
@@ -295,14 +314,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((repo / "build/output.txt").read_text(), "local-build")
         self.assertEqual((repo / "src/app/service.py").read_text(), implementation)
         self.assertEqual((repo / "checks/test_service.py").read_text(), tests)
-        self.assertEqual(len(record["coder_evidence"]), 2)
+        self.assertEqual(len(record["coder_evidence"]), 1)
         self.assertNotIn("fabricated", json.dumps(record["coder_evidence"]))
-        self.assertEqual({file.name for file in output_dir.iterdir() if not file.name.startswith("lifecycle-")}, {"llm.jsonl", "result.json", "memory", "lifecycle.sqlite3"})
+        self.assertEqual({file.name for file in output_dir.iterdir() if not file.name.startswith("lifecycle-")}, {"llm.jsonl", "result.json", "lifecycle.sqlite3", "memory"})
         trace = [json.loads(line) for line in (output_dir / "llm.jsonl").read_text(encoding="utf-8").splitlines()]
-        rebuilt = next(event for event in trace if event["event"] == "coder_patch_rebuilt")
-        self.assertEqual(rebuilt["source"], "workspace")
-        self.assertEqual(rebuilt["reason"], "invalid_model_diff")
-        self.assertEqual(rebuilt["patch_hash"], record["patch_hash"])
         audit = next(event["request"] for event in trace
                      if event["event"] == "agent_started" and event["role"] == "Tester")
         self.assertEqual(audit["artifacts"]["plan"], {"interface_contracts": record["plan"]["interface_contracts"]})
@@ -315,7 +330,7 @@ class ServiceTests(unittest.TestCase):
                        if event["event"] == "tool_call_completed" and event["tool_name"] == "run_command")
         self.assertEqual(runtime["mode"], "local")
         self.assertEqual(runtime["exit_code"], 0)
-        self.assertIn("Python", runtime["stdout"] + runtime["stderr"])
+        self.assertIn("smoke-ok", runtime["stdout"] + runtime["stderr"])
 
     async def test_cli_full_chain_with_http_mock_and_local_execution(self):
         original = (self.project_dir / "repo/solution.py").read_text()
@@ -355,20 +370,24 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not wrote_code:
-                wrote_code = True
+            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
+                content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
+                wrote_code = True
                 tool_calls = [{"id": "write-code", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": implementation}),
+                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": content}),
                 }}]
             elif system.startswith("You are the Coder"):
                 output = {"summary": "Saved implementation fixture through edit_file"}
-            elif system.startswith("You are the Tester") and not wrote_tests:
-                wrote_tests = True
+            elif system.startswith("You are the Tester") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
-                tool_calls = [{"id": "write-tests", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
-                }}, {"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}}]
+                tool_calls = []
+                if not wrote_tests:
+                    wrote_tests = True
+                    tool_calls.append({"id": "write-tests", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
+                    }})
+                tool_calls.append({"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}})
             elif system.startswith("You are the Tester"):
                 output = {"patch_hash": work["artifacts"]["patch_hash"], "status": "passed",
                           "tests_run": 99, "failed": 0, "test_cases": ["invented"],
@@ -389,7 +408,7 @@ class ServiceTests(unittest.TestCase):
         stdout = io.StringIO()
         args = SimpleNamespace(command="run-chain", model="http-mock-verification",
                                base_url="http://http-mock.invalid/v1", max_rounds=1,
-                               topology="chain", project_dir=str(self.project_dir))
+                               topology="chain", project_dir=str(self.project_dir), stream=False)
         with patch.dict(os.environ, {"LLM_API_KEY": "integration-test-only"}), \
                 patch("raac.mas_cli.LLMClient", side_effect=client_factory), redirect_stdout(stdout):
             code = await execute(args)
@@ -413,7 +432,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(record["execution"]["mode"], "local")
         self.assertNotIn("evaluation", record)
         self.assertNotIn("sandbox_image_id", record)
-        self.assertEqual(record["provenance"]["registry_version"], "0.19.6")
+        self.assertEqual(record["provenance"]["registry_version"], "0.27.0")
         declaration = record["provenance"]["registry_snapshot"]["roles"]["planner"]
         self.assertEqual(declaration["role"], "Planner")
         self.assertEqual(declaration["model"], {"ref": "default"})
@@ -424,7 +443,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((self.project_dir / "repo/solution.py").read_text(), SOLUTION)
         self.assertEqual(apply_solution_patch(original, record["patch"]), SOLUTION)
         self.assertEqual((self.project_dir / "repo/test_generated.py").read_text(), GENERATED)
-        self.assertEqual({path.name for path in output_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "memory", "lifecycle.sqlite3"})
+        self.assertEqual({path.name for path in output_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3", "memory"})
         self.assertEqual(record["provenance"]["workspace"]["mode"], "in_place")
         self.assertEqual(record["provenance"]["workspace"]["repo_dir"], str(self.project_dir / "repo"))
         trace = [json.loads(line) for line in (output_dir / "llm.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -434,14 +453,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(record["trace"]["event_count"], len(trace))
         environment_calls = [event for event in trace if event["event"] == "agent_started" and event["agent_id"] == "environment"]
         self.assertEqual(len(environment_calls), 0)
-        self.assertEqual(decision["topology_version"], "6")
+        self.assertEqual(decision["topology_version"], "8")
         self.assertTrue(record["test_report"]["observation_ref"])
         self.assertIsNone(record["environment_report"])
         self.assertEqual([event["sequence"] for event in trace], list(range(1, len(trace) + 1)))
         planner = next(event for event in trace if event["event"] == "agent_started" and event["agent_id"] == "planner")
         self.assertEqual(planner["request"]["incoming_message"]["from"], "Analyst")
         tool_events = [event for event in trace if event["event"] == "tool_call_completed"]
-        self.assertTrue(any(event["origin"] == "adapter_validation" for event in tool_events))
+        self.assertTrue(any(event["tool_name"] == "run_tests" for event in tool_events))
         self.assertTrue(all(event.get("agent_call_id") for event in tool_events))
 
         # A second run uses current code + new requirements. No result/workspace
@@ -471,7 +490,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((self.project_dir / "repo/solution.py").read_text(), follow_up)
         self.assertEqual(apply_solution_patch(SOLUTION, second["patch"]), follow_up)
         self.assertEqual((self.project_dir / "repo/test_generated.py").read_text(), ENVELOPE_TESTS)
-        self.assertEqual({path.name for path in second_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "memory", "lifecycle.sqlite3"})
+        self.assertEqual({path.name for path in second_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3", "memory"})
 
 
     async def test_cli_star_topology_runs_through_the_hub_with_http_mock(self):
@@ -513,20 +532,24 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not wrote_code:
-                wrote_code = True
+            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
+                content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
+                wrote_code = True
                 tool_calls = [{"id": "write-code", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": implementation}),
+                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": content}),
                 }}]
             elif system.startswith("You are the Coder"):
                 output = {"summary": "Saved implementation fixture through edit_file"}
-            elif system.startswith("You are the Tester") and not wrote_tests:
-                wrote_tests = True
+            elif system.startswith("You are the Tester") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
-                tool_calls = [{"id": "write-tests", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
-                }}, {"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}}]
+                tool_calls = []
+                if not wrote_tests:
+                    wrote_tests = True
+                    tool_calls.append({"id": "write-tests", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
+                    }})
+                tool_calls.append({"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}})
             elif system.startswith("You are the Tester"):
                 output = {"patch_hash": work["artifacts"]["patch_hash"], "status": "passed",
                           "tests_run": 99, "failed": 0, "test_cases": ["invented"],
@@ -549,7 +572,7 @@ class ServiceTests(unittest.TestCase):
         stdout = io.StringIO()
         args = SimpleNamespace(command="run-chain", model="http-mock-verification",
                                base_url="http://http-mock.invalid/v1", max_rounds=1,
-                               topology="star", hub="llm", max_dispatches=None, project_dir=str(self.project_dir))
+                               topology="star", hub="llm", max_dispatches=None, project_dir=str(self.project_dir), stream=False)
         with patch.dict(os.environ, {"LLM_API_KEY": "integration-test-only"}),                 patch("raac.mas_cli.LLMClient", side_effect=client_factory), redirect_stdout(stdout):
             code = await execute(args)
         self.assertEqual(code, 0)
@@ -557,7 +580,7 @@ class ServiceTests(unittest.TestCase):
         record = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(record["verdict"], "PASS")
         decision = record["coordinator_decision"]
-        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "2"))
+        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "4"))
         self.assertEqual((decision["hub_mode"], decision["max_dispatches"]), ("llm", 12))
         self.assertEqual(record["topology"], "star")
         hub_events = [event for event in record["events"] if event["event"] == "hub_decision"]
@@ -611,20 +634,24 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not wrote_code:
-                wrote_code = True
+            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
+                content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
+                wrote_code = True
                 tool_calls = [{"id": "write-code", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": implementation}),
+                    "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": content}),
                 }}]
             elif system.startswith("You are the Coder"):
                 output = {"summary": "Saved implementation fixture through edit_file"}
-            elif system.startswith("You are the Tester") and not wrote_tests:
-                wrote_tests = True
+            elif system.startswith("You are the Tester") and not any(m.get("role") == "tool" for m in messages[2:]):
                 output = None
-                tool_calls = [{"id": "write-tests", "type": "function", "function": {
-                    "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
-                }}, {"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}}]
+                tool_calls = []
+                if not wrote_tests:
+                    wrote_tests = True
+                    tool_calls.append({"id": "write-tests", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py", "content": generated_source}),
+                    }})
+                tool_calls.append({"id": "select-suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}})
             elif system.startswith("You are the Tester"):
                 output = {"patch_hash": work["artifacts"]["patch_hash"], "status": "passed",
                           "tests_run": 99, "failed": 0, "test_cases": ["invented"],
@@ -651,7 +678,7 @@ class ServiceTests(unittest.TestCase):
         stdout = io.StringIO()
         args = SimpleNamespace(command="run-chain", model="http-mock-verification",
                                base_url="http://http-mock.invalid/v1", max_rounds=2,
-                               topology="star", hub="llm", max_dispatches=None, project_dir=str(self.project_dir))
+                               topology="star", hub="llm", max_dispatches=None, project_dir=str(self.project_dir), stream=False)
         with patch.dict(os.environ, {"LLM_API_KEY": "integration-test-only"}),                 patch("raac.mas_cli.LLMClient", side_effect=client_factory), redirect_stdout(stdout):
             code = await execute(args)
         self.assertEqual(code, 0, stdout.getvalue())
@@ -659,7 +686,7 @@ class ServiceTests(unittest.TestCase):
         record = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(record["verdict"], "PASS")
         decision = record["coordinator_decision"]
-        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "2"))
+        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "4"))
         self.assertEqual((decision["hub_mode"], decision["max_dispatches"]), ("llm", 12))
         self.assertEqual(record["topology"], "star")
         hub_events = [event for event in record["events"] if event["event"] == "hub_decision"]

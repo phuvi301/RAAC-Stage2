@@ -16,7 +16,7 @@ async def test_repair_once_without_executing_text(tmp_path, invalid):
         {"content": invalid}, {"content": json.dumps(FINAL)},
     ])
     try:
-        assert (await runner("Analyst", request()))["summary"] == FINAL["summary"]
+        assert (await runner("Analyst", request())) == FINAL
         assert len(seen) == 2
         assert "Correct the response format once" in seen[1]["messages"][-1]["content"]
         state = runner.checkpoints.latest_run("run-one")
@@ -40,10 +40,10 @@ async def test_second_invalid_output_fails_with_code(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dsml_documented_inside_valid_json_is_not_a_tool_call(tmp_path):
-    output = {**FINAL, "summary": '<DSML invoke name="example"> is documentation'}
+    output = {**FINAL, "constraints": ['<DSML invoke name="example"> is documentation']}
     runner, client, seen = make_runner(tmp_path, [{"content": json.dumps(output)}])
     try:
-        assert (await runner("Analyst", request()))["summary"] == output["summary"]
+        assert (await runner("Analyst", request())) == output
         assert len(seen) == 1
     finally:
         await client.aclose()
@@ -52,6 +52,7 @@ async def test_dsml_documented_inside_valid_json_is_not_a_tool_call(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid,code,saved", [
     ('{"patch":"not a diff"}', "invalid_output", False),
+    ("plain prose without json", "invalid_output", True),
     ('<｜｜DSML｜｜ invoke name="replace_text">', "invalid_tool_call_format", False),
     ('<｜｜DSML｜｜ invoke name="replace_text">', "invalid_tool_call_format", True),
 ])
@@ -168,17 +169,79 @@ async def test_coder_progress_is_bounded_and_tracks_stale_evidence(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_near_deadline_coder_receives_handoff_hint_without_losing_tools(tmp_path):
-    runner, client, seen = make_runner(tmp_path, [{"content": " "}])
-    req = {**request(), "deadline_at": time.time() + 45}
+async def test_coder_prefix_stays_byte_identical_across_turns_and_final_call(tmp_path):
+    runner, client, seen = make_runner(
+        tmp_path,
+        [
+            {"tool_calls": [tool("edit_file", {"path": "value.py", "content": "VALUE = 2\n"}, "edit-1")]},
+            {"tool_calls": [tool("read_file", {"path": "value.py"}, "read-1")]},
+            {"content": json.dumps({"summary": "Updated value", "blockers": []})},
+        ],
+    )
+    object.__setattr__(runner.registry.get("Coder").spec, "max_llm_calls", 4)
     try:
-        output = await runner("Coder", req)
-        assert output.output == ""
-        system = seen[0]["messages"][0]["content"]
-        assert "Deadline is near" in system
-        assert '"calls_left_including_this": 20' in system
-        assert seen[0]["tools"]
-        progress = system.split("Runtime progress: ", 1)[1]
-        assert len(progress) < 1500
+        handoff = await runner("Coder", request())
+        assert handoff.output == {"summary": "Updated value", "blockers": []}
+        assert "+VALUE = 2" in handoff.runtime["patch"]
+        assert len(seen) == 3
+        assert seen[0]["messages"][0] == seen[1]["messages"][0] == seen[2]["messages"][0]
+        assert seen[0]["messages"][1] == seen[1]["messages"][1] == seen[2]["messages"][1]
+        assert "Runtime progress:" not in seen[0]["messages"][0]["content"]
+        assert seen[0]["tools"] and seen[1]["tools"]
+        assert not seen[2].get("tools")
+        assert seen[2]["messages"][-1]["role"] == "user"
+        assert "Tools are unavailable on this handoff turn" in seen[2]["messages"][-1]["content"]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_coder_empty_completion_triggers_single_repair(tmp_path):
+    runner, client, seen = make_runner(
+        tmp_path,
+        [{"content": " "}, {"content": json.dumps({"summary": "Done", "blockers": []})}],
+    )
+    try:
+        handoff = await runner("Coder", request())
+        assert handoff.output == {"summary": "Done", "blockers": []}
+        assert len(seen) == 2
+        assert runner.checkpoints.latest_run("run-one")["output_recoveries"] == 1
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_planner_missing_ac_id_repairs_once(tmp_path):
+    bad_plan = {"steps": [{"id": 1, "description": "step", "files": ["value.py"], "ac_ids": ["AC1"]}], "interface_contracts": {}}
+    good_plan = {"steps": [{"id": 1, "description": "step", "files": ["value.py"], "ac_ids": ["AC1", "AC2"]}], "interface_contracts": {}}
+    runner, client, seen = make_runner(
+        tmp_path, [{"content": json.dumps(bad_plan)}, {"content": json.dumps(good_plan)}]
+    )
+    req = request() | {"artifacts": {"ac_catalog": {"AC1": "first", "AC2": "second"}}}
+    try:
+        result = await runner("Planner", req)
+        assert result == good_plan
+        assert len(seen) == 2
+        assert "steps[].ac_ids must cover" in seen[1]["messages"][-1]["content"]
+        assert runner.checkpoints.latest_run("run-one")["output_recoveries"] == 1
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_reviewer_approve_missing_covered_ac_ids_repairs_once(tmp_path):
+    bad_review = {"decision": "approve", "summary": "LGTM", "comments": [], "covered_ac_ids": ["AC1"]}
+    good_review = {"decision": "approve", "summary": "LGTM", "comments": [], "covered_ac_ids": ["AC1", "AC2"]}
+    runner, client, seen = make_runner(
+        tmp_path, [{"content": json.dumps(bad_review)}, {"content": json.dumps(good_review)}]
+    )
+    req = request() | {"artifacts": {"patch_hash": "fixture-hash", "ac_catalog": {"AC1": "first", "AC2": "second"}}}
+    try:
+        result = await runner("Reviewer", req)
+        assert result.output == good_review
+        assert result.runtime == {"patch_hash": "fixture-hash"}
+        assert len(seen) == 2
+        assert "covered_ac_ids" in seen[1]["messages"][-1]["content"]
+        assert runner.checkpoints.latest_run("run-one")["output_recoveries"] == 1
     finally:
         await client.aclose()

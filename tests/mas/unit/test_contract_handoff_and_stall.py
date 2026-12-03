@@ -27,30 +27,46 @@ class Agents:
     async def __call__(self, role, request):
         self.calls.append((role, deepcopy(request)))
         if role == "Analyst":
-            return {"product_goal": "Return zero for empty input", "target_users": ["dev"],
-                    "user_flows": [{"id": "UF1", "title": "call", "actor": "dev", "steps": ["call f([])"]}],
-                    "functional_requirements": [{"id": "R1", "description": "Empty input returns zero"}],
-                    "acceptance_criteria": ["Empty input returns zero"]}
+            return {
+                "code_context": [{"path": "app.py", "symbol": "f", "note": "Return zero for empty input"}],
+                "conflicts": [],
+                "assumptions": [],
+                "acceptance_criteria": ["Empty input returns zero"],
+                "constraints": [],
+            }
         if role == "Planner":
-            return {"steps": [{"id": 1, "description": "Add guard", "files": ["app.py"], "ac_ids": ["AC1"]}],
-                    "test_strategy": {"test_framework": "pytest", "test_command": "pytest"},
-                    "covered_ac_ids": ["AC1"]}
+            return {
+                "steps": [{"id": 1, "description": "Add guard", "files": ["app.py"], "ac_ids": ["AC1"]}],
+                "interface_contracts": {},
+            }
         if role == "Coder":
             line = "same" if self.same_patch else f"attempt_{request['round']}"
-            return RoleHandoff(f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{line}\n", {"summary": "guard"})
+            patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{line}\n"
+            return RoleHandoff({"summary": "guard", "blockers": []}, {"patch": patch})
         if role == "Tester":
             passed = request["round"] >= self.pass_on_round
-            output = {"tests_to_run": ["test_empty"], "verdict": "pass" if passed else "fail",
-                      "results": [{"test": "test_empty", "status": "passed" if passed else "failed",
-                                   "details": "ok" if passed else "raises"}],
-                      "generated_tests": ["tests/test_app.py"], "covered_ac_ids": ["AC1"],
-                      "blocking_issues": [] if passed else ["Empty input raises"]}
-            runtime = {"patch_hash": request["artifacts"]["patch_hash"], "status": "passed" if passed else "failed",
-                       "tests_run": 1, "failed": 0 if passed else 1, "test_cases": ["test_empty"], "summary": "fake"}
+            output = {
+                "covered_ac_ids": ["AC1"],
+                "failure_scope": "none" if passed else "product",
+                "notes": [] if passed else ["Empty input raises"],
+            }
+            runtime = {
+                "patch_hash": request["artifacts"]["patch_hash"],
+                "status": "passed" if passed else "failed",
+                "tests_run": 1,
+                "failed": 0 if passed else 1,
+                "skipped": 0,
+                "test_cases": ["test_empty"],
+                "generated_tests": ["tests/test_app.py"],
+                "results": [{"test": "test_empty", "status": "passed" if passed else "failed",
+                             "details": "ok" if passed else "raises"}],
+                "summary": "fake",
+            }
             return RoleHandoff(output, runtime)
-        return RoleHandoff({"decision": "approve", "stop": True, "completion_status": "completed", "summary": "ok",
-                            "comments": [], "covered_ac_ids": ["AC1"]},
-                           {"patch_hash": request["artifacts"]["patch_hash"]})
+        return RoleHandoff(
+            {"decision": "approve", "summary": "ok", "comments": [], "covered_ac_ids": ["AC1"]},
+            {"patch_hash": request["artifacts"]["patch_hash"]},
+        )
 
 
 class ContractAndStallTests(unittest.IsolatedAsyncioTestCase):
@@ -88,7 +104,7 @@ class ContractAndStallTests(unittest.IsolatedAsyncioTestCase):
         testers = [request for role, request in agents.calls if role == "Tester"]
         self.assertNotIn("previous_test_round", testers[0]["artifacts"])
         previous = testers[1]["artifacts"]["previous_test_round"]
-        self.assertEqual(previous["blocking_issues"], ["Empty input raises"])
+        self.assertEqual(previous["notes"], ["Empty input raises"])
         self.assertEqual(previous["generated_tests"], ["tests/test_app.py"])
         self.assertEqual([item["test"] for item in previous["failed_results"]], ["test_empty"])
 
@@ -108,8 +124,19 @@ def test_previous_test_summary_keeps_only_failures_and_generated_tests():
               "results": [{"test": "a", "status": "passed", "details": "ok"},
                           {"test": "b", "status": "failed", "details": "boom"}],
               "runtime_test_results": [{"test": "env", "status": "failed", "details": "missing"}],
-              "blocking_issues": ["b fails"], "tests_to_run": ["x"] * 50}
+              "notes": ["b fails in test_b"],
+              "blocking_issues": ["legacy blocker"], "tests_to_run": ["x"] * 50}
     summary = previous_test_summary(report)
     assert summary["generated_tests"] == ["tests/test_a.py"]
     assert [item["test"] for item in summary["failed_results"]] == ["b"]
-    assert summary["failed_runtime_checks"][0]["test"] == "env" and "tests_to_run" not in summary
+    assert summary["notes"] == ["b fails in test_b"]
+    assert "failed_runtime_checks" not in summary
+    assert "blocking_issues" not in summary
+    assert "tests_to_run" not in summary
+
+
+def test_previous_test_summary_falls_back_to_blocking_issues_when_notes_missing():
+    report = {"status": "failed", "verdict": "fail", "blocking_issues": ["missing dep"]}
+    summary = previous_test_summary(report)
+    assert summary["notes"] == ["missing dep"]
+    assert "blocking_issues" not in summary

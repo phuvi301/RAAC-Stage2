@@ -21,18 +21,6 @@ IMMUTABLE_CONTRACT_HEADINGS = (
 )
 CONTRACT_ROLES = {"Planner", "Coder", "Tester", "Reviewer"}
 
-SPEC_KEEP = {
-    "Coder": ("product_goal", "non_functional_requirements", "out_of_scope", "assumptions", "open_questions"),
-    "Tester": ("product_goal", "functional_requirements", "user_flows", "non_functional_requirements",
-               "interface_contracts", "out_of_scope", "assumptions", "open_questions"),
-}
-SPEC_NOTE = {
-    "Coder": "acceptance_criteria are verbatim in artifacts.ac_catalog; interface_contracts, user flows and "
-             "functional requirements are turned into artifacts.plan (steps, interface_contracts). The full spec "
-             "remains in the run artifact.",
-    "Tester": "acceptance_criteria are verbatim in artifacts.ac_catalog. The full spec remains in the run artifact.",
-}
-
 
 def extract_immutable_contract(requirement) -> str | None:
     """Mục hợp đồng toàn cục (tới tiêu đề `## ` kế tiếp) trong requirement markdown, None nếu không có."""
@@ -47,7 +35,7 @@ def extract_immutable_contract(requirement) -> str | None:
 
 
 def previous_test_summary(report) -> dict | None:
-    """Tester chạy lại: chỉ test đã sinh và các ca fail/blocker của vòng trước, thay cho cả transcript."""
+    """Tester chạy lại: chỉ test đã sinh và các ca fail/ghi chú của vòng trước, thay cho cả transcript."""
     if not isinstance(report, dict):
         return None
     failed = [{"test": clip_text(str(item.get("test", "")), 300), "status": item.get("status"),
@@ -55,12 +43,11 @@ def previous_test_summary(report) -> dict | None:
               for item in report.get("results") or [] if isinstance(item, dict)
               and item.get("status") in {"failed", "error"}][:10]
     return {key: value for key, value in {
-        "status": report.get("status"), "verdict": report.get("verdict"),
+        "status": report.get("status"),
+        "verdict": report.get("verdict"),
         "generated_tests": report.get("generated_tests"),
         "failed_results": failed,
-        "failed_runtime_checks": [item for item in report.get("runtime_test_results") or []
-                                  if isinstance(item, dict) and item.get("status") in {"failed", "error"}][:10],
-        "blocking_issues": report.get("blocking_issues"),
+        "notes": report.get("notes") or report.get("blocking_issues"),
     }.items() if value not in (None, [], "")}
 
 
@@ -88,20 +75,43 @@ def _select_task_input(request, *, role=None):
     return result
 
 
+def _rewrite_task_incoming(incoming, requirement) -> None:
+    """Replace raw requirement copies/refs in incoming_message with artifacts.task."""
+    if not isinstance(incoming, dict):
+        return
+    for key, value in list(incoming.items()):
+        if key == "requirement" or (key == "content" and requirement is not None and value == requirement):
+            del incoming[key]
+            incoming[key + "_ref"] = "artifacts.task"
+        elif key.endswith("_ref") and value == "requirement":
+            incoming[key] = "artifacts.task"
+
+
 def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = False) -> dict:
     """Select the role handoff before the runner receives it, independent of compaction.
 
     ``keep_requirement`` is for callers whose role has no spec to fall back on.
     """
-    result = deepcopy(request) if keep_requirement else _select_task_input(request, role=role)
-    incoming = result.get("incoming_message")
-    artifacts = result.get("artifacts", {})
-    contract = extract_immutable_contract(request.get("requirement"))
-    if contract and role in CONTRACT_ROLES and isinstance(artifacts, dict):
-        artifacts["immutable_contract"] = contract
-        if role == "Reviewer" and not keep_requirement and isinstance(artifacts.get("spec"), dict):
-            # Reviewer đối chiếu với spec + AC + hợp đồng; không gửi lại cả requirement.
-            result.pop("requirement", None)
+    raw_artifacts = request.get("artifacts")
+    has_task_artifact = isinstance(raw_artifacts, dict) and isinstance(raw_artifacts.get("task"), dict)
+    if has_task_artifact:
+        result = deepcopy(request)
+        requirement = result.pop("requirement", None)
+        incoming = result.get("incoming_message")
+        artifacts = result.get("artifacts", {})
+        _rewrite_task_incoming(incoming, requirement)
+        if artifacts["task"].get("acceptance_criteria"):
+            artifacts.pop("ac_catalog", None)
+    else:
+        result = deepcopy(request) if keep_requirement else _select_task_input(request, role=role)
+        incoming = result.get("incoming_message")
+        artifacts = result.get("artifacts", {})
+        contract = extract_immutable_contract(request.get("requirement"))
+        if contract and role in CONTRACT_ROLES and isinstance(artifacts, dict):
+            artifacts["immutable_contract"] = contract
+            if role == "Reviewer" and not keep_requirement and isinstance(artifacts.get("spec"), dict):
+                # Reviewer đối chiếu với spec + AC + hợp đồng; không gửi lại cả requirement.
+                result.pop("requirement", None)
     if isinstance(incoming, dict):
         for key, value in list(incoming.items()):
             if key == "from":
@@ -127,13 +137,6 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
         for key, value in incoming.items():
             if key.endswith("_ref") and value == "artifacts.environment_report" and "environment_report" not in artifacts:
                 incoming[key] = "environment_report"
-    # Coder/Tester: spec gửi lại mỗi lượt gọi nên chỉ giữ phần chưa có ở chỗ khác. AC đã có nguyên văn trong
-    # ac_catalog; Coder có interface_contracts trong plan và các bước của plan thay cho FR/user flow.
-    spec = artifacts.get("spec") if isinstance(artifacts, dict) else None
-    if isinstance(spec, dict) and role in SPEC_KEEP and isinstance(artifacts.get("ac_catalog"), dict):
-        kept = {key: deepcopy(value) for key, value in spec.items() if key in SPEC_KEEP[role]}
-        kept["omitted"] = SPEC_NOTE[role]
-        artifacts["spec"] = kept
     # Resolve duplicate incoming payloads first, so they cannot reintroduce a
     # full plan after filtering. The generated references still resolve here.
     plan = artifacts.get("plan") if isinstance(artifacts, dict) else None

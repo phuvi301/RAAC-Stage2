@@ -30,7 +30,6 @@ from raac.common.agent_contracts import (  # noqa: F401
     OutputFormatError,
     PlannerOutput,
     PlanStep,
-    Requirement,
     ReviewComment,
     ReviewerOutput,
     RoleHandoff,
@@ -72,6 +71,7 @@ class WorkItem(StructuredOutput):
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     constraints: list[Text] = Field(default_factory=list)
     parent_context: dict[str, Any] = Field(default_factory=dict)
+    task_artifact: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def unique_criteria(self):

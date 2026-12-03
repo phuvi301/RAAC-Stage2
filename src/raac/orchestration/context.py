@@ -268,6 +268,114 @@ def build_micro_prompt(
     return "\n".join(sections)
 
 
+def _build_toolchain_info(
+    toolchain: dict[str, Any] | None,
+    env_check: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Build compact non-secret toolchain and required-env status dict."""
+    info: dict[str, Any] = {}
+    if toolchain:
+        selected = {
+            tool: {"version": item.get("version"), "bin": item.get("home") or item.get("bin")}
+            for tool, item in (toolchain.get("selected") or {}).items()
+        }
+        if selected:
+            info["selected"] = selected
+        if toolchain.get("missing"):
+            info["missing"] = toolchain["missing"]
+        test_command = (toolchain.get("commands") or {}).get("test_command")
+        if test_command:
+            info["test_command"] = test_command
+    if env_check and env_check.get("required"):
+        provided = env_check.get("provided") or {}
+        info["required_env_vars"] = {
+            name: ("present" if name in provided else "missing")
+            for name in env_check["required"]
+        }
+    return info
+
+
+def build_micro_task_artifact(
+    task: dict[str, Any],
+    tasks_data: dict[str, Any],
+    *,
+    repo_snapshot: dict[str, Any],
+    dependency_handoffs: Sequence[HandoffNote],
+    toolchain: dict[str, Any] | None = None,
+    env_check: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a structured single-source task artifact for Micro MAS execution."""
+    ctx = task.get("context_slice") or {}
+    frs = ctx.get("functional_requirements") or []
+    acceptance_criteria = [
+        {"id": ac["id"], "fr_id": fr["id"], "given": ac["given"], "when": ac["when"], "then": ac["then"]}
+        for fr in frs
+        for ac in fr.get("acceptance_criteria") or []
+    ]
+    functional_requirements = [
+        {"id": fr["id"], "description": fr["description"], "priority": fr.get("priority", "medium")}
+        for fr in frs
+    ]
+    non_functional_requirements = [
+        {
+            "id": item["id"],
+            "category": item["category"],
+            "requirement": item["requirement"],
+            "metric": item.get("metric", ""),
+        }
+        for item in ctx.get("non_functional_requirements") or []
+    ]
+    external_integrations = [
+        {
+            "id": item["id"],
+            "name": item["name"],
+            "purpose": item["purpose"],
+            "failure_behavior": item.get("failure_behavior", ""),
+        }
+        for item in ctx.get("external_integrations") or []
+    ]
+    global_contract: dict[str, Any] = {
+        "tech_stack": tasks_data.get("global_tech_stack") or {},
+        "runtime_contract": tasks_data.get("global_runtime_contract") or {},
+        "constraints": [
+            {"id": c["id"], "category": c["category"], "rule": c["rule"]}
+            for c in ctx.get("global_constraints") or []
+        ],
+        "api_contracts": ctx.get("api_contracts") or [],
+        "data_models": ctx.get("data_models") or [],
+        "modules": ctx.get("modules") or [],
+        "files": ctx.get("files") or [],
+        **({"security_architecture": ctx["security_architecture"]} if ctx.get("security_architecture") else {}),
+    }
+    artifact: dict[str, Any] = {
+        "id": task["id"],
+        "title": task.get("title", ""),
+        "kind": task.get("kind", ""),
+        "goal": task.get("goal", ""),
+        "depends_on": list(task.get("depends_on") or []),
+        "target_paths": list(task.get("target_paths") or []),
+        "verification_scope": task.get("verification_scope", ""),
+        "acceptance_criteria": acceptance_criteria,
+        "functional_requirements": functional_requirements,
+        "global_contract": global_contract,
+    }
+    optional = {
+        "integration_notes": task.get("integration_notes"),
+        "non_functional_requirements": non_functional_requirements,
+        "external_integrations": external_integrations,
+        "assumptions": ctx.get("relevant_assumptions"),
+        "open_questions": ctx.get("relevant_open_questions"),
+        "dependency_handoffs": [note.model_dump(mode="json") for note in dependency_handoffs],
+        "toolchain": _build_toolchain_info(toolchain, env_check),
+        "existing_target_files": repo_snapshot.get("existing_target_files"),
+        "missing_target_paths": repo_snapshot.get("missing_target_paths"),
+    }
+    for key, value in optional.items():
+        if value:
+            artifact[key] = value
+    return artifact
+
+
 def extract_handoff(
     task: dict[str, Any],
     mas_record: dict[str, Any],

@@ -216,6 +216,7 @@ def _environment_tools(baseline):
     tools.coder_paths, tools.tester_paths = set(), set()
     tools.environment_generated_paths = set()
     tools.code_edit_count = 0
+    tools.test_edit_count = 0
     tools.current_modes = {}
     tools.executor = SimpleNamespace(trace=None)
     return tools
@@ -362,3 +363,79 @@ async def test_tester_report_path_may_not_overwrite_base_source(monkeypatch):
         await _tester_run_tests(monkeypatch, tools, {"app.py": b"1"}, {"app.py": b"<testsuite/>"},
                                 command=["python", "-m", "pytest"], report_path="app.py")
     assert tools.integrity_error == "Tester modified baseline tests"
+
+
+def _in_memory_docker_executor(initial_files):
+    import time
+
+    files = dict(initial_files)
+    pending = {}
+
+    class FakeContainer:
+        id = "fake-container-1"
+
+        def exec_run(self, cmd, **_kwargs):
+            req = json.loads(pending[cmd[-1]])
+            op = req["operation"]
+            if op == "snapshot":
+                payload = [{"path": p, "content": base64.b64encode(d).decode(), "mode": 0o644}
+                           for p, d in sorted(files.items())]
+            elif op == "stat":
+                p = req["path"]
+                is_dir = p == "." or any(k.startswith(p + "/") for k in files)
+                is_file = p in files
+                payload = {"exists": is_dir or is_file, "directory": is_dir, "file": is_file,
+                           "size": len(files.get(p, b""))}
+            elif op == "mkdir":
+                payload = {"ok": True}
+            elif op == "write":
+                files[req["path"]] = base64.b64decode(req["content"])
+                payload = {"ok": True}
+            elif op == "read":
+                payload = base64.b64encode(files[req["path"]]).decode()
+            elif op == "delete":
+                files.pop(req["path"])
+                payload = {"ok": True}
+            else:
+                raise AssertionError(f"Unexpected rpc op: {op}")
+            return SimpleNamespace(exit_code=0, output=json.dumps(payload).encode())
+
+    return SimpleNamespace(
+        deadline=time.monotonic() + 60.0,
+        container=FakeContainer(),
+        environment=None,
+        trace=None,
+        put_file=lambda path, data: pending.__setitem__(path, data),
+    )
+
+
+@pytest.mark.asyncio
+async def test_docker_workspace_tracks_and_restores_test_edit_count():
+    executor = _in_memory_docker_executor({"app.py": b"x = 1\n"})
+    tools = DockerWorkspaceTools("Implement feature", executor)
+    assert tools.test_edit_count == 0
+    snap0 = tools.snapshot_runtime()
+    assert snap0["test_edit_count"] == 0
+
+    tools.edit_file(role="Tester", path="tests/test_dev.py", content="def test_ok():\n    assert True\n")
+    assert tools.test_edit_count == 1
+    snap1 = tools.snapshot_runtime()
+    assert snap1["test_edit_count"] == 1
+
+    tools.delete_file(role="Tester", path="tests/test_dev.py")
+    assert tools.test_edit_count == 2
+
+    # Restoring snap0 after returning workspace to baseline restores test_edit_count == 0.
+    tools.restore_runtime(snap0)
+    assert tools.test_edit_count == 0
+
+
+@pytest.mark.asyncio
+async def test_docker_mutating_command_increments_test_edit_count():
+    tools = _environment_tools({"app.py": b"1"})
+    tools.test_edit_count = 0
+    before = {"app.py": b"1"}
+    after = {"app.py": b"1", "tests/test_a.py": b"a", "tests/test_b.py": b"b"}
+    await _run_with_snapshots(tools, "Tester", before, after)
+    assert tools.tester_paths == {"tests/test_a.py", "tests/test_b.py"}
+    assert tools.test_edit_count == 2

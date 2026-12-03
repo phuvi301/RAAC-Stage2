@@ -127,7 +127,7 @@ async def test_l2_adapter_records_routing_decision_and_l2_config(tmp_path, monke
         events = ({"event": "routing_decided", "selected_roles": ["Coder", "Tester"]},)
 
         async def run(self, *, run_id, task, level, config):
-            assert level.name == "L2" and config["version"] == "l2-routing-v1"
+            assert level.name == "L2" and config["version"] == "l2-routing-v2"
             return SimpleNamespace(state={"status": "completed", "routing": routing, "result": {
                 "status": "completed", "verdict": "PASS", "stop_reason": "tests_passed_no_review",
                 "rounds_completed": 1, "routing": routing}})

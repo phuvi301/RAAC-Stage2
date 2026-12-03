@@ -10,7 +10,7 @@ import unittest
 from raac.harness.layer3_execution.local_executor import LocalExecutor, LocalExecutionPolicy
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
-from raac.registry.loader import load_registry
+from raac.registry.loader import LoadedRole, load_registry
 
 
 PROJECT = Path(__file__).resolve().parents[3]
@@ -34,7 +34,18 @@ class BatchToolTests(unittest.IsolatedAsyncioTestCase):
         self.tools = ToolOrchestrator(self.workspace, timeout_seconds=8,
             trace=lambda context, event, **data: self.events.append({**context, "event": event, **data}))
         registry = load_registry(PROJECT / "registry")
-        self.coder, self.tester, self.analyst = (registry.get(role) for role in ("Coder", "Tester", "Analyst"))
+        coder, self.tester, analyst = (registry.get(role) for role in ("Coder", "Tester", "Analyst"))
+        # Batch tools remain in ToolOrchestrator.SCHEMAS even though v0.26.0 core roles omit them.
+        self.coder = LoadedRole(
+            spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "run_commands"]}),
+            system_prompt=coder.system_prompt,
+            prompt_hash=coder.prompt_hash,
+        )
+        self.analyst = LoadedRole(
+            spec=analyst.spec.model_copy(update={"tools": [*analyst.spec.tools, "read_files"]}),
+            system_prompt=analyst.system_prompt,
+            prompt_hash=analyst.prompt_hash,
+        )
         self.context = {"agent_call_id": "coder-call", "llm_call_id": "llm-call"}
 
     async def test_read_many_files_and_ranges_preserves_errors_and_child_trace_ids(self):

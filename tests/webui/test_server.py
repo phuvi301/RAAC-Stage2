@@ -398,3 +398,29 @@ def test_mas_context_endpoint_returns_live_turns_and_validates_params(server, tm
     body = resp.json()
     assert body["turn_count"] == 1 and body["turns"][0]["prompt_tokens"] == 50
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+@pytest.mark.asyncio
+async def test_mas_runner_forwards_acceptance_criteria_and_task_artifact(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from raac import mas_cli
+
+    captured = {}
+
+    async def fake_run_local(workspace, requirement, **kwargs):
+        captured["workspace"] = workspace
+        captured["requirement"] = requirement
+        captured.update(kwargs)
+        return {"run_id": "chain-1", "status": "completed", "verdict": "PASS"}
+
+    monkeypatch.setattr(mas_cli, "run_local", fake_run_local)
+    state = WebState(tmp_path)
+    job = SimpleNamespace(meta={}, log=lambda *_a, **_k: None, on_trace=lambda *_a, **_k: None, approve=None)
+    run = state._mas_runner(job, "all")
+
+    criteria = [{"id": "FR-1.AC1", "description": "Must work"}]
+    task_art = {"id": "T1", "title": "Init"}
+    await run(tmp_path, "Build it", acceptance_criteria=criteria, task_artifact=task_art)
+
+    assert captured["acceptance_criteria"] == criteria
+    assert captured["task_artifact"] == task_art

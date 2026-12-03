@@ -73,7 +73,7 @@ class RoleContextTests(unittest.TestCase):
         messages = self.base + exchange("edit_file", {"path": "src/app.py", "content": code},
                                         {"ok": False, "error_kind": "PermissionError", "error": "denied"})
         original = deepcopy(messages)
-        prepared, metrics = prepare_messages(messages, self.policy)
+        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0))
         serialized = json.dumps(prepared)
         self.assertNotIn("unique_source_marker", serialized)
         self.assertIn("PermissionError", serialized)
@@ -88,7 +88,7 @@ class RoleContextTests(unittest.TestCase):
             {"ok": True, "result": {"path": "old.py", "content": "old content\n" * 2000}}, "old")
         messages += exchange("read_file", {"path": "current.py"},
             {"ok": True, "result": {"path": "current.py", "content": "needed current code"}}, "new")
-        prepared, metrics = prepare_messages(messages, self.policy)
+        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
         self.assertEqual(prepared[:2], self.base)
         self.assertIn("Context shortened", json.dumps(prepared))
         self.assertEqual(prepared[-2]["tool_calls"][0]["id"], "new")
@@ -155,7 +155,7 @@ class RoleContextTests(unittest.TestCase):
         messages = self.base + exchange("edit_file", {"path": "app.py", "content": "cached code\n" * 200},
             {"ok": True, "result": {"path": "app.py"}})
         seen = []
-        prepared, _ = prepare_messages(messages, self.policy,
+        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0),
             file_validator=lambda path, digest: seen.append((path, digest)) or False)
         self.assertEqual(seen[0][0], "app.py")
         self.assertNotIn("role_file_context", json.dumps(prepared))
@@ -210,7 +210,8 @@ class RoleContextTests(unittest.TestCase):
         messages += exchange("read_file", {"path": "app.py", "start_line": 1, "end_line": 2},
             {"ok": True, "result": {"path": "app.py", "content": "unique_line_0\nunique_line_1\n",
                                     "total_lines": 167, "truncated": False}}, "partial")
-        prepared, _ = prepare_messages(messages, self.policy, file_validator=lambda path, digest: True)
+        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1),
+                                       file_validator=lambda path, digest: True)
         cache = json.loads(prepared[2]["content"])["role_file_context"]
         self.assertEqual(cache[0]["content"], source)
         self.assertEqual(json.dumps(prepared).count("unique_line_0"), 1)
@@ -229,8 +230,9 @@ class RoleContextTests(unittest.TestCase):
         results = [{"index": index + 1, "request": request, "observation": {"ok": True, "result": {
             "path": request["path"], "content": marker * 100, "total_lines": 100, "truncated": False}}}
             for index, (request, marker) in enumerate(zip(reads, ("source_a\n", "source_b\n")))]
-        messages = self.base + exchange("read_files", {"files": reads}, {"ok": True, "result": {"results": results}}, "batch")
-        prepared, _ = prepare_messages(messages, self.policy)
+        messages = self.base + exchange("list_files", {}, {"ok": True, "result": {"files": ["a.py", "b.py"]}}, "ls")
+        messages += exchange("read_files", {"files": reads}, {"ok": True, "result": {"results": results}}, "batch")
+        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
         rendered = json.dumps(prepared)
         self.assertEqual(rendered.count("source_a"), 100)
         self.assertEqual(rendered.count("source_b"), 100)
@@ -246,7 +248,7 @@ class RoleContextTests(unittest.TestCase):
         messages += exchange("replace_text", {"path": "a.py", "old_text": "old_marker", "new_text": "new_marker"},
             {"ok": True, "result": {"path": "a.py", "before_sha256": hashlib.sha256(before.encode()).hexdigest(),
                                     "sha256": hashlib.sha256(after.encode()).hexdigest()}}, "replace")
-        prepared, _ = prepare_messages(messages, self.policy)
+        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0))
         rendered = json.dumps(prepared)
         self.assertNotIn("old_marker", rendered)
         self.assertEqual(rendered.count("new_marker"), 1)
@@ -259,8 +261,59 @@ class RoleContextTests(unittest.TestCase):
                                     "stderr": "AssertionError: AC1"}}}], "failed": 1}}
         messages = self.base + exchange("run_commands", {"commands": commands}, observed)
         messages += exchange("list_files", {}, {"ok": True, "result": {"files": []}}, "recent")
-        prepared, metrics = prepare_messages(messages, self.policy)
+        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
         serialized = json.dumps(prepared)
         self.assertIn("AssertionError: AC1", serialized)
         self.assertIn('"exit_code":3', serialized.replace(" ", "").replace('\\"', '"'))
         self.assertLess(metrics["after_chars"], metrics["before_chars"] // 3)
+
+    def test_prefix_append_only_for_recent_turns_keeps_edits_visible(self):
+        self.assertEqual(self.policy.recent_tool_turns, 3)
+        turns = [
+            exchange("read_file", {"path": "app.py"}, {"ok": True, "result": {"path": "app.py", "content": "old_line\n", "total_lines": 1, "truncated": False}}, "t1"),
+            exchange("edit_file", {"path": "app.py", "content": "edit_payload_marker\n" * 20}, {"ok": True, "result": {"path": "app.py"}}, "t2"),
+            exchange("replace_text", {"path": "app.py", "old_text": "edit_payload_marker", "new_text": "replaced_marker"}, {"ok": True, "result": {"path": "app.py"}}, "t3"),
+        ]
+        messages = deepcopy(self.base)
+        prev_prepared = None
+        for turn in turns:
+            messages += turn
+            prepared, metrics = prepare_messages(messages, self.policy)
+            self.assertEqual(metrics["compacted_turns"], 0)
+            self.assertEqual(prepared, messages)
+            if prev_prepared is not None:
+                self.assertEqual(prepared[:len(prev_prepared)], prev_prepared)
+            prev_prepared = prepared
+        rendered = json.dumps(prev_prepared)
+        self.assertNotIn("role_file_context", rendered)
+        self.assertNotIn("context_checkpoint", rendered)
+        self.assertIn("edit_payload_marker", rendered)
+        self.assertIn("replaced_marker", rendered)
+
+    def test_turn_four_compacts_turn_one_while_keeping_turns_two_to_four_native(self):
+        messages = deepcopy(self.base)
+        messages += exchange("read_file", {"path": "old.py"}, {"ok": True, "result": {"path": "old.py", "content": "old\n", "total_lines": 1, "truncated": False}}, "t1")
+        messages += exchange("edit_file", {"path": "app.py", "content": "kept_recent_edit\n"}, {"ok": True, "result": {"path": "app.py"}}, "t2")
+        messages += exchange("replace_text", {"path": "app.py", "old_text": "kept_recent_edit", "new_text": "kept_recent_replace"}, {"ok": True, "result": {"path": "app.py"}}, "t3")
+        messages += exchange("list_files", {}, {"ok": True, "result": {"files": ["app.py"]}}, "t4")
+        prepared, metrics = prepare_messages(messages, self.policy)
+        self.assertEqual(metrics["compacted_turns"], 1)
+        rendered = json.dumps(prepared)
+        self.assertIn("context_checkpoint", rendered)
+        # Turns 2..4 remain native assistant/tool messages (6 messages at the tail)
+        self.assertEqual([m.get("role") for m in prepared[-6:]], ["assistant", "tool", "assistant", "tool", "assistant", "tool"])
+        self.assertEqual([m["tool_calls"][0]["id"] for m in prepared[-6::2]], ["t2", "t3", "t4"])
+        self.assertIn("kept_recent_edit", json.dumps(prepared[-6]))
+        self.assertIn("kept_recent_replace", json.dumps(prepared[-4]))
+
+    def test_split_zero_only_compacts_oversized_tool_output(self):
+        messages = self.base + exchange("read_file", {"path": "small.py"}, {"ok": True, "result": {"path": "small.py", "content": "small"}}, "t1")
+        messages += exchange("read_file", {"path": "big.py"}, {"ok": True, "result": {"path": "big.py", "content": "x" * 15000}}, "t2")
+        prepared, metrics = prepare_messages(messages, self.policy)
+        self.assertEqual(metrics["compacted_turns"], 0)
+        self.assertEqual(prepared[:4], messages[:4])
+        self.assertEqual(prepared[4], messages[4])
+        compacted_result = json.loads(prepared[5]["content"])["result"]
+        self.assertTrue(compacted_result["context_shortened"])
+        self.assertLessEqual(len(compacted_result["content"]), self.policy.max_tool_output_chars)
+        self.assertLess(len(prepared[5]["content"]), len(messages[5]["content"]))

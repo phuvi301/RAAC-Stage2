@@ -2,20 +2,17 @@ id: tester
 role: Tester
 group: core
 prompt: prompts/tester.md
-prompt_version: chain-v12
+prompt_version: chain-v15
 tools:
-  - read_tool_result
   - list_files
-  - read_file
-  - read_files
   - search_repo
+  - read_file
   - edit_file
   - replace_text
   - delete_file
-  - run_tests
   - run_command
-  - run_commands
+  - run_tests
 model:
   ref: default
 cost_weight: 1.0  # TODO: calibrate cost weight (default 1.0 until pilot data exists)
-max_llm_calls: 15
+max_llm_calls: 10

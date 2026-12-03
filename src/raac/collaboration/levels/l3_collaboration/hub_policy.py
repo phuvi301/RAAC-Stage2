@@ -80,7 +80,7 @@ def hub_summary(state: dict[str, Any], tests_passed: bool) -> dict[str, Any]:
         "spec_changed_since_plan": bool(state.get("spec_changed")),
         "tests": None if report is None else {
             "passed": tests_passed, "status": report.get("status"), "tests_run": report.get("tests_run"),
-            "failed": report.get("failed"), "blocking_issues": list(report.get("blocking_issues", []))[:5],
+            "failed": report.get("failed"), "notes": list(report.get("notes") or report.get("blocking_issues") or [])[:5],
         },
         "review": None if review is None else {
             "verdict": review.get("verdict"), "blocking_issues": list(review.get("blocking_issues", []))[:5],
