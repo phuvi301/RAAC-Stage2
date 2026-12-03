@@ -117,17 +117,28 @@ def _read_model_defaults(project: Path = PROJECT) -> tuple[dict[str, str], str, 
     llm_data = _load_yaml_safe(llm_path)
     pe_data = _load_yaml_safe(project / "configs/pre_executor.yaml")
     ra_data = _load_yaml_safe(project / "configs/ra.yaml")
+    reasoning_data = llm_data.get("reasoning") if isinstance(llm_data.get("reasoning"), dict) else {}
+    decision_data = llm_data.get("decision") if isinstance(llm_data.get("decision"), dict) else {}
 
-    base_url = os.getenv("LLM_BASE_URL") or str(llm_data.get("base_url") or "http://127.0.0.1:20128/v1")
-    default_model = (os.getenv("LLM_MODEL") or str(llm_data.get("model") or "")).strip()
+    base_url = (
+        os.getenv("REASONING_LLM_BASE_URL")
+        or os.getenv("LLM_BASE_URL")
+        or str(reasoning_data.get("base_url") or llm_data.get("base_url") or "http://127.0.0.1:20128/v1")
+    )
+    default_model = (
+        os.getenv("REASONING_LLM_MODEL")
+        or os.getenv("LLM_MODEL")
+        or str(reasoning_data.get("model") or llm_data.get("model") or "")
+    ).strip()
+    decision_default = (os.getenv("DECISION_LLM_MODEL") or str(decision_data.get("model") or "")).strip()
     pe_models = pe_data.get("models") if isinstance(pe_data.get("models"), dict) else {}
 
     defaults: dict[str, str] = {"default": default_model}
     for key in ("clarifier", "business_analyst", "solution_architect", "project_manager"):
         defaults[key] = str(pe_models.get(key) or "").strip()
-    defaults["requirement_analyzer"] = str(ra_data.get("model") or "").strip()
+    defaults["requirement_analyzer"] = str(ra_data.get("model") or "").strip() or decision_default
     for role in MAS_ROLE_KEYS:
-        defaults[role] = ""
+        defaults[role] = decision_default if role in {"hub", "router"} else ""
 
     suggestions: list[str] = []
 
@@ -137,6 +148,7 @@ def _read_model_defaults(project: Path = PROJECT) -> tuple[dict[str, str], str, 
             suggestions.append(v)
 
     add_suggestion(default_model)
+    add_suggestion(decision_default)
     for prof in (llm_data.get("profiles") or {}).values():
         if isinstance(prof, dict):
             add_suggestion(prof.get("model", ""))
