@@ -192,3 +192,20 @@ def test_core_micro_prompts_are_deduplicated_and_macro_aware():
     expected_calls = {"analyst": 6, "planner": 6, "coder": 20, "tester": 15, "reviewer": 20}
     for role_id, max_calls in expected_calls.items():
         assert registry.get_role(role_id).max_llm_calls == max_calls
+
+
+def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
+    registry = load_registry(REAL_REGISTRY)
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v9"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v9"
+
+    sa_prompt = " ".join(registry.prompts["solution_architect"].split())
+    assert "Separate frontend UI and backend system packages" in sa_prompt
+    assert "two separate top-level packages/directories" in sa_prompt
+    assert "never combine backend and frontend files in the same `MOD-n`" in sa_prompt
+
+    pm_prompt = " ".join(registry.prompts["project_manager"].split())
+    assert "Separate backend and frontend tasks" in pm_prompt
+    assert "never mix backend implementation and frontend UI implementation in the same task" in pm_prompt
+    assert "Pair each frontend task with its corresponding backend task(s)" in pm_prompt
+    assert "every `automated` AC belongs to **exactly one** task" in pm_prompt

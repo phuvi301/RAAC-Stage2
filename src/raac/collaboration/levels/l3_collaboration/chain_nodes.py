@@ -56,6 +56,50 @@ def _tests_pass(state: ChainState) -> bool:
     )
 
 
+_PLANNER_REPLAN_PHRASES = (
+    "replan", "re-plan", "architecture", "module boundary", "module boundaries",
+    "wrong file layout", "file layout", "scope decision", "plan step", "missing module",
+    "target_paths", "contract mismatch", "wrong directory", "wrong package",
+)
+
+
+def choose_review_feedback_target(
+    review_report: dict[str, Any],
+    allowed_targets: tuple[str, ...],
+) -> tuple[str, str]:
+    """Chọn đích phản hồi Reviewer trong `chain_review_loop`:
+    - `planner`: chỉ khi lệch kiến trúc, phạm vi/hợp đồng cấp kế hoạch hoặc cần lập lại plan;
+    - `coder`: mặc định cho lỗi code, bảo mật, test, xử lý biên cục bộ."""
+    if not allowed_targets:
+        raise ValueError("allowed_targets must not be empty")
+    if len(allowed_targets) == 1:
+        return allowed_targets[0], "single_target"
+    explicit = review_report.get("route_to")
+    if isinstance(explicit, str) and explicit in allowed_targets:
+        return explicit, "explicit_route"
+    if "planner" in allowed_targets:
+        comments = [c for c in (review_report.get("comments") or []) if isinstance(c, dict)]
+        critical = [c for c in comments if c.get("severity") in {"blocker", "major"}] or comments
+        for item in critical:
+            cat = str(item.get("category") or "")
+            if cat == "architecture_consistency":
+                return "planner", "architecture_consistency"
+            if cat == "requirement_coverage" and not item.get("file"):
+                return "planner", "project_wide_requirement_gap"
+        texts = [
+            *(str(item.get("message") or "") for item in critical),
+            *(str(x) for x in (review_report.get("blocking_failures") or [])),
+            *(str(x) for x in (review_report.get("blocking_issues") or [])),
+        ]
+        blob = " ".join(texts).lower()
+        for phrase in _PLANNER_REPLAN_PHRASES:
+            if phrase in blob:
+                return "planner", f"replan_signal:{phrase}"
+    if "coder" in allowed_targets:
+        return "coder", "local_code_fix"
+    return allowed_targets[0], "fallback"
+
+
 class ChainNodes:
     """Bound node functions; no mutable state is shared between invocations.
 
@@ -432,15 +476,16 @@ class ChainNodes:
         feedback_targets = tuple(target for source, target in topology.edges if source == "reviewer" and target != "result")
         if (not passed and state["stop_reason"] is None
                 and topology.topology_id == "chain_review_loop"
-                and feedback_targets == ("planner",)
+                and bool(feedback_targets)
                 and state["rounds_completed"] < state["limits"]["max_rounds"]
                 and state.get("review_rounds", 0) < state["limits"].get("max_review_rounds", 0)):
-            target = feedback_targets[0]
+            target, routing_reason = choose_review_feedback_target(output, feedback_targets)
             return {
                 "review_report": output, "review_feedback": output, "verdict": None,
                 "review_rounds": state.get("review_rounds", 0) + 1,
                 "stop_reason": None, "next_node": target, "events": [*events, self._event(
                     state, "reviewer", "review_feedback_sent", target=target, reason="reviewer_rejected",
+                    routing_reason=routing_reason,
                     rounds_completed=state["rounds_completed"], max_rounds=state["limits"]["max_rounds"],
                     review_round=state.get("review_rounds", 0) + 1,
                     max_review_rounds=state["limits"]["max_review_rounds"],

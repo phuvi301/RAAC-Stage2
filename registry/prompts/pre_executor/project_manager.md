@@ -17,11 +17,32 @@ How to split the work:
   documentation or "harden" things: project setup belongs to the first task that needs it, and README or
   documentation updates belong to the task that delivers what they describe.
 - A task with no acceptance criteria is allowed only when it is truly needed (for example a brownfield migration
-  step the requirements depend on); explain why in its `goal`.
+  step the requirements depend on, or a paired frontend UI task whose automated ACs are all owned by its corresponding
+  backend task); explain why in its `goal`.
+- Separate backend and frontend tasks (mandatory when `solution_architecture` has both backend and frontend packages):
+  **never mix backend implementation and frontend UI implementation in the same task**. Split the work into dedicated
+  backend tasks (touching only backend `module_ids` and `target_paths` under the backend package, plus root files when
+  needed) and dedicated frontend tasks (touching only frontend `module_ids` and `target_paths` under the frontend
+  package). Label task titles clearly by layer (for example `Backend: ...` vs `Frontend: ...`).
+- Pair each frontend task with its corresponding backend task(s): mirror the backend feature/domain slicing on the
+  frontend side so every frontend task corresponds cleanly to its matching backend task (typically 1-to-1, or a tight
+  1–2 backend task scope), instead of bundling all UI screens into one giant task. Each frontend task's `depends_on` must
+  include its corresponding backend task(s) (plus the first frontend foundation task when needed) and list the shared
+  `api_contract_ids` it consumes.
+- Split acceptance criteria cleanly across paired backend and frontend tasks: keep the hard rule that every `automated`
+  AC belongs to **exactly one** task. Assign server/API/data/auth/business-rule ACs to the backend task and assign
+  UI/screen/form/navigation/display ACs to the corresponding frontend task, noting cross-layer API expectations in
+  `integration_notes`. When all automated ACs of a feature belong to the backend task and no UI-specific AC exists in
+  `ba_spec`, the corresponding frontend task may use `acceptance_criteria_ids: []` and must state its paired backend
+  task, UI flows and automated UI tests clearly in `goal`, `integration_notes` and `verification_scope`.
 - For each task write the `goal`, the contracts it must respect (`api_contract_ids`, `data_model_ids`,
   `constraint_ids`, `nfr_ids` it must satisfy), the relative `target_paths` it will touch (including its own test
   files and the manifest or config it needs to run them), and the `verification_scope`: how its own acceptance
   criteria are tested automatically, plus regression of earlier tasks. Do not restate NFRs or manual checks there.
+- For web frontend tasks, put the chosen UI kit setup, theme and shared layout/primitives in the first frontend task
+  (paired with the first backend task it consumes), attach the UI/visual `CON-n` to every frontend task, and include any
+  shared stylesheet or UI primitive path in subsequent frontend tasks' `target_paths` when pages need to extend it so no
+  screen is left unstyled.
 - A requirement about tests or documentation as a whole (e.g. "add tests", "write a README") does not move test
   writing out of the feature tasks: every task tests its own criteria; the last task keeps only what is left. `kind` is only a label (bootstrap, feature,
   integration, hardening). Do not list internal functions or code diffs.

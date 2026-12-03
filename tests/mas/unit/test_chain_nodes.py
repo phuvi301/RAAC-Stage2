@@ -440,15 +440,46 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         return await graph.ainvoke(state, {"recursion_limit": 6 * rounds + 16})
 
     @staticmethod
-    def reject_until(round_number):
+    def reject_until(round_number, *, comments=None, blocking_issues=None):
         def override(output, request):
             rejected = request["round"] < round_number
-            return {**output, "verdict": "REJECT" if rejected else "PASS",
-                    "blocking_issues": ["Handle None too"] if rejected else []}
+            return {
+                **output,
+                "decision": "request_changes" if rejected else "approve",
+                "stop": not rejected,
+                "completion_status": "needs_changes" if rejected else "completed",
+                "verdict": "REJECT" if rejected else "PASS",
+                "comments": (comments or []) if rejected else [],
+                "blocking_issues": (blocking_issues if blocking_issues is not None else ["Handle None too"]) if rejected else [],
+            }
         return override
 
-    async def test_reviewer_rejection_sends_feedback_back_to_planner(self):
-        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2)})
+    async def test_reviewer_local_code_rejection_sends_feedback_directly_to_coder(self):
+        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
+            "file": "app/controller.py", "line": 42, "category": "security_constraints",
+            "severity": "blocker", "message": "Check ADMIN role before validating request body",
+        }])})
+        output = await self.run_loop(agents)
+        self.assertEqual([role for role, _ in agents.calls], [
+            "Analyst", "Planner", "Coder", "Tester", "Reviewer",
+            "Coder", "Tester", "Reviewer",
+        ])
+        second_coder = [request for role, request in agents.calls if role == "Coder"][1]
+        self.assertEqual(second_coder["incoming_message"]["from"], "Reviewer")
+        self.assertEqual(second_coder["artifacts"]["review_report"]["verdict"], "REJECT")
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["rounds_completed"], 2)
+        self.assertEqual(output["result"]["topology"], "chain_review_loop")
+        sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
+        self.assertEqual([(e["target"], e["topology"]) for e in sent], [("coder", "chain_review_loop")])
+        self.assertEqual(sent[0]["routing_reason"], "local_code_fix")
+        self.assertIsNone(output["review_feedback"])
+
+    async def test_reviewer_architecture_rejection_sends_feedback_back_to_planner(self):
+        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
+            "file": None, "line": None, "category": "architecture_consistency",
+            "severity": "blocker", "message": "Files placed in wrong module boundary; replan file layout",
+        }])})
         output = await self.run_loop(agents)
         self.assertEqual([role for role, _ in agents.calls], [
             "Analyst", "Planner", "Coder", "Tester", "Reviewer",
@@ -461,16 +492,16 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_coder["incoming_message"]["from"], "Planner")
         self.assertEqual(output["verdict"], "PASS")
         self.assertEqual(output["rounds_completed"], 2)
-        self.assertEqual(output["result"]["topology"], "chain_review_loop")
         sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
         self.assertEqual([(e["target"], e["topology"]) for e in sent], [("planner", "chain_review_loop")])
+        self.assertEqual(sent[0]["routing_reason"], "architecture_consistency")
         self.assertIsNone(output["review_feedback"])
 
     async def test_loop_is_bounded_by_max_rounds(self):
         agents = FakeAgents(verdict="REJECT")
         output = await self.run_loop(agents, rounds=2)
         roles = [role for role, _ in agents.calls]
-        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (2, 2, 2))
+        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 2, 2))
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
 
@@ -478,7 +509,7 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         agents = FakeAgents(verdict="REJECT")
         output = await self.run_loop(agents, rounds=4, review_rounds=1)
         roles = [role for role, _ in agents.calls]
-        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (2, 2, 2))
+        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 2, 2))
         self.assertEqual(output["review_rounds"], 1)
         sent = [e for e in output["events"] if e["event"] == "review_feedback_sent"]
         self.assertEqual([(e["review_round"], e["max_review_rounds"]) for e in sent], [(1, 1)])

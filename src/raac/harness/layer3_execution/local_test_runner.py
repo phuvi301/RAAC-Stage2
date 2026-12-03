@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import site
 import subprocess
 import sys
@@ -44,38 +45,108 @@ def normalize_pytest_report(command, report_path):
     return selected, None
 
 
-def default_junit_report_dir(command):
-    """Tự suy ra thư mục JUnit XML chuẩn của Maven/Gradle khi `run_tests` không truyền `report_path`."""
+def _split_shell_string(raw, *, windows=False):
+    try:
+        parts = shlex.split(raw, posix=not windows)
+    except ValueError:
+        parts = raw.split()
+    return [tok.strip('"') for tok in parts] if windows else parts
+
+
+def _unwrap_shell_segments(command):
+    """Bóc lớp vỏ `cmd [/d ...] /c`, `powershell -Command` hoặc `sh -c` thành các đoạn argv (tách theo `&&` / `;`)."""
     if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-        return None
-    name = Path(command[0].replace("\\", "/")).name.lower()
-    if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
-        pom = None
-        for i, arg in enumerate(command[1:]):
-            if arg in {"-f", "--file"} and i + 2 < len(command):
-                pom = command[i + 2]
-                break
-            if arg.startswith("--file="):
-                pom = arg.split("=", 1)[1]
-                break
-        if pom:
-            clean = pom.replace("\\", "/")
-            base = Path(clean).parent.as_posix() if clean.lower().endswith(".xml") else clean
-            return "target/surefire-reports" if base in {"", "."} else f"{base.rstrip('/')}/target/surefire-reports"
-        return "target/surefire-reports"
-    if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
-        proj = None
-        for i, arg in enumerate(command[1:]):
-            if arg in {"-p", "--project-dir"} and i + 2 < len(command):
-                proj = command[i + 2]
-                break
-            if arg.startswith("--project-dir="):
-                proj = arg.split("=", 1)[1]
-                break
-        if proj:
-            base = proj.replace("\\", "/")
-            return "build/test-results/test" if base in {"", "."} else f"{base.rstrip('/')}/build/test-results/test"
-        return "build/test-results/test"
+        return []
+    head = Path(command[0].replace("\\", "/")).name.lower()
+    tokens = list(command)
+    if head in {"cmd", "cmd.exe"}:
+        # cmd cho phép nhiều cờ trước /c như: cmd.exe /d /s /c "..."
+        idx = next((i for i in range(1, len(tokens)) if tokens[i].lower() in {"/c", "/k"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=True) if len(rest) == 1 and any(ch.isspace() for ch in rest[0]) else rest
+    elif head in {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+        idx = next((i for i in range(1, len(tokens)) if tokens[i].lower() in {"-c", "-command"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=True) if len(rest) == 1 and any(ch.isspace() for ch in rest[0]) else rest
+    elif head in {"sh", "bash", "zsh"}:
+        idx = next((i for i in range(1, len(tokens)) if tokens[i] in {"-c", "-lc"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=False) if len(rest) == 1 else rest
+    segments, current = [], []
+    for tok in tokens:
+        if tok in {"&&", ";"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append(current)
+    cleaned = []
+    for seg in segments:
+        # Bỏ tiền tố `call` (Windows batch `call mvnw.cmd ...`) hoặc `&` (PowerShell)
+        while len(seg) > 1 and seg[0].lower() in {"call", "&"}:
+            seg = seg[1:]
+        if seg:
+            cleaned.append(seg)
+    return cleaned
+
+
+def _join_rel(base, sub):
+    clean_base = (base or "").replace("\\", "/").strip("/")
+    clean_sub = (sub or "").replace("\\", "/").strip("/")
+    if not clean_base or clean_base == ".":
+        return clean_sub
+    return f"{clean_base}/{clean_sub}"
+
+
+def default_junit_report_dir(command):
+    """Tự suy ra thư mục JUnit XML chuẩn của Maven/Gradle (kể cả khi bọc `cmd /c` / `sh -c`)."""
+    segments = _unwrap_shell_segments(command)
+    cur_dir = Path(".")
+    for seg in segments:
+        if not seg:
+            continue
+        name = Path(seg[0].replace("\\", "/")).name.lower()
+        if name == "cd":
+            args = [a for a in seg[1:] if a.lower() != "/d"]
+            if args:
+                cur_dir = Path(os.path.normpath((cur_dir / args[0].replace("\\", "/")).as_posix()))
+            continue
+        prefix = "" if cur_dir.as_posix() in {"", "."} else cur_dir.as_posix()
+        if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
+            pom = None
+            custom_dir = None
+            for i, arg in enumerate(seg[1:]):
+                if arg in {"-f", "--file"} and i + 2 < len(seg):
+                    pom = seg[i + 2]
+                elif arg.startswith("--file="):
+                    pom = arg.split("=", 1)[1]
+                elif arg.startswith("-DreportsDirectory="):
+                    custom_dir = arg.split("=", 1)[1].strip('"')
+            rel_report = custom_dir or "target/surefire-reports"
+            if pom:
+                clean = pom.replace("\\", "/")
+                base = Path(clean).parent.as_posix() if clean.lower().endswith(".xml") else clean
+                base = _join_rel(prefix, "" if base in {"", "."} else base)
+                return _join_rel(base, rel_report)
+            return _join_rel(prefix, rel_report)
+        if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
+            proj = None
+            for i, arg in enumerate(seg[1:]):
+                if arg in {"-p", "--project-dir"} and i + 2 < len(seg):
+                    proj = seg[i + 2]
+                    break
+                if arg.startswith("--project-dir="):
+                    proj = arg.split("=", 1)[1]
+                    break
+            if proj:
+                base = _join_rel(prefix, proj.replace("\\", "/"))
+                return _join_rel(base, "build/test-results/test")
+            return _join_rel(prefix, "build/test-results/test")
     return None
 
 
@@ -199,6 +270,73 @@ def node_tap_report(text):
     }
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def maven_text_report(text):
+    """Đọc dòng tổng kết `Tests run: N, Failures: F, Errors: E, Skipped: S` của Maven Surefire/Failsafe."""
+    clean = _ANSI_RE.sub("", text or "")
+    pattern = re.compile(
+        r"^(?:\[(?:INFO|ERROR|WARNING)\]\s+)?Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)\s*$",
+        re.M,
+    )
+    matches = list(pattern.finditer(clean))
+    if not matches:
+        return None
+    last = matches[-1]
+    run, fails, errs, skips = (int(last.group(i)) for i in (1, 2, 3, 4))
+    if run <= 0:
+        return None
+    classes = re.findall(r"-- in ([A-Za-z0-9_.$]+)\s*$", clean, re.M)
+    return {
+        "tests_run": run,
+        "failed": fails + errs,
+        "skipped": skips,
+        "expected_failures": 0,
+        "test_cases": list(dict.fromkeys(classes)) or ["<maven surefire suite>"],
+    }
+
+
+def vitest_jest_text_report(text):
+    """Đọc dòng tổng kết của Vitest (`Tests  25 passed (25)`) hoặc Jest (`Tests: 25 passed, 25 total`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    # Vitest: "      Tests  2 failed | 23 passed (25)" hoặc "      Tests  25 passed (25)"
+    vitest_lines = re.findall(r"^\s*Tests\s+([^\n]+?)\s+\((\d+)\)\s*$", clean, re.M)
+    if vitest_lines:
+        detail, total_str = vitest_lines[-1]
+        total = int(total_str)
+        if total > 0:
+            def _num(label):
+                m = re.search(rf"(\d+)\s+{label}\b", detail)
+                return int(m.group(1)) if m else 0
+            failed = _num("failed")
+            skipped = _num("skipped") + _num("todo")
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<vitest suite>"],
+            }
+    # Jest: "Tests:       1 failed, 24 passed, 25 total"
+    jest_lines = re.findall(r"^\s*Tests:\s+([^\n]+?),\s*(\d+)\s+total\s*$", clean, re.M)
+    if jest_lines:
+        detail, total_str = jest_lines[-1]
+        total = int(total_str)
+        if total > 0:
+            def _jnum(label):
+                m = re.search(rf"(\d+)\s+{label}\b", detail)
+                return int(m.group(1)) if m else 0
+            return {
+                "tests_run": total,
+                "failed": _jnum("failed"),
+                "skipped": _jnum("skipped") + _jnum("pending") + _jnum("todo"),
+                "expected_failures": 0,
+                "test_cases": ["<jest suite>"],
+            }
+    return None
+
+
 def emit_report(report, config):
     destination = config.get("observed_report_path")
     if destination:
@@ -262,16 +400,19 @@ def main():
     else:
         pytest = is_pytest(command)
         report = Path(config["default_report_path"]) if pytest else None
+        inferred_dir = None
+        if not pytest:
+            inferred = default_junit_report_dir(command)
+            if inferred:
+                candidate = (cwd / inferred).resolve()
+                if is_within(candidate, root):
+                    inferred_dir = candidate
         if config.get("report_path") and not pytest:
             report = (cwd / config["report_path"]).resolve()
             if not is_within(report, root):
                 raise ValueError("Invalid report path")
         elif not pytest:
-            inferred = default_junit_report_dir(command)
-            if inferred:
-                candidate = (cwd / inferred).resolve()
-                if is_within(candidate, root):
-                    report = candidate
+            report = inferred_dir
         if report and report.is_file():
             report.unlink()
         started = time.time() - 1  # report_path là thư mục: chỉ gộp file JUnit ghi sau thời điểm này
@@ -284,9 +425,13 @@ def main():
         exit_code, text = completed.returncode, completed.stdout
         stats = (junit_directory_report(report, started) if report and report.is_dir()
                  else junit_report(report) if report else None)
+        if stats is None and inferred_dir is not None and inferred_dir != report and inferred_dir.is_dir():
+            # Fallback khi model đoán sai report_path nhưng Maven/Gradle vừa ghi XML mới ở thư mục chuẩn.
+            stats = junit_directory_report(inferred_dir, started)
         if stats is None:
-            # Node's TAP reporter. Other runners need JUnit; do not invent counts.
-            stats = node_tap_report(text) or unittest_text_report(text)
+            # Fallback sang các bộ đọc tóm tắt rõ ràng (Node TAP, unittest, Maven Surefire, Vitest/Jest).
+            stats = (node_tap_report(text) or unittest_text_report(text)
+                     or maven_text_report(text) or vitest_jest_text_report(text))
     if not stats or stats["tests_run"] <= 0:
         report = {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
                   "summary": "No reliable test report. Select unittest, pytest, Node TAP or a JUnit report_path.\n" + text[-14000:]}

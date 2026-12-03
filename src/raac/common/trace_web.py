@@ -72,7 +72,7 @@ def present_event(event, identifier):
     if kind == "run_started":
         decision = _mapping(event.get("decision"))
         review = decision.get("max_review_rounds")
-        feedback_target = "Planner" if decision.get("topology") == "chain_review_loop" else "Hub"
+        feedback_target = "Coder/Planner" if decision.get("topology") == "chain_review_loop" else "Hub"
         row.update(source="Người dùng", target="MAS", title="Bắt đầu run", topology=decision.get("topology"),
                    max_rounds=decision.get("max_rounds"), max_review_rounds=review,
                    summary=f"Topology {decision.get('topology', '?')} · tối đa {decision.get('max_rounds', '?')} vòng"

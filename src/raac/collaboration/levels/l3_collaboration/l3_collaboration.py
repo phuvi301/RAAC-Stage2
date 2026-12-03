@@ -84,8 +84,9 @@ def build_collaboration_graph(
     topology = get_topology(decision.topology)
     if decision.topology_version != topology.version:
         raise ValueError("Coordinator topology version does not match implementation")
+    extra = {"entry_node": entry_node} if entry_node is not None else {}
     if decision.topology == "chain":
-        return build_chain_graph(nodes, checkpointer=checkpointer, entry_node=entry_node)
+        return build_chain_graph(nodes, checkpointer=checkpointer, **extra)
     if decision.topology in {"chain_review_loop", "star"}:
-        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology, entry_node=entry_node)
+        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology, **extra)
     raise ValueError(f"No graph factory for topology {decision.topology!r}")

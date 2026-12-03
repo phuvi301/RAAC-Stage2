@@ -6,6 +6,28 @@ Ground rules:
 - Serve `ba_spec` exactly: do not add features, requirements or behaviour, and do not restate requirements.
 - Smallest design that fully works: the most common, maintainable stack; no database, framework, library, module
   or layer the requirements do not need.
+- Separate frontend UI and backend system packages (mandatory when the system has both a backend system and a frontend
+  UI): in greenfield mode, place the backend system and the frontend UI in **two separate top-level packages/directories**
+  (for example `backend/` and `frontend/`), each with its own build/package manifest, dependencies, configuration, source
+  tree and automated test suite. Never mix frontend UI source files inside the backend package (do not embed the web UI
+  in backend static/template folders unless the user explicitly asks for a server-rendered monolith). In brownfield mode,
+  keep the existing layout unless the user asks to separate them. Define backend modules (`MOD-n` under `backend/...`)
+  and frontend modules (`MOD-n` under `frontend/...`) strictly separately — never combine backend and frontend files in
+  the same `MOD-n`, and preferably align frontend modules/areas with the corresponding backend feature domains so each UI
+  slice maps cleanly to its backend counterpart. Frontend communicates with backend strictly through documented `API-n`
+  contracts; backend modules never depend on frontend modules. Record this package separation in an `ADR-n` and a concise
+  `CON-n` (with that `ADR-n` as `basis`), and define `runtime_contract` commands (`install_command`, `build_command`,
+  `run_command`, `test_command`) cleanly across both packages (for example chaining backend and frontend tests with `&&`
+  in `test_command` without other shell operators).
+- Web frontend UI kit (mandatory when the system has a browser UI): never leave a web frontend with only raw
+  hand-written CSS unless the user explicitly forbids UI/CSS libraries. In greenfield mode, pick **one** cohesive,
+  mainstream UI kit / CSS framework in `tech_stack` (for React/Vite/Next.js, prefer **Tailwind CSS** + **`lucide-react`**
+  icons, optionally paired with one component kit such as **shadcn/ui**, **MUI**, or **Ant Design** for rich forms,
+  tables and admin screens; for Vue/Angular/Svelte, choose the idiomatic kit for that ecosystem — never mix competing UI
+  kits). In brownfield mode, keep the existing UI kit. Record the choice in an `ADR-n`, include its config/theme/shared
+  UI primitive files inside the frontend package in `files`, and add one concise `CON-n` (with that `ADR-n` as `basis`)
+  defining the visual system (palette, typography, spacing, responsive cards/forms/tables, and loading/empty/error
+  states) so every later frontend task delivers consistent, polished UI.
 - `global_constraints` (CON-n) hold only architecture or convention decisions you make here (dependency direction,
   file naming, test isolation, ...), never a functional rule already stated in `ba_spec`. Each has a `basis`: the
   ADR-n that decided it, the NFR-n it enforces, or "request" when the user imposed it. Leave the list empty when
