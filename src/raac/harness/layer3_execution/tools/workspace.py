@@ -66,7 +66,8 @@ class WorkspaceTools:
                 "baseline_ref": self.baseline_ref,
                 "baseline_files": dict(cached[1]),
                 "coder_paths": sorted(self.coder_paths), "tester_paths": sorted(self.tester_paths),
-                "code_edit_count": self.code_edit_count, "test_spec": deepcopy(self.test_spec),
+                "code_edit_count": self.code_edit_count, "test_edit_count": self.test_edit_count,
+                "test_spec": deepcopy(self.test_spec),
                 "environment": {name: deepcopy(getattr(self.environment, name, None)) for name in
                     ("configuration", "verification", "revision", "ready", "smoke_report", "observation_ref")},
                 "executor_environment": deepcopy(getattr(self.executor, "environment", None)),
@@ -101,6 +102,7 @@ class WorkspaceTools:
         self.baseline_ref = snapshot["baseline_ref"]
         self.coder_paths, self.tester_paths = set(snapshot["coder_paths"]), set(snapshot["tester_paths"])
         self.code_edit_count, self.test_spec = snapshot["code_edit_count"], deepcopy(snapshot["test_spec"])
+        self.test_edit_count = int(snapshot.get("test_edit_count", 0))
         for name in ("configuration", "verification", "revision", "ready", "smoke_report", "observation_ref"):
             setattr(self.environment, name, deepcopy(snapshot["environment"][name]))
         if self.executor is not None:
@@ -144,8 +146,9 @@ class WorkspaceTools:
         # Hai set ghi nhận đường dẫn mỗi role đã sửa/xóa; tên không bị lưu trùng.
         self.coder_paths = set()
         self.tester_paths = set()
-        # Đếm thao tác Coder thành công, không phải số file khác nhau.
+        # Đếm thao tác Coder/Tester thành công, không phải số file khác nhau.
         self.code_edit_count = 0
+        self.test_edit_count = 0
         self.test_spec = None
         from ..environment import EnvironmentManager
         self.environment = EnvironmentManager(self)
@@ -559,6 +562,7 @@ class WorkspaceTools:
             self.coder_paths.add(name)
         else:
             # _can_write đã loại các role khác, nên nhánh này thuộc Tester.
+            self.test_edit_count += 1
             self.tester_paths.add(name)
         # Observation trả tên file và hash nội dung vừa ghi, không trả lại toàn bộ code.
         return {"path": name, "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
@@ -594,6 +598,7 @@ class WorkspaceTools:
             self.code_edit_count += 1
             self.coder_paths.add(name)
         else:
+            self.test_edit_count += 1
             self.tester_paths.add(name)
         # Trả xác nhận xóa thành công.
         return {"path": name, "deleted": True}

@@ -19,7 +19,7 @@ def with_assumption(output, request):
 
 class AssumptionTests(unittest.IsolatedAsyncioTestCase):
     def test_analyst_output_accepts_and_validates_assumptions(self):
-        base = {"summary": "s", "requirements": [{"id": "R1", "description": "d"}], "acceptance_criteria": ["a"]}
+        base = {"code_context": [], "conflicts": [], "acceptance_criteria": ["a"], "constraints": []}
         self.assertEqual(AnalystOutput.model_validate(base).assumptions, [])
         parsed = AnalystOutput.model_validate({**base, "assumptions": [ASSUMPTION]})
         self.assertEqual(parsed.assumptions[0].assumption, "Keep the current reading m/(s*kg).")

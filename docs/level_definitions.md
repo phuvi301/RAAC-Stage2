@@ -84,18 +84,20 @@ Các cạnh phản hồi (`Tester → Developer`, `Code Reviewer → Developer`)
 
 ## 5. L2 — Adaptive Routing
 
-**Định nghĩa:** giữ nguyên tập vai trò thiết kế sẵn, cho phép quyết định vai trò nào cần được kích hoạt cho task. Quy tắc thứ tự/giao tiếp và chính sách phản hồi giữa các vai trò được chọn vẫn cố định.
+**Định nghĩa (Proposal, Bảng 1):** giữ nguyên tập vai trò thiết kế sẵn, cho phép quyết định vai trò nào cần được kích hoạt cho task. Quy tắc thứ tự/giao tiếp và chính sách phản hồi giữa các vai trò được chọn vẫn cố định. Danh mục có thể chứa vai trò chuyên biệt (ví dụ Security Reviewer) miễn là được **khai báo sẵn** trong Registry trước run; thêm/thay vai trò phát sinh trong lúc chạy hoặc tạo thêm agent instance là L4.
 
 Ví dụ:
 
 ```text
-Danh mục: Analyst → Planner → Coder → Tester → Reviewer
+Danh mục: Analyst → Planner → Coder → Tester → Security Reviewer → Reviewer
 Router chọn: Analyst → Coder → Tester
 ```
 
+Hiện thực L2 v2 (`configs/levels/l2_routing.yaml`, `l2-routing-v2`): kế thừa chính sách phản hồi của L1 (`max_rounds = 2`, Tester/Reviewer quay lại Coder); Requirement Profile `(C, T, S, A)` làm **sàn** — luật `profile_floor` bắt buộc giữ một số role, Router LLM quyết phần còn lại và được thấy chi phí role (`role_costs`); cổng `late_gate` sau Tester vòng 1 có thể bỏ Reviewer khi test pass, patch nhỏ và không chạm path nhạy cảm (không bỏ role thuộc sàn). `forced_roles` chỉ dùng cho ablation đo đóng góp role offline. Mọi ngưỡng là giả thuyết, cần hiệu chỉnh bằng dữ liệu.
+
 Việc nối qua node bị bỏ phải theo quy tắc bypass đã khai báo; không tùy ý thêm cạnh như Reviewer trao đổi trực tiếp với Analyst. Danh sách router chọn là một tập con hợp lệ của registry, không phải các role mới sinh ra. Theo checklist triển khai hiện tại, cấu hình L2 giữ tối thiểu Coder và Tester; đây là ràng buộc repository, không phải ngưỡng được proposal quy định.
 
-**Không thuộc L2 thuần:** thay trách nhiệm Coder; thêm chuyên gia mới; cho các role thảo luận ngang hàng bằng topology mới; điều chỉnh chiến lược số vòng theo nhu cầu task.
+**Không thuộc L2 thuần:** thay trách nhiệm Coder; thêm vai trò/chuyên gia chưa khai báo trong danh mục hoặc tạo agent instance mới khi đang chạy; cho các role thảo luận ngang hàng bằng topology mới; điều chỉnh chiến lược số vòng theo nhu cầu task.
 
 **Bằng chứng cần có:** quyết định router, role bật/bỏ và lý do, tập role hợp lệ, trace theo đúng thứ tự/bypass. Parse lỗi hoặc quyết định không hợp lệ phải được ghi rõ và dùng fallback đã công bố; không âm thầm coi fallback là quyết định thích ứng thành công.
 
@@ -127,7 +129,7 @@ Mỗi agent mới vẫn chịu sandbox, schema, quyền tool và trần tài ngu
 
 ## 8. Phân biệt chọn level, thích ứng trong level và escalation
 
-Requirement Profile trong proposal gồm `(complexity, ambiguity, security sensitivity, architecture impact)`. Adaptivity Controller ánh xạ profile sang L1–L4; proposal chưa ấn định các ngưỡng tối ưu. Không đặt quy tắc như “security ≥ một giá trị thì L4” thành kết luận nghiên cứu khi chưa có dữ liệu/rubric đã duyệt.
+Requirement Profile gồm `(complexity, testability, security sensitivity, architecture impact)`: theo quyết định ngày 2026-12-03, trục Testability thay cho Ambiguity của bản proposal cũ (Clarifier ở tầng Macro đã xử lý độ mơ hồ); ngoài sai khác này, proposal là nguồn chân lý. Adaptivity Controller ánh xạ profile sang L1–L4; proposal chưa ấn định các ngưỡng tối ưu. Không đặt quy tắc như “security ≥ một giá trị thì L4” thành kết luận nghiên cứu khi chưa có dữ liệu/rubric đã duyệt.
 
 Ba quyết định phải tách riêng trong log:
 

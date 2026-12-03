@@ -630,7 +630,7 @@ class WebState:
 
         async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=True,
                       event_handler=None, model=None, hub=None, test_spec=None, context_enabled=None,
-                      role_models=None, **_kwargs):
+                      role_models=None, acceptance_criteria=None, task_artifact=None, **_kwargs):
             def started(info):  # MAS báo run_id/log/topology ngay khi bắt đầu: web vẽ graph trực tiếp
                 job.meta["run"] = {key: info.get(key) for key in ("run_id", "level", "topology")}
             return await mas_cli.run_local(
@@ -639,6 +639,7 @@ class WebState:
                 level=level, stream=True, event_handler=event_handler or job.on_trace,
                 run_handler=started, model=model, hub=hub, test_spec=test_spec,
                 context_enabled=context_enabled, role_models=role_models,
+                acceptance_criteria=acceptance_criteria, task_artifact=task_artifact,
             )
         return run
 

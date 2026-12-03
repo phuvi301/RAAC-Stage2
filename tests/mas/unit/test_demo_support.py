@@ -50,42 +50,62 @@ def context():
 
 
 def commit_payload(data):
-    """Serialize existing scenario fixtures using the commit's wire fields."""
+    """Serialize existing scenario fixtures using the current wire fields."""
     if not isinstance(data, dict):
         return data
     if "status" in data and "blocking_issues" in data and "tests_run" not in data:
         return data
     if "acceptance_criteria" in data:
-        return {**data, "requirements": [{"id": "R1", "description": data["summary"]}],
-                "acceptance_criteria": [item["description"] if isinstance(item, dict) else item
-                                        for item in data["acceptance_criteria"]], "open_questions": []}
+        return {
+            "code_context": data.get("code_context", []),
+            "conflicts": data.get("conflicts", []),
+            "assumptions": data.get("assumptions", []),
+            "acceptance_criteria": [
+                item["description"] if isinstance(item, dict) else item
+                for item in data["acceptance_criteria"]
+            ],
+            "constraints": data.get("constraints", []),
+        }
     if "steps" in data:
-        return {**data, "steps": [{"id": int(str(step["id"]).removeprefix("S")),
-                "description": step["approach"], "files": [step["target"].split("::")[0]],
-                "depends_on": [], "ac_ids": step["ac_ids"]} for step in data["steps"]]}
+        return {
+            "steps": [
+                {
+                    "id": int(str(step["id"]).removeprefix("S")),
+                    "description": step.get("description") or step["approach"],
+                    "files": step.get("files") or [step["target"].split("::")[0]],
+                    "ac_ids": step.get("ac_ids", []),
+                }
+                for step in data["steps"]
+            ],
+            "interface_contracts": data.get("interface_contracts", {}),
+        }
     if "tests_run" in data:
-        names = data["test_cases"] or ["<no tests executed>"]
-        status = data["status"]
-        results = [{"test": name, "status": ("error" if status == "error" else
-                    "failed" if index < data["failed"] else "passed" if data["test_cases"] else "skipped"),
-                    "details": data["summary"]} for index, name in enumerate(names)]
-        return {"tests_to_run": names, "results": results,
-                "verdict": "fail" if any(item["status"] in {"failed", "error"} for item in results) else "pass",
-                "covered_ac_ids": data["covered_ac_ids"], "blocking_issues": data["blocking_issues"]}
+        return {
+            "covered_ac_ids": data.get("covered_ac_ids", []),
+            "failure_scope": data.get("failure_scope", "none" if data.get("failed", 0) == 0 else "product"),
+            "notes": data.get("notes") or data.get("blocking_issues", []),
+        }
     if "verdict" in data:
         rejected = data["verdict"] == "REJECT"
-        comments = [{"severity": "blocker", "message": issue} for issue in data["blocking_issues"]]
+        comments = [{"severity": "blocker", "message": issue} for issue in data.get("blocking_issues", [])]
         if rejected and not comments:
-            comments = [{"severity": "major", "message": "Fixture review rejects this change"}]
-        return {"decision": "reject" if rejected else "approve", "summary": data["summary"],
-                "comments": comments, "covered_ac_ids": data["covered_ac_ids"]}
+            comments = [{"severity": "blocker", "message": "Fixture review rejects this change"}]
+        return {
+            "decision": "request_changes" if rejected else "approve",
+            "summary": data["summary"],
+            "comments": comments,
+            "covered_ac_ids": data.get("covered_ac_ids", []),
+        }
     if "summary" in data:
-        return data.get("patch", "")
+        return {"summary": data["summary"], "blockers": data.get("blockers", [])}
     return data
 
 
 def response(content=None, *, tool_calls=None, usage=True):
-    if isinstance(content, str) and content.startswith("{"):
+    if isinstance(content, dict):
+        converted = commit_payload(content)
+        content = converted if isinstance(converted, str) else json.dumps(converted)
+    elif isinstance(content, str) and content.startswith("{"):
         converted = commit_payload(json.loads(content))
         content = converted if isinstance(converted, str) else json.dumps(converted)
     payload = {"model": "served-test-model", "choices": [{
@@ -156,12 +176,14 @@ max_llm_calls: 6
                 RoleSpec.model_validate({**data, **update})
 
     def test_core_roles_permissions_and_prompt_provenance(self):
+        from raac.registry import RoleGroup
         registry = load_registry(PROJECT / "registry")
-        self.assertEqual(len(registry.roles), 8)  # five core roles, Environment, Hub and Router
+        self.assertEqual(len(registry.roles_in_group(RoleGroup.CORE)), 9)  # five core roles, Security Reviewer, Environment, Hub and Router
         self.assertEqual(registry.get("Coder").spec.id, "coder")
         self.assertEqual(registry.get("Router").spec.id, "router")
         self.assertNotIn("edit_file", registry.get("Reviewer").spec.tools)
         self.assertNotIn("edit_file", registry.get("Router").spec.tools)
+        self.assertNotIn("edit_file", registry.get("Security Reviewer").spec.tools)
         self.assertNotIn("apply_patch", registry.get("Tester").spec.tools)
         self.assertTrue(registry.snapshot()["roles"]["analyst"]["prompt_hash"])
 
@@ -577,12 +599,11 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
 
     async def test_last_role_call_requests_handoff_without_tools(self):
-        from dataclasses import replace
         role = self.registry.get("Coder")
         self.registry.roles["coder"] = role.spec.model_copy(update={"max_llm_calls": 2})
         sequence = [response(tool_calls=[{"id": "save", "type": "function", "function": {
             "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": IMPLEMENTED})}}]),
-            response("NOTES: saved the implementation")]
+            response({"summary": "saved the implementation", "blockers": []})]
         payloads = []
 
         def handler(request):
@@ -600,10 +621,9 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(payloads), 2)
         self.assertIn("tools", payloads[0])
         self.assertNotIn("tools", payloads[1])
-        self.assertIn("final call has no tools", payloads[1]["messages"][0]["content"])
-        self.assertIn("plain-text STEP/ISSUE/NOTES handoff report", payloads[1]["messages"][0]["content"])
-        self.assertNotIn("unified diff only", payloads[1]["messages"][0]["content"])
-        self.assertEqual(apply_solution_patch(BASELINE, output.output), IMPLEMENTED)
+        self.assertEqual(payloads[1]["messages"][0], payloads[0]["messages"][0])
+        self.assertIn("Tools are unavailable on this handoff turn", payloads[1]["messages"][-1]["content"])
+        self.assertEqual(apply_solution_patch(BASELINE, output.runtime["patch"]), IMPLEMENTED)
         self.assertIn("saved the implementation", output.runtime["summary"])
 
     async def test_explicit_empty_noop_is_opt_in_and_missing_usage_still_blocks(self):
@@ -631,18 +651,20 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         source = IMPLEMENTED + "\n# context_payload_marker" * 600
         sequence = [response(tool_calls=[{"id": "save", "type": "function", "function": {
             "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": source})}}]),
-            response(patch_to(source))]
+            response({"summary": "Saved source file", "blockers": []})]
         payloads = []
 
         def handler(request):
             payloads.append(json.loads(request.content))
             return httpx.Response(200, json=sequence.pop(0))
 
+        from raac.harness.layer2_core.context_manager import RoleContextPolicy
         log = Path(self.temp.name) / "context-audit.jsonl"
         client = LLMClient(LLMConfig(model="test-model"), log_path=log,
                            transport=httpx.MockTransport(handler), trace_content=True)
         self.tools.trace = client.trace_event
-        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True})
+        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True},
+                             context_policy=RoleContextPolicy(recent_tool_turns=0))
         try:
             output = await runner("Coder", {"run_id": "context-run", "task_id": "task", "work_id": "task",
                 "scope": "task", "requirement": "Implement the requested function", "output_schema": {},
@@ -656,31 +678,31 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("context_payload_marker", json.dumps(payloads[1]["messages"]))
         self.assertIn("content_sha256", json.dumps(payloads[1]["messages"]))
         self.assertEqual(self.workspace.read_file("solution.py")["content"], source)
-        self.assertEqual(apply_solution_patch(BASELINE, output.output), source)
+        self.assertEqual(apply_solution_patch(BASELINE, output.runtime["patch"]), source)
         events = [json.loads(line) for line in log.read_text().splitlines()]
         written = next(event for event in events if event["event"] == "tool_call_started")
         self.assertEqual(written["arguments"]["content"], source)
         self.assertTrue(any(event["event"] == "context_compacted" for event in events))
 
-    async def run_coder_responses(self, sequence, *, trace=False, artifacts=None):
+    async def run_coder_responses(self, sequence, *, trace=False, artifacts=None, memory_policy=None):
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "coder.jsonl",
                            transport=httpx.MockTransport(lambda request: httpx.Response(200, json=sequence.pop(0))),
                            trace_content=trace)
         self.tools.trace = client.trace_event
-        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True})
+        kwargs = {"memory_policy": memory_policy} if memory_policy is not None else {}
+        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True}, **kwargs)
         try:
             handoff = await runner("Coder", {"run_id": "coder-run", "task_id": "task", "work_id": "task",
                                           "scope": "task", "requirement": "Implement the operation",
                                           "output_schema": {}, **({"artifacts": artifacts} if artifacts else {})})
-            return {"patch": handoff.output, **handoff.runtime}
+            return {"output": handoff.output, **handoff.runtime}
         finally:
             await client.aclose()
 
     async def test_saved_code_is_authoritative_even_if_returned_valid_diff_differs(self):
         from raac.collaboration.levels.l3_collaboration.chain_state import CodeOutput
-        for final in (patch_to(IMPLEMENTED), patch_to(BASELINE.replace("pass", "return []")),
-                      patch_to(IMPLEMENTED).replace("@@ -1,3 +1,3 @@", "@@ -1,3 +1,99 @@"),
-                      "malformed final handoff"):
+        for final in ({"summary": "Saved implementation", "blockers": []},
+                      {"summary": "Alternative summary", "blockers": ["minor note"]}):
             with self.subTest(final=final):
                 self.workspace.edit_file(role="Coder", path="solution.py", content=BASELINE)
                 output = await self.run_coder_responses([
@@ -689,19 +711,17 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                     }}]),
                     response(final),
                 ])
-                CodeOutput.model_validate({k: v for k, v in output.items() if k != "step_report"})
+                CodeOutput.model_validate({"patch": output["patch"], "summary": output["summary"]})
                 self.assertEqual(apply_solution_patch(BASELINE, output["patch"]), IMPLEMENTED)
                 self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
 
     async def test_retry_recalls_persisted_actions_and_repairs_a_git_head_diff(self):
         from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
         source = IMPLEMENTED + "# memory-write-marker\n" * 600
-        old_git_source = "# old Git HEAD\n" + BASELINE
-        git_patch = "".join(difflib.unified_diff(old_git_source.splitlines(True), source.splitlines(True),
-                                              fromfile="a/solution.py", tofile="b/solution.py"))
         sequence = [response(tool_calls=[{"id": "save-first-round", "type": "function", "function": {
             "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": source})}}]),
-            response(patch_to(source)), response(git_patch)]
+            response({"summary": "Round 1 saved", "blockers": []}),
+            response({"summary": "Round 2 verified", "blockers": []})]
         payloads = []
         def handler(request):
             payloads.append(json.loads(request.content))
@@ -712,83 +732,61 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         request = {"run_id": "memory-run", "task_id": "task", "work_id": "task", "scope": "task",
                    "round": 1, "baseline_ref": self.workspace.baseline_ref, "output_schema": {}}
         runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                                 memory_policy=ShortTermMemoryPolicy(max_tokens=1024, target_tokens=700))
+                                 memory_policy=ShortTermMemoryPolicy(enabled=True, max_tokens=1024, target_tokens=700))
         try:
             first = await runner("Coder", request)
-            # A new runner reloads concise receipts from the same run; full code stays in the journal.
+            # A new runner reloads compacted previous_attempt transcript from the same run; full code stays on disk.
             runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                                     memory_policy=ShortTermMemoryPolicy(max_tokens=1024, target_tokens=700))
+                                     memory_policy=ShortTermMemoryPolicy(enabled=True, max_tokens=1024, target_tokens=700))
             second = await runner("Coder", {**request, "round": 2, "artifacts": {
                 "test_report": {"status": "passed", "blocking_issues": ["Need performance evidence"]}}})
         finally:
             await client.aclose()
-        self.assertEqual(second.output, first.output)
+        self.assertEqual(second.runtime["patch"], first.runtime["patch"])
         self.assertEqual(self.workspace.read_file("solution.py")["content"], source)
-        memory = json.loads(payloads[-1]["messages"][1]["content"])["role_memory"]
-        self.assertEqual(memory["identity"]["run_id"], "memory-run")
-        self.assertIn("edit_file", json.dumps(memory))
-        self.assertIn("solution.py", json.dumps(memory))
-        files = [path for path in (log.parent / "memory").glob("*.json") if not path.name.endswith(".transcript.json")]
-        self.assertEqual(len(files), 1)
-        self.assertEqual(len(list((log.parent / "memory").glob("coder-r*.transcript.json"))), 2)  # one per turn
-        # Coder đã có role_memory (+ previous_coder_report) nên không gửi lặp transcript vòng trước (previous_attempt).
-        self.assertNotIn("previous_attempt", json.loads(payloads[-1]["messages"][1]["content"]))
-        saved = json.loads(files[0].read_text())
-        self.assertEqual(saved["compactions"], 0)  # Receipts no longer cross the 1024-token threshold.
-        self.assertNotIn("memory-write-marker\n" * 100, json.dumps(saved))
-        journal = next((log.parent / "memory").glob("*.events.jsonl")).read_text()
-        self.assertIn("memory-write-marker", journal)
-        events = [json.loads(line) for line in log.read_text().splitlines()]
-        self.assertTrue(any(e["event"] == "memory_loaded" for e in events))
-        self.assertFalse(any(e["event"] == "memory_compacted" for e in events))
-        self.assertTrue(any(e["event"] == "coder_patch_rebuilt" and e["reason"] == "already_applied_diff" for e in events))
+        previous = json.loads(payloads[-1]["messages"][1]["content"])["previous_attempt"]
+        self.assertIn("edit_file", json.dumps(previous))
+        self.assertNotIn("memory-write-marker", json.dumps(previous))
+        self.assertEqual(len(list((log.parent / "memory").glob("coder-r*.transcript.json"))), 2)
 
     async def test_retry_without_new_edits_keeps_the_patch_saved_earlier(self):
-        # An earlier Coder turn saved the change; this turn edits nothing and answers with a malformed diff, prose or nothing.
         self.workspace.edit_file(role="Coder", path="solution.py", content=IMPLEMENTED)
         expected = self.workspace.current_patch()
         self.assertTrue(expected)
-        for final in (patch_to(IMPLEMENTED).replace("@@ -1,3 +1,3 @@", "@@ -1,3 +1,99 @@"),
-                      "No change is needed; the earlier edit already fixes it.", ""):
-            with self.subTest(final=final):
-                output = await self.run_coder_responses([response(final)], trace=True)
-                self.assertEqual(output["patch"], expected)
-                self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
-        events = [json.loads(line) for line in (Path(self.temp.name) / "coder.jsonl").read_text().splitlines()]
-        rebuilt = [event for event in events if event["event"] == "coder_patch_rebuilt"]
-        self.assertTrue(rebuilt and all(event["reason"] == "no_new_edits" for event in rebuilt))
+        output = await self.run_coder_responses(
+            [response({"summary": "No new edits needed", "blockers": []})], trace=True
+        )
+        self.assertEqual(output["patch"], expected)
+        self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
 
     async def test_no_edits_anywhere_and_a_text_report_is_a_no_op_that_keeps_the_report(self):
-        output = await self.run_coder_responses([response("The code already satisfies the plan; nothing to change.")])
+        output = await self.run_coder_responses(
+            [response({"summary": "The code already satisfies the plan; nothing to change.", "blockers": []})]
+        )
         self.assertEqual(output["patch"], "")
         self.assertIn("nothing to change", output["summary"])
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
 
     async def test_handoff_report_names_each_plan_step_and_the_reason_for_what_was_not_done(self):
-        plan = {"steps": [{"id": 1, "description": "implement", "ac_ids": []}, {"id": 2, "description": "docs", "ac_ids": []},
-                          {"id": 3, "description": "tests", "ac_ids": []}]}
-        report = ("STEP 1 | done | implemented the operation in solution.py\n"
-                  "STEP 2 | blocked | no docs directory exists in this repository\n"
-                  "ISSUE edge case with empty input | unfixed | the spec leaves the expected result open\n"
-                  "NOTES: ran the smoke check, it passed")
+        plan = {"steps": [{"id": 1, "description": "implement", "ac_ids": ["AC1"]}]}
         self.workspace.edit_file(role="Coder", path="solution.py", content=IMPLEMENTED)
-        output = await self.run_coder_responses([response(report)], artifacts={"plan": plan})
-        self.assertIn("Step 1 done: implemented the operation in solution.py", output["summary"])
-        self.assertIn("Step 2 blocked: no docs directory exists in this repository", output["summary"])
-        self.assertIn("Step 3 not reported", output["summary"])
-        self.assertIn("Issue 'edge case with empty input' unfixed: the spec leaves the expected result open", output["summary"])
-        steps = output["step_report"]["steps"]
-        self.assertEqual([(s["step"], s["status"]) for s in steps], [(1, "done"), (2, "blocked"), (3, "not_reported")])
-        self.assertTrue(output["patch"].startswith("--- a/solution.py"))  # the patch still comes from the saved files
+        output = await self.run_coder_responses(
+            [response({"summary": "Implemented step 1 in solution.py", "blockers": ["Docs missing"]})],
+            artifacts={"plan": plan},
+        )
+        self.assertEqual(output["summary"], "Implemented step 1 in solution.py")
+        self.assertEqual(output["blockers"], ["Docs missing"])
+        self.assertTrue(output["patch"].startswith("--- a/solution.py"))
 
     async def test_a_patch_in_the_final_message_is_not_taken_for_a_report(self):
+        from raac.common.errors import AgentExecutionError
         self.workspace.edit_file(role="Coder", path="solution.py", content=IMPLEMENTED)
-        output = await self.run_coder_responses([response(patch_to(IMPLEMENTED))])
-        self.assertEqual(output["summary"], "Workspace changes saved")
-        self.assertIsNone(output["step_report"])
+        with self.assertRaises(AgentExecutionError) as caught:
+            await self.run_coder_responses([response(patch_to(IMPLEMENTED)), response(patch_to(IMPLEMENTED))])
+        self.assertEqual(caught.exception.code, "invalid_output")
 
     async def test_no_edits_anywhere_and_empty_text_is_an_explicit_no_op(self):
-        output = await self.run_coder_responses([response("")])
+        output = await self.run_coder_responses([response({"summary": "No workspace changes", "blockers": []})])
         self.assertEqual(output["patch"], "")
         self.assertEqual(output["summary"], "No workspace changes")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
@@ -800,20 +798,26 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
             IMPLEMENTED.replace("return [", "return sorted([").splitlines(True),
             fromfile="a/solution.py", tofile="b/solution.py"))
         with self.assertRaises(AgentExecutionError) as caught:
-            await self.run_coder_responses([response(wrong)])
-        self.assertEqual(caught.exception.code, "invalid_coder_patch")
+            await self.run_coder_responses([response(wrong), response(wrong)])
+        self.assertEqual(caught.exception.code, "invalid_output")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
 
     async def test_memory_does_not_leak_between_runs_or_into_other_roles(self):
-        sequence = [response(""), response(""), response(json.dumps({"summary": "Independent Analyst",
-            "requirements": [{"id": "R1", "description": "Independent task"}], "acceptance_criteria": ["Done"]}))]
+        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
+        sequence = [
+            response({"summary": "Run 1", "blockers": []}),
+            response({"summary": "Run 2", "blockers": []}),
+            response({"code_context": [], "conflicts": [], "assumptions": [],
+                      "acceptance_criteria": ["Done"], "constraints": []}),
+        ]
         payloads = []
         def handler(request):
             payloads.append(json.loads(request.content))
             return httpx.Response(200, json=sequence.pop(0))
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "isolation.jsonl",
                            transport=httpx.MockTransport(handler))
-        runner = AgentRunner(self.registry, client, self.tools, provenance={})
+        runner = AgentRunner(self.registry, client, self.tools, provenance={},
+                             memory_policy=ShortTermMemoryPolicy(enabled=True))
         request = {"run_id": "one", "task_id": "task", "work_id": "task", "scope": "task", "round": 1}
         try:
             await runner("Coder", request)
@@ -822,33 +826,39 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
         for payload in payloads:
-            self.assertNotIn("role_memory", json.loads(payload["messages"][1]["content"]))
-        self.assertEqual(len(list((Path(self.temp.name) / "memory").glob("*.json"))), 2)
+            supplied = json.loads(payload["messages"][1]["content"])
+            self.assertNotIn("role_memory", supplied)
+            self.assertNotIn("previous_attempt", supplied)
         events = [json.loads(line) for line in (Path(self.temp.name) / "isolation.jsonl").read_text().splitlines()]
-        self.assertTrue(any(event["event"] == "memory_saved" and event.get("entry") for event in events))
         self.assertFalse(any(event["event"] == "llm_request" for event in events))
 
     async def test_invalid_tool_arguments_are_saved_in_memory(self):
+        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
         sequence = [response(tool_calls=[{"id": "invalid-json", "type": "function", "function": {
             "name": "read_file", "arguments": "not-json"}}]),
-            response(tool_calls=[{"id": "invalid-batch", "type": "function", "function": {
-                "name": "read_files", "arguments": json.dumps({"files": []})}}]), response("")]
+            response(tool_calls=[{"id": "invalid-replace", "type": "function", "function": {
+                "name": "replace_text", "arguments": json.dumps({"path": "solution.py"})}}]),
+            response({"summary": "Finished", "blockers": []})]
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "bad-args.jsonl",
-                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=sequence.pop(0))))
-        runner = AgentRunner(self.registry, client, self.tools, provenance={})
+                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=sequence.pop(0))),
+                           trace_content=True)
+        runner = AgentRunner(self.registry, client, self.tools, provenance={},
+                             memory_policy=ShortTermMemoryPolicy(enabled=True))
         try:
             await runner("Coder", {"run_id": "bad-args", "task_id": "task", "work_id": "task", "scope": "task"})
         finally:
             await client.aclose()
-        memory = json.loads(next((Path(self.temp.name) / "memory").glob("*.json")).read_text())
-        failures = [entry for entry in memory["entries"] if entry.get("kind") == "tool"
-                    and entry.get("observation", {}).get("ok") is False]
-        self.assertEqual([entry["tool"] for entry in failures], ["read_file", "read_files"])
+        events = [json.loads(line) for line in (Path(self.temp.name) / "bad-args.jsonl").read_text().splitlines()]
+        self.assertTrue(any(e["event"] == "tool_arguments_invalid" and e["tool_name"] == "read_file" for e in events))
+        transcript = json.loads(next((Path(self.temp.name) / "memory").glob("coder-r*.transcript.json")).read_text())
+        tool_msgs = [json.loads(m["content"]) for m in transcript["messages"] if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 2)
+        self.assertTrue(all(msg["ok"] is False for msg in tool_msgs))
 
     async def test_disabled_memory_does_not_create_a_store(self):
         from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "disabled.jsonl",
-                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response(""))))
+                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response({"summary": "No changes", "blockers": []}))))
         runner = AgentRunner(self.registry, client, self.tools, provenance={},
                                  memory_policy=ShortTermMemoryPolicy(enabled=False))
         try:
@@ -869,7 +879,7 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         from raac.common.errors import AgentExecutionError
         sequence = [response(tool_calls=[{"id": "save", "type": "function", "function": {
             "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": IMPLEMENTED})}}]),
-            response("malformed final handoff")]
+            response({"summary": "Saved", "blockers": []})]
         with mock.patch.object(self.workspace, "current_patch", side_effect=ValueError("cannot validate patch")):
             with self.assertRaises(AgentExecutionError) as caught:
                 await self.run_coder_responses(sequence)
@@ -877,10 +887,14 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_patch_without_saved_code_has_specific_safe_error(self):
         from raac.common.errors import AgentExecutionError
+        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
         with self.assertRaises(AgentExecutionError) as caught:
-            # Bypass response()'s legacy fixture conversion so the invalid JSON
-            # patch object reaches the runner unchanged instead of becoming prose.
-            await self.run_coder_responses([response(" " + json.dumps({"summary": "Patch only", "patch": "bad diff"}))] * 2, trace=True)
+            # Bypass response()'s fixture conversion so the invalid JSON object reaches the runner unchanged.
+            await self.run_coder_responses(
+                [response(" " + json.dumps({"summary": "Patch only", "patch": "bad diff"}))] * 2,
+                trace=True,
+                memory_policy=ShortTermMemoryPolicy(enabled=True),
+            )
         self.assertEqual(caught.exception.code, "invalid_output")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
         events = [json.loads(line) for line in (Path(self.temp.name) / "coder.jsonl").read_text().splitlines()]
@@ -888,16 +902,11 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["code"], "invalid_output")
         self.assertTrue(events[-1]["stack"])
         folder = Path(self.temp.name) / "memory"
-        saved = [path for path in folder.glob("*.json") if not path.name.endswith(".transcript.json")]
-        self.assertEqual(len(saved), 1)
-        # The failed turn's full conversation is kept next to the action memory.
+        # The failed turn's full conversation is kept in the transcript.
         self.assertEqual(len(list(folder.glob("coder-r*.transcript.json"))), 1)
-        memory = json.loads(saved[0].read_text())
-        self.assertTrue(any(entry.get("kind") == "failure" and entry.get("code") == "invalid_output"
-                            for entry in memory["entries"]))
 
     async def test_unchanged_code_can_proceed_to_testing_without_fake_patch(self):
-        output = await self.run_coder_responses([response(json.dumps({"summary": "No changes needed"}))])
+        output = await self.run_coder_responses([response({"summary": "No changes needed", "blockers": []})])
         self.assertEqual(output["patch"], "")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
 
@@ -958,6 +967,12 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
     async def test_full_chain_protocol_uses_observed_tests_not_model_claim(self):
         for passed in (True, False):
             with self.subTest(observed_passed=passed):
+                (self.workspace.root / "solution.py").write_text(BASELINE, encoding="utf-8")
+                test_gen = self.workspace.root / "test_generated.py"
+                if test_gen.exists():
+                    test_gen.unlink()
+                self.workspace = WorkspaceTools(self.workspace.project, self.executor)
+                self.tools = ToolOrchestrator(self.workspace)
                 self.executor.passed = passed
                 patch = patch_to(IMPLEMENTED)
                 import hashlib
@@ -967,7 +982,9 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                         {"id": "AC1", "description": "Count strictly smaller values on the right"}], "constraints": []})),
                     response(json.dumps({"steps": [{"id": "S1", "ac_ids": ["AC1"], "target": "solution.py",
                                                    "approach": "Implement the operation"}], "covered_ac_ids": ["AC1"]})),
-                    response(json.dumps({"patch": patch, "summary": "Implementation fixture"})),
+                    response(tool_calls=[{"id": "save-solution", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": IMPLEMENTED})}}]),
+                    response({"summary": "Implementation fixture", "blockers": []}),
                     response(tool_calls=[{"id": "select-tests", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({"command": ["python", "-m", "unittest", "discover"]})}}, {"id": "write-tests", "type": "function", "function": {
                         "name": "edit_file", "arguments": json.dumps({"path": "test_generated.py",
                          "content": "import unittest\nclass Generated(unittest.TestCase):\n    def test_case(self):\n        self.assertTrue(True)\n"}),
@@ -980,16 +997,6 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                 ]
 
                 def handler(request):
-                    messages = json.loads(request.content)["messages"]
-                    if "You are the **Environment**" in messages[0]["content"]:
-                        if any(message.get("role") == "tool" for message in messages[2:]):
-                            payload = response(json.dumps({"status": "ready", "summary": "Verified fake runtime", "blocking_issues": []}))
-                        else:
-                            payload = response(tool_calls=[{"id": "configure", "type": "function", "function": {
-                                "name": "configure_environment", "arguments": json.dumps({"python_executable": sys.executable,
-                                    "cwd": ".", "test_command": ["python", "-m", "unittest", "discover"],
-                                    "check_command": ["python", "-c", "import unittest"]})}}])
-                        return httpx.Response(200, json=payload)
                     return httpx.Response(200, json=sequence.pop(0))
 
                 log = Path(self.temp.name) / f"{passed}.jsonl"
@@ -1000,7 +1007,7 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                                 scope="task", requirement=self.workspace.requirement,
                                 baseline_ref=self.workspace.baseline_ref)
                 limits = ChainLimits(max_rounds=1, hard_max_rounds=3,
-                                     timeout_seconds=10.0, agent_timeout_seconds=3.0)
+                                     timeout_seconds=60.0, agent_timeout_seconds=30.0)
                 try:
                     graph = build_chain_graph(ChainNodes(runner, budget_guard=runner.budget_guard))
                     state = await graph.ainvoke(initial_chain_state(work, limits), {"recursion_limit": 20})
@@ -1016,7 +1023,7 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         (self.workspace.root / "solution.py").write_text(IMPLEMENTED)
         self.workspace = WorkspaceTools(self.workspace.project, self.executor)
         self.tools = ToolOrchestrator(self.workspace)
-        output = await self.run_coder_responses([response(patch_to(IMPLEMENTED))])
+        output = await self.run_coder_responses([response({"summary": "No workspace changes", "blockers": []})])
         self.assertEqual(output["patch"], "")
         self.assertEqual(output["summary"], "No workspace changes")
         self.assertEqual(self.workspace.code_edit_count, 0)

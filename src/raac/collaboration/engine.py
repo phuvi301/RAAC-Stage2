@@ -112,13 +112,16 @@ class Engine:
         patch_hash = state.get("patch_hash") or compute_patch_hash(patch_text, baseline_ref)
         analysis = state.get("analysis")
         fixed = self._task_value(task, "acceptance_criteria", None) or []
-        ac_catalog = state.get("ac_catalog") or derive_ac_catalog(analysis, fixed)
+        task_artifact = self._task_value(task, "task_artifact", None)
+        ac_catalog = state.get("ac_catalog") or derive_ac_catalog(analysis, fixed, task_artifact)
         # Graph state stays in LangGraph. Roles receive only the artifacts their level
         # selects; a copy of the whole state repeated every handoff on every model turn.
         merged_artifacts: dict[str, Any] = {
             "patch_hash": patch_hash,
             "ac_catalog": ac_catalog,
         }
+        if isinstance(task_artifact, Mapping):
+            merged_artifacts["task"] = task_artifact
         if analysis is not None:
             merged_artifacts["spec"] = analysis
         if artifacts:
@@ -131,7 +134,7 @@ class Engine:
             "level": state.get("level", "unknown"),
             "round": state.get("rounds", 0),
             "requirement": state.get("requirement", ""),
-            "output_format": "unified_diff" if role.lower() == "coder" else "json",
+            "output_format": "json",
             "artifacts": merged_artifacts,
             "repository_changes": list(state.get("repository_changes") or []),
             "incoming_message": incoming_message or {"from": "engine", "content": state.get("requirement", "")},
@@ -139,8 +142,12 @@ class Engine:
         if role.lower() in ROLE_OUTPUT_MODELS:
             request["output_schema"] = role_output_model(role).model_json_schema()
         # Same handoff view as L3. Without a spec (L2 may skip the Analyst) the raw
-        # requirement is the only task statement, so it must stay visible.
-        request = prepare_role_request(request, role=role, keep_requirement=analysis is None)
+        # requirement is the only task statement, so it must stay visible unless task_artifact replaces it.
+        request = prepare_role_request(
+            request,
+            role=role,
+            keep_requirement=(analysis is None and not isinstance(task_artifact, Mapping)),
+        )
         self._log({"event": "agent_call_started", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
         try:
@@ -152,7 +159,7 @@ class Engine:
                     output = build_test_report(output, runtime, patch_hash).model_dump()
                 except (ValueError, TypeError, KeyError) as exc:
                     raise AgentExecutionError("invalid_output") from exc
-            elif output_key == "review":
+            elif output_key in {"review", "security_review"}:
                 try:
                     output = build_review_report(output, runtime, patch_hash).model_dump()
                 except (ValueError, TypeError, KeyError) as exc:
@@ -168,16 +175,28 @@ class Engine:
             "messages": [{"from": role, "content": output}],
         }
         if role.lower() == "coder" or output_key == "patch":
-            new_patch = output if isinstance(output, str) else ""
+            if isinstance(output, Mapping):
+                new_patch = str(runtime.get("patch") or "")
+                coder_rep = dict(output)
+            else:
+                new_patch = output if isinstance(output, str) else ""
+                coder_rep = {
+                    "summary": str(runtime.get("summary") or ""),
+                    "blockers": list(runtime.get("blockers") or []),
+                }
+            update["coder_report"] = coder_rep
             update["repository_changes"] = list(runtime.get("repository_changes") or [])
             update["patch_hash"] = compute_patch_hash(new_patch, baseline_ref)
-        if output_key == "analysis":
-            if fixed and isinstance(output, Mapping):
+            if output_key:
+                update[output_key] = new_patch
+        elif output_key == "analysis":
+            if fixed and not isinstance(task_artifact, Mapping) and isinstance(output, Mapping):
                 # Caller-fixed criteria (Macro) are the contract: the Analyst may not add or drop any.
                 output = {**output, "acceptance_criteria": [item["description"] for item in fixed]}
                 update["agent_outputs"] = [{"role": role, "output": output}]
-            update["ac_catalog"] = derive_ac_catalog(output, fixed)
-        if output_key:
+            update["ac_catalog"] = derive_ac_catalog(output, fixed, task_artifact)
+            update[output_key] = output
+        elif output_key:
             update[output_key] = output
         return update
 

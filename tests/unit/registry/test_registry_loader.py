@@ -31,10 +31,10 @@ def test_real_registry_loads():
     registry = load_registry(REAL_REGISTRY)
     assert set(REQUIRED_CORE_ROLES) <= set(registry.roles)
     assert {r.id for r in registry.roles_in_group(RoleGroup.CORE)} == (
-        set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router"}
+        set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY)
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.0"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -165,30 +165,88 @@ def test_stamp_record_rejects_mixed_versions(reg_dir):
     assert stamp_record({"registry_version": version}, reg_dir)["registry_version"] == version
 
 
-@pytest.mark.parametrize("role_id", ["analyst", "planner"])
-def test_inspection_prompts_prefer_batching_only_known_independent_paths(role_id):
-    registry = load_registry(REAL_REGISTRY)
-    prompt = " ".join(registry.prompts[role_id].split())
-    assert registry.get_role(role_id).prompt_version == ("chain-v10" if role_id == "analyst" else "chain-v9")
-    assert "independent file paths are already known" in prompt
-    assert "read_files" in prompt
-    assert "changed or the earlier result was truncated" in prompt
-    assert "keep dependent inspections ordered" in prompt
+FORBIDDEN_PROMPT_TOKENS = (
+    "read_files",
+    "run_commands",
+    "apply_patch",
+    "update_memory",
+    "read_tool_result",
+    "product_goal",
+    "user_flows",
+    "test_strategy",
+    "STEP |",
+    "acceptance_results",
+    "runtime_test_results",
+    "completion_status",
+    "blocking_failures",
+)
+FORBIDDEN_WORD_TOKENS = ("stop", "category")
 
 
-def test_core_micro_prompts_are_deduplicated_and_macro_aware():
+def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
-    assert len(registry.prompts["planner"]) < 3500
-    assert "You are the Planner." not in registry.prompts["planner"]
-    assert len(registry.prompts["coder"]) < 5800
-    assert "You are the Coder." not in registry.prompts["coder"]
-    assert len(registry.prompts["tester"]) < 6800
-    assert "You are the Tester." not in registry.prompts["tester"]
-    assert "Scoped Requirements" in registry.prompts["analyst"]
-    assert "Immutable Global Contract" in registry.prompts["analyst"]
-    assert "Immutable Global Contract" in registry.prompts["reviewer"]
-    assert "STEP" in registry.prompts["coder"] and "update_memory" in registry.prompts["coder"]
-    assert "run_tests" in registry.prompts["tester"] and "REQUIRED" in registry.prompts["tester"]
-    expected_calls = {"analyst": 6, "planner": 6, "coder": 20, "tester": 15, "reviewer": 20}
-    for role_id, max_calls in expected_calls.items():
-        assert registry.get_role(role_id).max_llm_calls == max_calls
+    expected_versions = {
+        "analyst": "chain-v11",
+        "planner": "chain-v10",
+        "coder": "chain-v16",
+        "tester": "chain-v15",
+        "reviewer": "chain-v10",
+    }
+    expected_calls = {"analyst": 6, "planner": 6, "coder": 12, "tester": 10, "reviewer": 8}
+    read_only_tools = {"list_files", "read_file", "search_repo"}
+    dev_tools = read_only_tools | {"edit_file", "replace_text", "delete_file", "run_command", "run_tests"}
+    expected_tools = {
+        "analyst": read_only_tools,
+        "planner": read_only_tools,
+        "coder": dev_tools,
+        "tester": dev_tools,
+        "reviewer": read_only_tools,
+    }
+
+    for role_id in REQUIRED_CORE_ROLES:
+        spec = registry.get_role(role_id)
+        prompt = registry.prompts[role_id]
+        assert spec.prompt_version == expected_versions[role_id], role_id
+        assert spec.max_llm_calls == expected_calls[role_id], role_id
+        assert set(spec.tools) == expected_tools[role_id], role_id
+        assert len(spec.tools) == len(expected_tools[role_id]), role_id
+        assert spec.model.ref == "default", role_id
+        assert spec.cost_weight == 1.0, role_id
+        assert len(prompt) <= 2200, (role_id, len(prompt))
+        for token in FORBIDDEN_PROMPT_TOKENS:
+            assert token not in prompt, (role_id, token)
+        for word in FORBIDDEN_WORD_TOKENS:
+            assert not re.search(rf"\b{word}\b", prompt), (role_id, word)
+
+    assert "covered_ac_ids" not in registry.prompts["planner"]
+    assert "artifacts.task" in registry.prompts["analyst"]
+    assert "acceptance_criteria" in registry.prompts["analyst"]
+    assert "interface_contracts" in registry.prompts["planner"]
+    assert "global_contract" in registry.prompts["planner"]
+    assert "blockers" in registry.prompts["coder"]
+    assert "failure_scope" in registry.prompts["tester"]
+    for role_id in ("coder", "tester"):  # L2 may route without a Planner
+        assert "When `artifacts.plan` is absent" in registry.prompts[role_id], role_id
+    assert registry.get_role("router").prompt_version == "l2-router-v2"
+    assert "required_by_profile" in registry.prompts["router"]
+    assert "Security Reviewer" in registry.prompts["router"]
+    assert "run_tests" in registry.prompts["tester"]
+    assert "ASSUMPTION:" in registry.prompts["reviewer"]
+    assert "covered_ac_ids" in registry.prompts["reviewer"]
+
+
+def test_compacted_coder_tool_declarations_fit_footprint_budget():
+    import json
+    from raac.harness.layer2_core.context_manager import compact_tools
+    from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
+    from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
+
+    class _StubWorkspace:
+        executor = LocalExecutor(LocalExecutionPolicy())
+
+    registry = load_registry(REAL_REGISTRY)
+    tools = ToolOrchestrator(_StubWorkspace())
+    decls = compact_tools(tools.declarations(registry.get("Coder")))
+    serialized = json.dumps(decls, ensure_ascii=False, separators=(",", ":"))
+    assert len(decls) == 8
+    assert len(serialized) <= 3800, len(serialized)

@@ -31,33 +31,33 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
         payload = json.loads(request.content)
         assert payload['stream'] is True
         system = payload['messages'][0]['content'].replace('**', '')
-        role = next(name for name in ('Router', 'Analyst', 'Planner', 'Coder', 'Tester', 'Reviewer') if system.startswith('You are the ' + name))
+        role = next(name for name in ('Router', 'Analyst', 'Planner', 'Coder', 'Tester', 'Security Reviewer', 'Reviewer') if system.startswith('You are the ' + name))
         called.append(role)
         calls = None
         if role == 'Router':
             output = {'selected_roles': ['Coder', 'Tester'], 'skipped': [
-                {'role': r, 'reason': 'Small focused change'} for r in ('Analyst', 'Planner', 'Reviewer')], 'reason': 'Run code and tests'}
+                {'role': r, 'reason': 'Small focused change'} for r in ('Analyst', 'Planner', 'Security Reviewer', 'Reviewer')], 'reason': 'Run code and tests'}
         elif role == 'Analyst':
             output = FINAL
         elif role == 'Planner':
-            output = {'steps': [{'id': 1, 'description': 'Set VALUE to 2', 'files': ['value.py']}], 'covered_ac_ids': ['AC1']}
+            output = {'steps': [{'id': 1, 'description': 'Set VALUE to 2', 'files': ['value.py'], 'ac_ids': ['AC1']}],
+                      'interface_contracts': {}}
         elif role == 'Coder' and not edited:
             edited = True
             output = None
             calls = [{'id': 'edit', 'type': 'function', 'function': {'name': 'edit_file',
                 'arguments': json.dumps({'path': 'value.py', 'content': 'VALUE = 2\n'})}}]
         elif role == 'Coder':
-            output = 'Implementation saved'
+            output = {'summary': 'Implementation saved', 'blockers': []}
         elif role == 'Tester' and not tested:
             tested = True
             output = None
             calls = [{'id': 'test', 'type': 'function', 'function': {'name': 'run_tests',
                 'arguments': json.dumps({'command': [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests']})}}]
         elif role == 'Tester':
-            output = {'tests_to_run': ['test_value'], 'results': [{'test': 'test_value', 'status': 'passed'}],
-                      'verdict': 'pass', 'covered_ac_ids': ['AC1']}
+            output = {'covered_ac_ids': ['AC1'], 'failure_scope': 'none', 'notes': []}
         else:
-            output = {'decision': 'approve', 'summary': 'Observed tests pass', 'comments': []}
+            output = {'decision': 'approve', 'summary': 'Observed tests pass', 'comments': [], 'covered_ac_ids': ['AC1']}
         return sse_response({'model': 'fixture', 'choices': [{'message': {'role': 'assistant',
             'content': output if isinstance(output, str) else json.dumps(output) if output is not None else None,
             **({'tool_calls': calls} if calls else {})}, 'finish_reason': 'tool_calls' if calls else 'stop'}],
@@ -71,7 +71,9 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
 
     monkeypatch.setattr('raac.mas_cli.load_llm_config', lambda *a, **kw: LLMConfig(model='fixture'))
     monkeypatch.setattr('raac.mas_cli.LLMClient', lambda config, *, log_path: LLMClient(config, log_path=log_path, transport=httpx.MockTransport(respond)))
-    result = await run_local(workspace, 'Set VALUE to 2', level=level, stream=True, approval_handler=approve, event_handler=events.append)
+    profile = {'security': {'score': 1, 'confidence': 0.9}}
+    result = await run_local(workspace, 'Set VALUE to 2', level=level, stream=True, approval_handler=approve,
+                             event_handler=events.append, requirement_profile=profile)
     from raac import mas_cli
     assert (Path(mas_cli.__file__).resolve().parents[2] / 'results' / result['run_id'] / 'result.json').is_file()
     if not approved:
@@ -80,7 +82,7 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
         return
     assert result['level'] == level and result['verdict'] == 'PASS', result.get('error')
     assert (workspace / 'value.py').read_text() == 'VALUE = 2\n'
-    assert approvals.count('run_tests') == 2 and result['usage']['usage_complete']
+    assert approvals.count('run_tests') == 1 and result['usage']['usage_complete']
     assert result['provenance']['effective_config']['level'] == level
     assert any(e['event'] == 'llm_stream_ended' and e['completed'] for e in events)
     assert not any(e.get('level') == 'L3' for e in events)
@@ -88,7 +90,8 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
         assert set(called) == {'Analyst', 'Planner', 'Coder', 'Tester', 'Reviewer'}
     else:
         assert set(called) == {'Router', 'Coder', 'Tester'}
-        assert sum(e['event'] == 'agent_skipped' for e in events) == 3
+        assert sum(e['event'] == 'agent_skipped' for e in events) == 4
+        assert result['requirement_profile'] == profile
 
 
 @pytest.mark.asyncio

@@ -63,65 +63,63 @@ class ParityRunner:
         if role == "Router":
             return {
                 "selected_roles": ["Analyst", "Planner", "Coder", "Tester", "Reviewer"],
-                "skipped": [],
+                "skipped": [{"role": "Security Reviewer", "reason": "no security surface"}],
                 "reason": "full pass",
             }
         if role == "Analyst":
             return {
-                "product_goal": "Return zero",
-                "target_users": ["dev"],
-                "user_flows": [{"id": "UF1", "title": "call", "actor": "dev", "steps": ["call f([])"]}],
-                "functional_requirements": [{"id": "FR1", "description": "Empty input returns zero"}],
+                "code_context": [{"path": "app.py", "symbol": "f", "note": "Return zero"}],
+                "conflicts": [],
+                "assumptions": [],
                 "acceptance_criteria": ["Empty input returns zero"],
+                "constraints": [],
             }
         if role == "Planner":
             ac_ids = [] if self.scenario == "incomplete_plan" else ["AC1"]
             return {
                 "steps": [{"id": 1, "description": "Edit app.py", "files": ["app.py"], "ac_ids": ac_ids}],
-                "test_strategy": {"test_framework": "pytest", "test_command": "pytest"},
-                "covered_ac_ids": ac_ids,
                 "interface_contracts": {},
             }
         if role == "Coder":
-            return RoleHandoff(patch, {"summary": "edited app.py", "repository_changes": [{"path": "app.py", "deleted": False}]})
+            return RoleHandoff(
+                {"summary": "edited app.py", "blockers": []},
+                {"patch": patch, "repository_changes": [{"path": "app.py", "deleted": False}]},
+            )
         if role == "Tester":
             if self.scenario == "test_execution_error":
                 out = {
-                    "tests_to_run": ["test_a"],
-                    "results": [{"test": "test_a", "status": "error", "details": "crash"}],
-                    "verdict": "fail",
                     "covered_ac_ids": ["AC1"],
-                    "blocking_issues": [],
                     "failure_scope": "product",
+                    "notes": ["crash"],
                 }
                 return RoleHandoff(out, {"patch_hash": patch_hash, "status": "error", "tests_run": 0, "failed": 0, "summary": "crash"})
             if self.scenario == "all_skipped":
                 out = {
-                    "tests_to_run": ["test_a"],
-                    "results": [{"test": "test_a", "status": "skipped", "details": ""}],
-                    "verdict": "pass",
                     "covered_ac_ids": ["AC1"],
-                    "blocking_issues": [],
+                    "failure_scope": "none",
+                    "notes": [],
                 }
                 return RoleHandoff(out, {"patch_hash": patch_hash, "status": "passed", "tests_run": 1, "failed": 0, "skipped": 1, "summary": "skip"})
             if self.scenario == "test_side_failure":
                 out = {
-                    "tests_to_run": ["test_a"],
-                    "results": [{"test": "test_a", "status": "failed", "details": "bad test"}],
-                    "verdict": "fail",
                     "covered_ac_ids": ["AC1"],
-                    "blocking_issues": ["broken test"],
                     "failure_scope": "generated_test",
+                    "notes": ["broken test"],
                 }
                 return RoleHandoff(out, {"patch_hash": patch_hash, "status": "failed", "tests_run": 1, "failed": 1, "summary": "bad test"})
+            if self.scenario == "test_failed":
+                out = {
+                    "covered_ac_ids": ["AC1"],
+                    "failure_scope": "product",
+                    "notes": ["assertion failed"],
+                }
+                return RoleHandoff(out, {"patch_hash": patch_hash, "status": "failed", "tests_run": 1, "failed": 1, "summary": "failed"})
             covered = [] if self.scenario == "missing_tester_ac" else ["AC1"]
             report_hash = "wrong-hash" if self.scenario == "stale_test_report" else patch_hash
             out = {
-                "tests_to_run": ["test_a"],
-                "results": [{"test": "test_a", "status": "passed", "details": ""}],
-                "verdict": "pass",
                 "covered_ac_ids": covered,
-                "blocking_issues": [],
+                "failure_scope": "none",
+                "notes": [],
             }
             return RoleHandoff(out, {"patch_hash": report_hash, "status": "passed", "tests_run": 1, "failed": 0, "skipped": 0, "summary": "ok"})
         if role == "Reviewer":
@@ -130,8 +128,6 @@ class ParityRunner:
             return RoleHandoff(
                 {
                     "decision": "approve",
-                    "stop": True,
-                    "completion_status": "completed",
                     "summary": "reviewed",
                     "comments": [],
                     "covered_ac_ids": covered,
@@ -192,7 +188,8 @@ async def test_l3_star_hub_does_not_dispatch_coder_on_test_side_failure():
     [
         ("clean_pass", "PASS", None),
         ("all_skipped", "REJECT", None),
-        ("missing_tester_ac", "REJECT", None),
+        ("missing_tester_ac", "PASS", None),
+        ("test_failed", "REJECT", None),
         ("missing_reviewer_ac", "REJECT", None),
         ("incomplete_plan", None, "incomplete_plan"),
         ("test_execution_error", None, "test_execution_error"),

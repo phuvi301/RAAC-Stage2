@@ -56,6 +56,8 @@ class InvocationState(BaseModel):
     calls: list[dict[str, Any]] = Field(default_factory=list, max_length=4)
     tool_index: int = Field(default=0, ge=0)
     observation: dict[str, Any] | None = None
+    validated_output: dict[str, Any] | None = None
+    last_test_run: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
 

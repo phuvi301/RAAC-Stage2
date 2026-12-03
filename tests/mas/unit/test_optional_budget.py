@@ -37,14 +37,15 @@ def test_trial_config_disables_budget_with_explicit_deadlines():
     _, actual = load_harness(ROOT, config)
     _, default = load_harness(ROOT, {})
     assert default["token_limit"] > 0
-    # This preset keeps its own deadlines when the deployed defaults change.
-    # Normalize omitted policy defaults before comparing the remaining guards.
+    # This preset keeps its own deadlines and context/memory settings when deployed defaults change.
     assert HarnessConfig.model_validate(actual).model_dump() == {
         **HarnessConfig.model_validate(default).model_dump(),
         "token_limit": None,
         "version": "harness-demo-v14-no-budget",
         "timeout_seconds": 9000.0,
         "agent_timeout_seconds": 400.0,
+        "context": {**HarnessConfig.model_validate(default).model_dump()["context"], "recent_tool_turns": 1},
+        "memory": {**HarnessConfig.model_validate(default).model_dump()["memory"], "enabled": True},
     }
 
 
@@ -54,7 +55,7 @@ async def test_optional_budget_keeps_usage_and_enforces_numeric_limit(tmp_path, 
     runner, client, seen = make_runner(tmp_path, [{"content": json.dumps(FINAL)}], token_limit=limit)
     try:
         if limit is None:
-            assert (await runner("Analyst", request()))["summary"] == FINAL["summary"]
+            assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         else:
             with pytest.raises(RunGuardError, match="budget_exceeded"):
                 await runner("Analyst", request())
@@ -108,7 +109,7 @@ async def test_no_budget_resume_keeps_policy_and_rejects_policy_change(tmp_path)
                 await resumed.resume(paused.value.invocation_id, approval=decision)
             resumed.token_limit = None
             result = await resumed.resume(paused.value.invocation_id, approval=decision)
-            assert result["summary"] == FINAL["summary"]
+            assert result["acceptance_criteria"] == FINAL["acceptance_criteria"]
             assert other.usage.snapshot(run_id="run-one")["total_tokens"] == 24
         finally:
             await other.aclose()

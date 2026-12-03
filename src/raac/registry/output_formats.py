@@ -127,15 +127,13 @@ def parse_role_output(role: RoleSpec | str, text: str) -> Any:
     if role_id not in {"analyst", "planner", "coder", "tester", "reviewer"}:
         raise OutputFormatError(f"no output contract registered for role '{role_id}'")
     payload = _strip_single_fence(text)
-    if role_id != "coder":
-        try:
-            payload = json.loads(payload)
-        except json.JSONDecodeError as exc:
-            raise OutputFormatError(f"{role_id}: output is not valid JSON") from exc
-        if not isinstance(payload, dict):
-            raise OutputFormatError(f"{role_id}: output must be a JSON object")
     try:
-        parsed = parse_chain_output(role_id, payload)
+        payload = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise OutputFormatError(f"{role_id}: output is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise OutputFormatError(f"{role_id}: output must be a JSON object")
+    try:
+        return parse_chain_output(role_id, payload)
     except ChainOutputError as exc:
         raise OutputFormatError(str(exc)) from exc
-    return parsed.root if role_id == "coder" else parsed

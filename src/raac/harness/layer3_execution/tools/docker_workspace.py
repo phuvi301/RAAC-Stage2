@@ -204,7 +204,7 @@ class DockerWorkspaceTools(WorkspaceTools):
         self.baseline_symlinks = dict(self.current_symlinks)  # skipped in the file snapshot, but must not change
         self.coder_paths, self.tester_paths = set(), set()
         self.environment_generated_paths = set()  # files the Environment's commands created; never source
-        self.code_edit_count, self.test_spec = 0, None
+        self.code_edit_count, self.test_edit_count, self.test_spec = 0, 0, None
         self.active_role = "Environment"
         self.environment = DockerEnvironmentManager(self)
         manifest = [(name, hashlib.sha256(data).hexdigest()) for name, data in sorted(self.baseline_files.items())]
@@ -335,6 +335,7 @@ class DockerWorkspaceTools(WorkspaceTools):
             self.code_edit_count += len(changed)
         elif role == "Tester":
             self.tester_paths.update(changed)
+            self.test_edit_count = getattr(self, "test_edit_count", 0) + len(changed)
         if changed and self.executor.trace:
             self.executor.trace("workspace_changed", {"role": role, "paths": sorted(changed)})
         self._verified_command_snapshot = after

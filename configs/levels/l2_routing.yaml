@@ -1,4 +1,4 @@
-version: l2-routing-v1
+version: l2-routing-v2
 level: L2
 topology: linear-routed
 router_role: Router
@@ -7,6 +7,7 @@ roles:
   - Planner
   - Coder
   - Tester
+  - Security Reviewer
   - Reviewer
 required_roles:
   - Coder
@@ -14,7 +15,26 @@ required_roles:
 optional_roles:
   - Analyst
   - Planner
+  - Security Reviewer
   - Reviewer
 fallback: L1
-max_rounds: 1
-hard_max_rounds: 1
+max_rounds: 2
+hard_max_rounds: 2
+# Requirement Profile floor (C, T, S, A; T = Testability). Thresholds are hypotheses, to be
+# recalibrated from offline role-contribution data; the Router LLM decides the remaining roles.
+profile_floor:
+  min_confidence: 0.5
+  rules:
+    - {id: C>=3, axis: complexity, min_score: 3, require: [Planner]}
+    - {id: T>=3, axis: testability, min_score: 3, require: [Analyst, Reviewer]}
+    - {id: S>=3, axis: security, min_score: 3, require: [Security Reviewer, Reviewer]}
+    - {id: A>=3, axis: architecture_impact, min_score: 3, require: [Planner, Reviewer]}
+# Evidence gate after the round-1 Tester: prune a Router-selected Reviewer (never a floor-required one)
+# when tests pass and the patch is small and touches no sensitive path. Thresholds are hypotheses.
+late_gate:
+  enabled: true
+  max_patch_files: 1
+  max_patch_lines: 20
+  sensitive_path_patterns: [auth, security, crypto, permission, token, password, secret]
+# Ablation only: exact role list (catalog order, must include Coder and Tester); disables Router, floor and gate.
+forced_roles: null

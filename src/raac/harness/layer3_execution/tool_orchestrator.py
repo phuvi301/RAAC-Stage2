@@ -141,16 +141,16 @@ DESCRIPTIONS = {
     "configure_environment": "Environment role only: select an existing Python executable, repository-relative cwd, test_command and check_command argv plus optional env. Observes Python startup and imports/test collection before accepting. For python -m pytest test commands, the actual suite is always collected automatically. For other runners supply an import/build/discovery check that succeeds even when task assertions fail. Success binds this runtime and test command for Coder/Tester. No time limit.",
     "provision_environment": "Environment role only: deterministic check of what the project needs versus this machine. Detects projects from manifests (Python, Node, Maven, Gradle, Go, Rust) under cwd, reports the required toolchain version, installed toolchains, missing dependencies and an exact install plan. apply=false only inspects; apply=true runs the plan (project-local .venv/node_modules, plus a user-local runtime install when needed) and re-inspects. Use the returned venv_python and test_command for configure_environment. Installs nothing that is already satisfied. No time limit.",
     "read_files": "Read up to 8 repository files or line ranges in one tool call. Each files entry has path/start_line/end_line. Entries may refer to different ranges of the same file. Returns an observation per entry; one failure does not hide successful reads.",
-    "replace_text": "Change only an exact text region in an existing file. Provide old_text, new_text and expected_occurrences (default 1); mismatched or ambiguous matches write nothing. Tester can change only test files, never Coder-touched implementation. For a small fix, prefer this over rewriting the full file.",
     "run_commands": "Run up to 4 argv commands sequentially in one tool call, each with its own cwd/env/optional timeout_seconds. All commands share the configured local timeout budget. stop_on_error defaults to true; remaining items are marked skipped. Returns actual stdout/stderr/exit code per command. Use for grouped smoke checks; run_tests still provides structured full-suite reports.",
-    "list_files": "Discover the real repository tree using paths relative to repo/. Excludes credentials, VCS and dependency caches.",
-    "read_file": "Read a repository text file; optional line range. User chat is already supplied in the request.",
+    "list_files": "List repository-relative file paths, excluding VCS, credentials, and dependency caches.",
+    "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
-    "edit_file": "Create or replace a repository text file; parent directories are created. Tester may add tests or update existing tests, not implementation.",
-    "delete_file": "Delete one repository file within this role's write permissions.",
+    "edit_file": "Create or replace a repository text file within role write permissions.",
+    "replace_text": "Replace an exact text match in an existing repository file within write permissions.",
+    "delete_file": "Delete one repository file within role write permissions.",
     "apply_patch": "Apply a multi-file unified diff ('--- a/path' or '--- /dev/null', '+++ b/path', '@@' hunks) to current repository files, including creation/deletion; nothing is written unless every file applies. Use base=baseline only for a cumulative diff against the initial run snapshot.",
-    "run_tests": "Run tests directly on the laptop in the real repo, with command argv, repository-relative cwd and optional env. Inspect project before choosing command. Omitting arguments repeats the selected command.",
-    "run_command": "Run code, build, inspect installed runtime or other development commands directly on the laptop. Provide command as argv, repository-relative cwd and optional env/timeout_seconds. Returns actual stdout, stderr and exit_code. Commands can modify the real workspace; use only changes needed by the task. Use run_tests for a structured test report.",
+    "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat.",
+    "run_command": "Run a command argv in a repository-relative cwd with optional env and timeout.",
 }
 
 

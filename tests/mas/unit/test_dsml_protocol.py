@@ -126,7 +126,7 @@ async def test_rate_limit_still_retries_and_timeout_retains_safe_cause(tmp_path)
 async def test_unauthorized_dsml_repairs_without_tool_side_effect(tmp_path):
     runner, client, seen = make_runner(tmp_path, [{"content": dsml("bash")}, {"content": json.dumps(FINAL)}])
     try:
-        assert (await runner("Analyst", request()))["summary"] == FINAL["summary"]
+        assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         assert len(seen) == 2
         rows = [json.loads(s) for s in client.log_path.read_text().splitlines()]
         assert not any(x["event"] == "tool_call_started" for x in rows)

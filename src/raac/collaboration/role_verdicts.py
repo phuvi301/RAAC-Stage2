@@ -7,7 +7,14 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from raac.common.agent_contracts import ReviewerOutput, TesterOutput, Text
+from raac.common.agent_contracts import (
+    ReviewerOutput,
+    TesterOutput,
+    TestResult,
+    Text,
+    derive_ac_catalog,
+    planner_covers_criteria,
+)
 from raac.common.errors import (
     AgentExecutionError,
     RunGuardError,
@@ -23,11 +30,14 @@ class TestReport(TesterOutput):
     observation_ref: str | None = None
     patch_hash: Text
     status: Literal["passed", "failed", "error"]
+    verdict: Literal["pass", "fail"]
     tests_run: int = Field(ge=0)
     failed: int = Field(ge=0)
     skipped: int = Field(default=0, ge=0)
     expected_failures: int = Field(default=0, ge=0)
+    results: list[TestResult] = Field(default_factory=list)
     test_cases: list[Text] = Field(default_factory=list)
+    generated_tests: list[Text] = Field(default_factory=list)
     summary: Text
 
     @model_validator(mode="after")
@@ -36,6 +46,14 @@ class TestReport(TesterOutput):
             raise ValueError("Observed test counts are inconsistent")
         if not 0 <= self.expected_failures <= self.skipped <= self.tests_run - self.failed:
             raise ValueError("Observed skipped/expected failure counts are inconsistent")
+        expected_pass = (
+            self.status == "passed"
+            and self.tests_run > 0
+            and self.failed == 0
+            and self.tests_run > self.skipped
+        )
+        if (self.verdict == "pass") != expected_pass:
+            raise ValueError("Observed test verdict does not match execution counts")
         return self
 
 
@@ -52,19 +70,6 @@ def compute_patch_hash(patch: str, baseline_ref: str = "") -> str:
     return hashlib.sha256((f"{baseline_ref}\0{patch}").encode()).hexdigest()
 
 
-def derive_ac_catalog(
-    analysis: Any, fixed: list[Mapping[str, Any]] | None = None
-) -> dict[str, str]:
-    """Build `{ac_id: description}` preferring caller-fixed criteria over Analyst output."""
-    if fixed:
-        return {item["id"]: item["description"] for item in fixed}
-    if isinstance(analysis, Mapping):
-        criteria = analysis.get("acceptance_criteria")
-        if isinstance(criteria, list):
-            return {f"AC{idx}": str(item) for idx, item in enumerate(criteria, 1)}
-    return {}
-
-
 def state_ac_catalog(state: Mapping[str, Any]) -> dict[str, str]:
     """Resolve the active AC catalog from collaboration state or task/analysis fields."""
     catalog = state.get("ac_catalog")
@@ -76,7 +81,18 @@ def state_ac_catalog(state: Mapping[str, Any]) -> dict[str, str]:
         if isinstance(task, Mapping)
         else getattr(task, "acceptance_criteria", None)
     )
-    return derive_ac_catalog(state.get("analysis"), fixed)
+    task_artifact = (
+        task.get("task_artifact")
+        if isinstance(task, Mapping)
+        else getattr(task, "task_artifact", None)
+    )
+    if not isinstance(task_artifact, Mapping):
+        artifacts = state.get("artifacts")
+        if isinstance(artifacts, Mapping):
+            candidate = artifacts.get("task")
+            if isinstance(candidate, Mapping):
+                task_artifact = candidate
+    return derive_ac_catalog(state.get("analysis"), fixed, task_artifact)
 
 
 def error_kind(exc: BaseException) -> str:
@@ -96,40 +112,54 @@ def build_test_report(
     """Combine Tester wire output with observed execution facts into a normalized TestReport."""
     if not isinstance(output, Mapping):
         raise TypeError("Tester output must be a JSON mapping")
-    results = output["results"]
-    if not isinstance(results, list) or not all(isinstance(item, Mapping) for item in results):
-        raise TypeError("Tester results must be a list of JSON mappings")
-    rt = dict(runtime or {})
-    failed = sum(item.get("status") in {"failed", "error"} for item in results)
-    status = (
-        "error"
-        if any(item.get("status") == "error" for item in results)
-        else (
-            "passed"
-            if output.get("verdict") == "pass" and all(item.get("status") == "passed" for item in results)
-            else "failed"
-        )
-    )
-    observed: dict[str, Any] = {
-        "patch_hash": patch_hash,
-        "status": status,
-        "tests_run": len(results),
-        "failed": failed,
-        "test_cases": [item["test"] for item in results],
-        "skipped": sum(item.get("status") == "skipped" for item in results),
-        "expected_failures": 0,
-        "summary": "\n".join(
-            f"{item['test']}: {item['status']} {item.get('details', '')}" for item in results
-        ),
+    wire = {
+        key: output[key]
+        for key in ("covered_ac_ids", "failure_scope", "notes")
+        if key in output
     }
-    for key in observed:
-        if key in rt:
-            observed[key] = rt[key]
+    rt = dict(runtime or {})
+    status = rt.get("status", "error")
+    tests_run = int(rt.get("tests_run", 0))
+    failed = int(rt.get("failed", 0))
+    skipped = int(rt.get("skipped", 0))
     if "skipped" not in rt:
-        # A zero-test adapter can carry a placeholder skipped result; keep counts consistent.
-        observed["skipped"] = min(observed["skipped"], max(0, observed["tests_run"] - observed["failed"]))
+        skipped = min(skipped, max(0, tests_run - failed))
+    expected_failures = int(rt.get("expected_failures", 0))
+    test_cases = list(rt.get("test_cases") or [])
+    generated_tests = list(rt.get("generated_tests") or [])
+    raw_results = rt.get("results") or (
+        [
+            {
+                "test": "<observed test execution>",
+                "status": status if status in {"passed", "failed", "error", "skipped"} else "error",
+                "details": str(rt.get("summary") or ""),
+            }
+        ]
+        if tests_run > 0 or status in {"failed", "error"}
+        else []
+    )
+    summary = str(rt.get("summary") or "Observed test execution")
+    verdict: Literal["pass", "fail"] = (
+        "pass"
+        if (status == "passed" and tests_run > 0 and failed == 0 and tests_run > skipped)
+        else "fail"
+    )
     return TestReport.model_validate(
-        {**output, **observed, "observation_ref": rt.get("observation_ref")}
+        {
+            **wire,
+            "observation_ref": rt.get("observation_ref"),
+            "patch_hash": rt.get("patch_hash", patch_hash),
+            "status": status,
+            "verdict": verdict,
+            "tests_run": tests_run,
+            "failed": failed,
+            "skipped": skipped,
+            "expected_failures": expected_failures,
+            "results": raw_results,
+            "test_cases": test_cases,
+            "generated_tests": generated_tests,
+            "summary": summary,
+        }
     )
 
 
@@ -169,27 +199,7 @@ def is_test_side_failure(test_report: Any) -> bool:
     """True when test failure evidence points to generated tests or test harness, not product code."""
     if not isinstance(test_report, Mapping):
         return False
-    return str(test_report.get("failure_scope", "unknown")) in TEST_SIDE_FAILURE_SCOPES
-
-
-def planner_covers_criteria(plan: Any, ac_catalog: Mapping[str, str] | None) -> bool:
-    """Enforce that Planner covered_ac_ids and steps[].ac_ids match ac_catalog when criteria exist."""
-    if not ac_catalog:
-        return True
-    if not isinstance(plan, Mapping):
-        return False
-    steps = plan.get("steps")
-    if not isinstance(steps, list):
-        return False
-    expected = set(ac_catalog)
-    covered = set(plan.get("covered_ac_ids") or ())
-    step_criteria = {
-        ac
-        for step in steps
-        if isinstance(step, Mapping)
-        for ac in (step.get("ac_ids") or ())
-    }
-    return covered == expected and step_criteria == expected
+    return str(test_report.get("failure_scope", "none")) in TEST_SIDE_FAILURE_SCOPES
 
 
 def tests_passed(
@@ -203,33 +213,12 @@ def tests_passed(
         return False
     if is_stale_report(test_report, patch_hash):
         return False
-    verdict = str(test_report.get("verdict", "")).lower()
-    if verdict != "pass" or test_report.get("blocking_issues"):
+    if test_report.get("status") != "passed":
         return False
-    if "tests_run" in test_report:
-        if test_report.get("status") != "passed":
-            return False
-        tests_run = int(test_report.get("tests_run") or 0)
-        failed = int(test_report.get("failed") or 0)
-        skipped = int(test_report.get("skipped") or 0)
-        if tests_run <= 0 or failed != 0 or tests_run <= skipped:
-            return False
-    else:
-        results = test_report.get("results")
-        if not isinstance(results, list) or not results:
-            return False
-        if any(
-            isinstance(item, Mapping) and item.get("status") in {"failed", "error"}
-            for item in results
-        ):
-            return False
-        skipped = sum(
-            isinstance(item, Mapping) and item.get("status") == "skipped"
-            for item in results
-        )
-        if len(results) <= skipped:
-            return False
-    return not (ac_catalog and set(test_report.get("covered_ac_ids") or ()) != set(ac_catalog))
+    tests_run = int(test_report.get("tests_run") or 0)
+    failed = int(test_report.get("failed") or 0)
+    skipped = int(test_report.get("skipped") or 0)
+    return tests_run > 0 and failed == 0 and tests_run > skipped
 
 
 tests_passed.__test__ = False  # Keep pytest from collecting imported helpers named test*.
@@ -252,9 +241,7 @@ def review_approved(
         isinstance(item, Mapping) and item.get("severity") == "blocker"
         for item in comments
     )
-    has_blockers = bool(
-        has_blocker or review.get("blocking_issues") or review.get("blocking_failures")
-    )
+    has_blockers = bool(has_blocker or review.get("blocking_issues"))
     if decision != "approve" or has_blockers:
         return "REJECT", "reviewer_rejected"
     if ac_catalog and set(review.get("covered_ac_ids") or ()) != set(ac_catalog):
