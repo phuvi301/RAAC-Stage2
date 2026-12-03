@@ -37,8 +37,18 @@ class FakeRuntime:
 
 def opener(runtime):
     async def open_runtime(workspace, request_text, flow, model=None, **kwargs):
+        if flow != "clarify":
+            await asyncio.Event().wait()
         return runtime
     return open_runtime
+
+
+async def wait_clarify_done(pilot, artifacts, tries=80):
+    for _ in range(tries):
+        await pilot.pause()
+        if gate.state(artifacts, "clarify") == "approved" and pilot.app.clarification is not None:
+            return
+    raise AssertionError("clarify did not finish and transition")
 
 
 async def wait_for(pilot, screen_type, tries=50):
@@ -71,10 +81,8 @@ def test_each_question_gets_a_window_and_the_next_round_starts_by_itself(tmp_pat
             third = await wait_for(pilot, QuestionScreen)  # vòng 2 tự bắt đầu, không cần bấm gì
             assert third.question["id"] == "Q3" and third.round_number == 2
             await pilot.press("enter")
-            done = await wait_for(pilot, MessageScreen)
-            assert "xong sau 2 vòng" in done.message
-            await pilot.click("#close")
-            await pilot.pause()
+            await wait_clarify_done(pilot, artifacts)
+            assert not isinstance(app.screen, MessageScreen)
 
     asyncio.run(scenario())
     assert parse_answers(artifacts.read_text("answers.md")) == {"Q1": "giày dép", "Q2": "VNPay", "Q3": "toàn quốc"}
@@ -96,11 +104,8 @@ def test_the_request_is_typed_in_the_tui_and_an_error_can_be_retried(tmp_path):
             error = await wait_for(pilot, MessageScreen)
             assert "provider down" in error.message
             await pilot.click("#retry")
-            await pilot.pause()
-            done = await wait_for(pilot, MessageScreen)
-            assert "xong sau 1 vòng" in done.message
-            await pilot.click("#close")
-            await pilot.pause()
+            await wait_clarify_done(pilot, artifacts)
+            assert not isinstance(app.screen, MessageScreen)
 
     asyncio.run(scenario())
     assert artifacts.request() == "Website đặt lịch nha khoa"
@@ -133,9 +138,8 @@ def test_multiple_choice_preselects_the_recommendation_and_accepts_another_optio
             second.query_one(Input).value = "Web và Zalo mini app"  # tự nhập ở ô "Khác"
             second.query_one(Input).focus()
             await pilot.press("enter")
-            await wait_for(pilot, MessageScreen)
-            await pilot.click("#close")
-            await pilot.pause()
+            await wait_clarify_done(pilot, artifacts)
+            assert not isinstance(app.screen, MessageScreen)
 
     asyncio.run(scenario())
     assert parse_answers(artifacts.read_text("answers.md")) == {"Q1": "VNPay", "Q2": "Web và Zalo mini app"}

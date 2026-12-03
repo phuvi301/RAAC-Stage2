@@ -345,18 +345,11 @@ def test_tui_goes_from_clarify_to_the_task_plan(tmp_path):
 
     async def scenario():
         async with app.run_test(size=(120, 40)) as pilot:
-            done = await wait_for(pilot, MessageScreen, "Làm rõ xong")
-            assert "Tiếp: Business Analyst" in str(done.buttons)
-            await pilot.click("#next")
-            for draft_text, done_text, button in (
-                    ("FR-1.AC1", "Đã duyệt đặc tả nghiệp vụ: 3 chức năng, 4 yêu cầu chi tiết, 6 AC, 2 NFR", "#next"),
-                    ("MOD-3 · orders", "Đã duyệt kiến trúc giải pháp: Python, 3 module, 2 hợp đồng API, 3 ràng buộc",
-                     "#next"),
-                    ("T1 → T2 → T3 → T4", "Đã duyệt kế hoạch công việc (pm): 4 task, 5 AC", "#close")):
+            for draft_text in ("FR-1.AC1", "MOD-3 · orders", "T1 → T2 → T3 → T4"):
                 await wait_for(pilot, DraftScreen, draft_text)
                 await pilot.click("#approve")
-                await wait_for(pilot, MessageScreen, done_text)
-                await pilot.click(button)
+            await wait_for(pilot, MessageScreen, "Đã duyệt kế hoạch công việc (pm): 4 task, 5 AC")
+            await pilot.click("#close")
             await pilot.pause()
 
     asyncio.run(scenario())

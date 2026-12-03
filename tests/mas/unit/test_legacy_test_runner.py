@@ -195,3 +195,158 @@ def test_node_tap_report_accepts_plain_and_informational_summaries():
         assert report["tests_run"] == 4
         assert report["failed"] == 0
         assert report["test_cases"] == ["<node:test suite>"]
+
+
+def test_configure_js_test_report_supports_playwright_vitest_and_jest(tmp_path):
+    default_xml = tmp_path / "junit.xml"
+
+    # Playwright via npm test
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "playwright test"}}), encoding="utf-8"
+    )
+    cmd, env, report, kind = local_test_runner.configure_js_test_report(
+        ["npm", "test"], tmp_path, {}, str(default_xml)
+    )
+    assert cmd == ["npm", "test", "--", "--reporter=line,junit"]
+    assert env["PLAYWRIGHT_JUNIT_OUTPUT_NAME"] == str(default_xml)
+    assert env["CI"] == "true"
+    assert report == default_xml and kind == "junit"
+
+    # Direct npx playwright test does not add extra --
+    cmd, _env, report, kind = local_test_runner.configure_js_test_report(
+        ["npx", "playwright", "test"], tmp_path, {}, str(default_xml)
+    )
+    assert cmd == ["npx", "playwright", "test", "--reporter=line,junit"]
+    assert report == default_xml and kind == "junit"
+
+    # Vitest via npm test
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "vitest run"}}), encoding="utf-8"
+    )
+    cmd, _env, report, kind = local_test_runner.configure_js_test_report(
+        ["npm", "test"], tmp_path, {}, str(default_xml)
+    )
+    assert cmd == ["npm", "test", "--", "--reporter=junit", f"--outputFile={default_xml}"]
+    assert report == default_xml and kind == "junit"
+
+    # Jest via npm test
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "jest"}}), encoding="utf-8"
+    )
+    cmd, _env, report, kind = local_test_runner.configure_js_test_report(
+        ["npm", "test"], tmp_path, {}, str(default_xml)
+    )
+    assert cmd == ["npm", "test", "--", "--json", f"--outputFile={default_xml.with_suffix('.jest.json')}"]
+    assert report == default_xml.with_suffix(".jest.json") and kind == "jest_json"
+
+    # Compound npm script is left untouched
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "eslint . && playwright test"}}), encoding="utf-8"
+    )
+    cmd, _env, report, kind = local_test_runner.configure_js_test_report(
+        ["npm", "test"], tmp_path, {}, str(default_xml)
+    )
+    assert cmd == ["npm", "test"] and report is None and kind is None
+
+
+def test_jest_json_report_parses_passed_failed_and_skipped(tmp_path):
+    payload = {
+        "testResults": [
+            {
+                "assertionResults": [
+                    {"fullName": "math adds", "status": "passed", "failureMessages": []},
+                    {"fullName": "math divides", "status": "failed", "failureMessages": ["Expected 2"]},
+                    {"fullName": "math todo", "status": "pending", "failureMessages": []},
+                ]
+            }
+        ]
+    }
+    report_file = tmp_path / "jest.json"
+    report_file.write_text(json.dumps(payload), encoding="utf-8")
+    stats = local_test_runner.jest_json_report(report_file)
+    assert stats["tests_run"] == 3
+    assert stats["failed"] == 1
+    assert stats["skipped"] == 1
+    assert stats["test_cases"] == ["math adds", "math divides", "math todo"]
+    assert stats["results"][1]["details"] == "Expected 2"
+
+
+def test_ensure_node_dependencies_skips_when_not_needed(tmp_path):
+    # Non-node command
+    (tmp_path / "package.json").write_text(
+        json.dumps({"devDependencies": {"@playwright/test": "^1.0.0"}}), encoding="utf-8"
+    )
+    assert local_test_runner.ensure_node_dependencies([sys.executable, "-m", "pytest"], tmp_path, {}) is None
+
+    # Disabled via env
+    assert local_test_runner.ensure_node_dependencies(
+        ["npm", "test"], tmp_path, {"RAAC_AUTO_INSTALL_DEPS": "0"}
+    ) is None
+
+    # Empty dependencies
+    (tmp_path / "package.json").write_text(json.dumps({"name": "zero-dep"}), encoding="utf-8")
+    assert local_test_runner.ensure_node_dependencies(["npm", "test"], tmp_path, {}) is None
+
+    # Already installed node_modules
+    (tmp_path / "package.json").write_text(
+        json.dumps({"devDependencies": {"@playwright/test": "^1.0.0"}}), encoding="utf-8"
+    )
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    assert local_test_runner.ensure_node_dependencies(["npm", "test"], tmp_path, {}) is None
+
+
+@pytest.mark.parametrize("python", RUNTIMES)
+def test_helper_auto_installs_node_modules_and_collects_playwright_junit(tmp_path, python):
+    nested = tmp_path / "repo/nested"
+    nested.mkdir(parents=True)
+    (nested / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo-app",
+                "scripts": {"test": "playwright test"},
+                "devDependencies": {"@playwright/test": "^1.50.0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    driver = fake_bin / "fake_npm.py"
+    driver.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "if args and args[0] == 'install':\n"
+        "    (Path.cwd() / 'node_modules' / '@playwright').mkdir(parents=True, exist_ok=True)\n"
+        "    print('added 1 package')\n"
+        "    sys.exit(0)\n"
+        "if args and args[0] == 'test':\n"
+        "    if not (Path.cwd() / 'node_modules').is_dir():\n"
+        "        print(\"'playwright' is not recognized\")\n"
+        "        sys.exit(1)\n"
+        "    assert '--reporter=line,junit' in args, args\n"
+        "    out = Path(os.environ['PLAYWRIGHT_JUNIT_OUTPUT_NAME'])\n"
+        "    out.write_text('<testsuite><testcase name=\"home\"/><testcase name=\"login\"/></testsuite>', encoding='utf-8')\n"
+        "    print('2 passed')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        npm_shim = fake_bin / "npm.cmd"
+        npm_shim.write_text(f'@echo off\r\n"{python}" "{driver}" %*\r\n', encoding="utf-8")
+    else:
+        npm_shim = fake_bin / "npm"
+        npm_shim.write_text(f'#!/bin/sh\nexec "{python}" "{driver}" "$@"\n', encoding="utf-8")
+        npm_shim.chmod(0o755)
+
+    env = {"PATH": str(fake_bin) + os.pathsep + os.environ.get("PATH", "")}
+    process, report = helper_run(tmp_path, python, command=[str(npm_shim), "test"], env=env)
+    assert process.returncode == 0, report
+    assert report["status"] == "passed"
+    assert report["tests_run"] == 2
+    assert report["failed"] == 0
+    assert report["test_cases"] == ["home", "login"]
+    assert "Auto-installed Node dependencies" in report.get("bootstrap_note", "")
+    assert (nested / "node_modules").is_dir()
