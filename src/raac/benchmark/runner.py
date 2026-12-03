@@ -191,7 +191,7 @@ async def run_task(task: Task, *, level: str, repetition: int, output_dir: Path,
                        level=level, repetition=repetition, attempt=attempt)
     output_dir.mkdir(parents=True, exist_ok=False)
     record_path = output_dir / "record.json"
-    trace = JSONLTrace(output_dir / "llm.jsonl", secrets=(llm_config.api_key.get_secret_value(),))
+    trace = JSONLTrace(output_dir / "llm.jsonl", secrets=llm_config.all_secrets())
     context = {"run_id": record.run_id, "task_id": task.id, "level": level}
     record.provenance = {**collect_provenance(FRAMEWORK_ROOT, registry,
         [llm_path, harness_path, level_path],

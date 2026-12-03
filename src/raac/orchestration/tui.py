@@ -930,10 +930,7 @@ class OrchestrationApp(App):
                     + (f"Độ phủ: {coverage}" if coverage else "")
                 )
                 self.write(msg, phase="macro", tag="pass")
-                choice = await self.push_screen_wait(
-                    MessageScreen(msg, [("next", "Tiếp: Business Analyst"), ("close", "Đóng")])
-                )
-                return choice == "next"
+                return True
             history = clarify_flow.rounds(self.pre_artifacts)
             questions = history[-1]["questions"]
             for item in history[-1].get("coverage", []):
@@ -948,7 +945,7 @@ class OrchestrationApp(App):
                 self.write(f"{question['id']}. {question['text']} → {answer}", phase="macro")
                 clarify_flow.save_answers(self.pre_artifacts, {question["id"]: answer})
 
-    async def _macro_draft(self, flow: str, next_label: str) -> bool:
+    async def _macro_draft(self, flow: str) -> bool:
         title, summary = DRAFT_TITLES[flow]
         state = macro_gate.state(self.pre_artifacts, flow)
         if state == "approved":
@@ -973,7 +970,7 @@ class OrchestrationApp(App):
         data = self.pre_artifacts.read_json(macro_gate.APPROVED_FILE[flow])
         message = f"Đã duyệt {title.lower()}: {summary(data)}.\nKết quả: {self.pre_artifacts.path(macro_gate.APPROVED_FILE[flow])}"
         self.write(message, phase="macro", tag="pass")
-        return await self.push_screen_wait(MessageScreen(message, [("next", next_label), ("close", "Đóng")])) == "next"
+        return True
 
     async def _macro_session(self) -> None:
         self._refresh_prompt_bar()
@@ -981,9 +978,8 @@ class OrchestrationApp(App):
         if macro_gate.state(self.pre_artifacts, "clarify") != "approved" and not await self._macro_clarify():
             self.exit(0)
             return
-        for flow, next_label in DRAFT_FLOWS:
-            label = next_label or "Tiếp: Micro Orchestration"
-            if not await self._macro_draft(flow, label):
+        for flow, _next_label in DRAFT_FLOWS:
+            if not await self._macro_draft(flow):
                 self.exit(0)
                 return
         self.active_stage = ""

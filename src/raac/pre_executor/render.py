@@ -215,53 +215,48 @@ def _structure(data: dict) -> list[str]:
     return lines
 
 
-def _mermaid_id(text: str) -> str:
-    cleaned = re.sub(r"\W+", "_", str(text).strip()).strip("_")
-    return f"N_{cleaned}" if not cleaned or cleaned[0].isdigit() else cleaned
-
-
-def _mermaid_label(text: str) -> str:
-    return " ".join(str(text).replace('"', "'").split())
+def _box_lines(title: str, rows: list[str] | None = None, *, suffix: str = "") -> list[str]:
+    """Vẽ một hộp UML Unicode căn đều độ rộng để hiển thị trực tiếp trong TUI/terminal."""
+    body = rows or []
+    width = max(len(title), *(len(r) for r in body), 18)
+    top = f"┌{'─' * (width + 2)}┐"
+    head = f"│ {title.ljust(width)} │{suffix}"
+    bottom = f"└{'─' * (width + 2)}┘"
+    if not body:
+        return [top, head, bottom]
+    sep = f"├{'─' * (width + 2)}┤"
+    return [top, head, sep, *[f"│ {r.ljust(width)} │" for r in body], bottom]
 
 
 def _module_uml(modules: list[dict]) -> list[str]:
-    """Sơ đồ thành phần / phụ thuộc giữa các module (Mermaid flowchart)."""
-    lines = ["```mermaid", "flowchart LR"]
-    known = {m["id"]: _mermaid_id(m["id"]) for m in modules}
+    """Sơ đồ thành phần / phụ thuộc giữa các module (hộp Unicode cho TUI & Markdown)."""
+    by_id = {m["id"]: m["name"] for m in modules}
+    lines = ["```text"]
     for m in modules:
-        label = _mermaid_label(f"{m['id']} · {m['name']}")
-        lines.append(f'    {known[m["id"]]}["{label}"]')
-    for m in modules:
-        src = known[m["id"]]
-        for dep in m.get("depends_on") or []:
-            if dep in known:
-                lines.append(f"    {src} --> {known[dep]}")
+        deps = [f"[{dep} · {by_id[dep]}]" if dep in by_id else f"[{dep}]" for dep in (m.get("depends_on") or [])]
+        suffix = f"  ──▶  {', '.join(deps)}" if deps else ""
+        lines.extend(_box_lines(f"{m['id']} · {m['name']}", suffix=suffix))
     lines.append("```")
     return lines
 
 
 def _data_model_uml(models: list[dict]) -> list[str]:
-    """Sơ đồ lớp UML cho các DataModel (Mermaid classDiagram)."""
-    lines = ["```mermaid", "classDiagram"]
-    by_name = {m["name"]: _mermaid_id(m["name"]) for m in models}
+    """Sơ đồ lớp UML cho các DataModel (hộp class Unicode cho TUI & Markdown)."""
+    names = [m["name"] for m in models]
+    lines = ["```text"]
     for m in models:
-        cid = by_name[m["name"]]
-        lines.append(f"    class {cid} {{")
-        for f in m.get("fields") or []:
-            ftype = _mermaid_label(f.get("field_type", "")).replace("<", "~").replace(">", "~")
-            fname = _mermaid_label(f.get("name", ""))
-            lines.append(f"        +{ftype} {fname}" if ftype else f"        +{fname}")
-        lines.append("    }")
-    seen_edges: set[tuple[str, str]] = set()
-    for m in models:
-        src = by_name[m["name"]]
+        fields = [
+            f"+ {f.get('name', '')}: {f.get('field_type', '')}".rstrip(": ")
+            for f in (m.get("fields") or [])
+        ]
+        lines.extend(_box_lines(f"{m['name']} ({m['id']} · {m['module_id']})", fields))
         rel_text = " ".join(m.get("relations") or [])
-        for other_name, dst in by_name.items():
-            if dst == src or (src, dst) in seen_edges:
-                continue
-            if re.search(rf"\b{re.escape(other_name)}\b", rel_text, re.IGNORECASE):
-                seen_edges.add((src, dst))
-                lines.append(f"    {src} --> {dst}")
+        targets = [
+            other for other in names
+            if other != m["name"] and re.search(rf"\b{re.escape(other)}\b", rel_text, re.IGNORECASE)
+        ]
+        if targets:
+            lines.append(f"  └──▶ {', '.join(targets)}")
     lines.append("```")
     return lines
 

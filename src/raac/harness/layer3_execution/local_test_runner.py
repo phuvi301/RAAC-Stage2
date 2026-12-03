@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import site
 import subprocess
 import sys
@@ -199,6 +200,255 @@ def node_tap_report(text):
     }
 
 
+NODE_EXECUTABLES = {"npm", "npx", "pnpm", "yarn", "node", "playwright", "vitest", "jest", "mocha"}
+_SHELL_NODE_RE = re.compile(r"\b(?:npm|npx|pnpm|yarn|node|playwright|vitest|jest|mocha)\b", re.IGNORECASE)
+
+
+def _command_executable_stem(command):
+    if not isinstance(command, list) or not command or not isinstance(command[0], str):
+        return ""
+    name = command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".cmd", ".bat", ".exe"):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
+    return name
+
+
+def _is_node_command(command):
+    stem = _command_executable_stem(command)
+    if stem in NODE_EXECUTABLES:
+        return True
+    if stem in {"cmd", "sh", "bash"}:
+        for index, arg in enumerate(command[1:], start=1):
+            if arg.lower() in {"/c", "-c"} and index + 1 < len(command):
+                return _SHELL_NODE_RE.search(command[index + 1]) is not None
+    return False
+
+
+def _read_package_json(cwd):
+    pkg_path = Path(cwd) / "package.json"
+    if not pkg_path.is_file():
+        return None
+    try:
+        data = json.loads(pkg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _package_has_dependencies(pkg_data):
+    if not isinstance(pkg_data, dict):
+        return False
+    for key in ("dependencies", "devDependencies"):
+        section = pkg_data.get(key)
+        if isinstance(section, dict) and section:
+            return True
+    return False
+
+
+def ensure_node_dependencies(command, cwd, env, enabled=True):
+    """Install Node dependencies into cwd/node_modules when package.json declares them and node_modules is missing."""
+    if not enabled or str(env.get("RAAC_AUTO_INSTALL_DEPS", "")).strip().lower() in {"0", "false", "no"}:
+        return None
+    if not _is_node_command(command):
+        return None
+    cwd_path = Path(cwd)
+    pkg_data = _read_package_json(cwd_path)
+    if not _package_has_dependencies(pkg_data):
+        return None
+    node_modules = cwd_path / "node_modules"
+    try:
+        if node_modules.is_dir() and any(node_modules.iterdir()):
+            return None
+    except OSError:
+        return None
+
+    path_env = env.get("PATH")
+    pnpm_bin = shutil.which("pnpm", path=path_env)
+    yarn_bin = shutil.which("yarn", path=path_env)
+    npm_bin = shutil.which("npm", path=path_env)
+    if (cwd_path / "pnpm-lock.yaml").is_file() and pnpm_bin:
+        candidates = [[pnpm_bin, "install", "--frozen-lockfile"], [pnpm_bin, "install"]]
+    elif (cwd_path / "yarn.lock").is_file() and yarn_bin:
+        candidates = [[yarn_bin, "install", "--frozen-lockfile"], [yarn_bin, "install"]]
+    elif npm_bin:
+        if (cwd_path / "package-lock.json").is_file():
+            candidates = [[npm_bin, "ci", "--no-audit", "--no-fund"], [npm_bin, "install", "--no-audit", "--no-fund"]]
+        else:
+            candidates = [[npm_bin, "install", "--no-audit", "--no-fund"]]
+    else:
+        return {"ok": False, "note": "Missing node_modules and no npm/pnpm/yarn executable found in PATH", "output": ""}
+
+    last_output = ""
+    for install_cmd in candidates:
+        completed = subprocess.run(
+            install_cmd,
+            cwd=cwd_path,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            env=env,
+        )
+        last_output = completed.stdout or ""
+        if completed.returncode == 0:
+            display = " ".join([Path(install_cmd[0]).name, *install_cmd[1:]])
+            return {"ok": True, "note": "Auto-installed Node dependencies via " + display, "output": last_output}
+    return {"ok": False, "note": "Auto-install Node dependencies failed", "output": last_output}
+
+
+def detect_js_test_runner(command, cwd):
+    """Detect Playwright, Vitest, or Jest directly or via npm/pnpm/yarn scripts.
+
+    Returns ``(runner_name, needs_dashdash)`` or ``(None, False)``.
+    """
+    if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+        return None, False
+    stem = _command_executable_stem(command)
+    args = command[1:]
+    if stem == "playwright" and "test" in args:
+        return "playwright", False
+    if stem == "vitest":
+        return "vitest", False
+    if stem == "jest":
+        return "jest", False
+    if stem == "npx":
+        non_flags = [arg for arg in args if not arg.startswith("-")]
+        if non_flags:
+            target = non_flags[0].lower()
+            if target == "playwright" and "test" in non_flags[1:]:
+                return "playwright", False
+            if target == "vitest":
+                return "vitest", False
+            if target == "jest":
+                return "jest", False
+        return None, False
+
+    if stem in {"npm", "pnpm", "yarn"}:
+        script_name = None
+        if args:
+            first = args[0].lower()
+            if first in {"test", "t", "tst"}:
+                script_name = "test"
+            elif first in {"run", "run-script"} and len(args) >= 2:
+                script_name = args[1]
+        if not script_name:
+            return None, False
+        pkg_data = _read_package_json(cwd)
+        scripts = pkg_data.get("scripts") if isinstance(pkg_data, dict) else None
+        script = scripts.get(script_name) if isinstance(scripts, dict) else None
+        if not isinstance(script, str) or not script.strip():
+            return None, False
+        # Do not append CLI flags when the npm script chains multiple commands.
+        if any(op in script for op in ("&&", "||", ";", "|")):
+            return None, False
+        needs_dashdash = stem == "npm"
+        if re.search(r"\bplaywright\s+test\b", script):
+            return "playwright", needs_dashdash
+        if re.search(r"\bvitest\b", script):
+            return "vitest", needs_dashdash
+        if re.search(r"\bjest\b", script):
+            return "jest", needs_dashdash
+    return None, False
+
+
+def _has_flag(command, flag_names):
+    for arg in command:
+        if arg in flag_names:
+            return True
+        for flag in flag_names:
+            if flag.startswith("--") and arg.startswith(flag + "="):
+                return True
+    return False
+
+
+def configure_js_test_report(command, cwd, env, default_report_path):
+    """Attach structured report flags for Playwright/Vitest/Jest in a temporary directory outside the repo."""
+    runner, needs_dashdash = detect_js_test_runner(command, cwd)
+    if runner is None or not default_report_path:
+        return list(command), dict(env), None, None
+
+    cmd = list(command)
+    run_env = dict(env)
+    run_env.setdefault("CI", "true")
+
+    def append_flags(flags):
+        if not flags:
+            return
+        if needs_dashdash and "--" not in cmd:
+            cmd.append("--")
+        cmd.extend(flags)
+
+    if runner == "playwright":
+        report_file = Path(default_report_path)
+        run_env["PLAYWRIGHT_JUNIT_OUTPUT_NAME"] = str(report_file)
+        if not _has_flag(cmd, {"--reporter"}):
+            append_flags(["--reporter=line,junit"])
+        return cmd, run_env, report_file, "junit"
+
+    if runner == "vitest":
+        report_file = Path(default_report_path)
+        flags = []
+        if not _has_flag(cmd, {"--reporter"}):
+            flags.append("--reporter=junit")
+        if not _has_flag(cmd, {"--outputFile"}):
+            flags.append("--outputFile=" + str(report_file))
+        append_flags(flags)
+        return cmd, run_env, report_file, "junit"
+
+    if runner == "jest":
+        report_file = Path(default_report_path).with_suffix(".jest.json")
+        flags = []
+        if not _has_flag(cmd, {"--json"}):
+            flags.append("--json")
+        if not _has_flag(cmd, {"--outputFile"}):
+            flags.append("--outputFile=" + str(report_file))
+        append_flags(flags)
+        return cmd, run_env, report_file, "jest_json"
+
+    return cmd, run_env, None, None
+
+
+def jest_json_report(path):
+    if not path.exists() or path.stat().st_size > 2097152:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("testResults"), list):
+        return None
+    results = []
+    for suite in data["testResults"]:
+        if not isinstance(suite, dict):
+            continue
+        for case in suite.get("assertionResults") or []:
+            if not isinstance(case, dict):
+                continue
+            name = str(case.get("fullName") or case.get("title") or "<unnamed Jest case>")
+            raw_status = str(case.get("status") or "").lower()
+            if raw_status == "passed":
+                status = "passed"
+            elif raw_status == "failed":
+                status = "failed"
+            else:
+                status = "skipped"
+            messages = case.get("failureMessages") or []
+            details = "\n".join(str(msg) for msg in messages).strip()[:2000] if isinstance(messages, list) else ""
+            results.append({"test": name, "status": status, "details": details})
+    if not results:
+        return None
+    return {
+        "results": results,
+        "tests_run": len(results),
+        "failed": sum(item["status"] == "failed" for item in results),
+        "skipped": sum(item["status"] == "skipped" for item in results),
+        "expected_failures": 0,
+        "test_cases": [item["test"] for item in results],
+    }
+
+
 def emit_report(report, config):
     destination = config.get("observed_report_path")
     if destination:
@@ -233,6 +483,7 @@ def main():
                 sys.path.insert(0, str(candidate))
     is_python = re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", Path(command[0]).name, re.I) is not None
     output = io.StringIO()
+    bootstrap = None
     if is_python and command[1:3] == ["-m", "unittest"]:
         arguments = command[3:] or ["discover"]
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
@@ -261,17 +512,28 @@ def main():
         text = output.getvalue()
     else:
         pytest = is_pytest(command)
+        run_env = os.environ.copy()
+        bootstrap = ensure_node_dependencies(
+            command, cwd, run_env, enabled=config.get("auto_install_dependencies", True)
+        )
         report = Path(config["default_report_path"]) if pytest else None
+        report_kind = "junit" if pytest else None
         if config.get("report_path") and not pytest:
             report = (cwd / config["report_path"]).resolve()
             if not is_within(report, root):
                 raise ValueError("Invalid report path")
+            report_kind = "junit"
         elif not pytest:
             inferred = default_junit_report_dir(command)
             if inferred:
                 candidate = (cwd / inferred).resolve()
                 if is_within(candidate, root):
                     report = candidate
+                    report_kind = "junit"
+        if not pytest and report is None:
+            command, run_env, report, report_kind = configure_js_test_report(
+                command, cwd, run_env, config.get("default_report_path")
+            )
         if report and report.is_file():
             report.unlink()
         started = time.time() - 1  # report_path là thư mục: chỉ gộp file JUnit ghi sau thời điểm này
@@ -280,10 +542,19 @@ def main():
             position = command.index("--") if "--" in command else len(command)
             command.insert(position, "--junitxml=" + str(report))
         completed = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, errors="replace", env=os.environ.copy())
+                                   text=True, errors="replace", env=run_env)
         exit_code, text = completed.returncode, completed.stdout
-        stats = (junit_directory_report(report, started) if report and report.is_dir()
-                 else junit_report(report) if report else None)
+        if bootstrap and not bootstrap.get("ok"):
+            prefix = "[auto-install failed: " + str(bootstrap.get("note", "")) + "]\n"
+            install_out = str(bootstrap.get("output") or "").strip()
+            if install_out:
+                prefix += install_out[-4000:] + "\n"
+            text = prefix + text
+        if report_kind == "jest_json" and report:
+            stats = jest_json_report(report)
+        else:
+            stats = (junit_directory_report(report, started) if report and report.is_dir()
+                     else junit_report(report) if report else None)
         if stats is None:
             # Node's TAP reporter. Other runners need JUnit; do not invent counts.
             stats = node_tap_report(text) or unittest_text_report(text)
@@ -301,6 +572,8 @@ def main():
         report = {**stats, "status": "passed" if passed else "failed", "summary": text[-16000:]}
     report["command"] = command
     report["exit_code"] = exit_code
+    if bootstrap and bootstrap.get("note"):
+        report["bootstrap_note"] = bootstrap["note"]
     if is_pytest(config["command"]):
         report["report_note"] = "Pytest JUnit output is managed in a temporary directory outside the repository."
     emit_report(report, config)
