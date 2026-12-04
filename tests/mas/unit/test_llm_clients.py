@@ -79,7 +79,7 @@ def test_decision_falls_back_to_reasoning_when_no_decision_model_configured():
 
 
 def test_deployed_llm_yaml_has_reasoning_9router_and_decision_naceai():
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.dict(os.environ, {"NACE_API_KEY": "nace-test-key"}, clear=True):
         cfg = load_llm_config(ROOT / "configs/llm.yaml")
     reasoning = cfg.effective_reasoning()
     decision = cfg.effective_decision()
@@ -90,6 +90,18 @@ def test_deployed_llm_yaml_has_reasoning_9router_and_decision_naceai():
     assert decision.fallback_to_reasoning is False
     assert cfg.resolve_model("default", role_id="router").model == "drex-max-v1.2"
     assert cfg.resolve_model("default", role_id="coder").model == reasoning.model
+
+    # Without NACE_API_KEY / DECISION_LLM_API_KEY, decision falls back to reasoning.
+    with patch.dict(os.environ, {"LLM_API_KEY": "router-only-key"}, clear=True):
+        fallback_cfg = load_llm_config(ROOT / "configs/llm.yaml")
+    fb_reasoning = fallback_cfg.effective_reasoning()
+    fb_decision = fallback_cfg.effective_decision()
+    assert fb_decision.provider == fb_reasoning.provider == "9router"
+    assert fb_decision.base_url == fb_reasoning.base_url
+    assert fb_decision.model == fb_reasoning.model
+    assert fb_decision.api_key.get_secret_value() == "router-only-key"
+    assert fb_decision.fallback_to_reasoning is True
+    assert fallback_cfg.resolve_model("default", role_id="router").model == fb_reasoning.model
 
 
 def test_explicit_decision_model_and_params_override_reasoning():

@@ -512,39 +512,34 @@ class AgentRunner:
         snapshot_done = time.perf_counter()
         import base64
 
-        def semantic(value):
-            if isinstance(value, str) and value.lstrip().startswith(("{", "[")):
-                try:
-                    return semantic(json.loads(value))
-                except ValueError:
-                    pass
-            if isinstance(value, dict):
-                return {key: semantic(item) for key, item in value.items()}
-            if isinstance(value, list):
-                return [semantic(item) for item in value]
-            return value
-
         baseline = state["runtime"]["workspace"]["baseline_files"]
         cached = getattr(self, "_baseline_redaction", None)
         if (cached is None or cached[0] != baseline or cached[1] != self.client.trace.secrets
                 or cached[3] != state["run_id"]):
             text = {name: base64.b64decode(data).decode("utf-8", errors="replace")
                     for name, data in baseline.items()}
-            clean = semantic(self.client.trace.redact(text)) == semantic(text)
-            cached = (dict(baseline), self.client.trace.secrets, clean, state["run_id"])
+            _, baseline_changed = self.client.trace.redact_checked(text)
+            cached = (dict(baseline), self.client.trace.secrets, not baseline_changed, state["run_id"])
             self._baseline_redaction = cached
         runtime = state["runtime"]
-        probe = deepcopy({**state, "runtime": {**runtime, "workspace": {
-            key: value for key, value in runtime["workspace"].items() if key != "baseline_files"
-        }}})
-        safe = self.client.trace.redact(probe)
-        changed = not cached[2] or semantic(safe) != semantic(probe)
+        probe_view = {
+            **state,
+            "runtime": {
+                **runtime,
+                "workspace": {
+                    key: value
+                    for key, value in runtime["workspace"].items()
+                    if key != "baseline_files"
+                },
+            },
+        }
+        safe, probe_changed = self.client.trace.redact_checked(probe_view)
+        changed = not cached[2] or probe_changed
         if changed:
             state["resumable"] = False
             safe["runtime"]["workspace"]["baseline_files"] = {}
             safe["resumable"] = False
         else:
-            safe = probe
             safe["runtime"]["workspace"]["baseline_files"] = dict(baseline)
         redaction_done = time.perf_counter()
         metrics = self.checkpoints.save(safe)

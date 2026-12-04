@@ -215,11 +215,14 @@ class LLMConfig(BaseModel):
         )
 
     def effective_decision(self) -> EffectiveTierConfig:
-        """Resolve decision model settings; if no decision model is configured, reasoning overrides it."""
+        """Resolve decision model settings; falls back to reasoning if model or separate-provider secret is missing."""
         reasoning = self.effective_reasoning()
         d = self.decision
+        provider = d.provider if d and d.provider else reasoning.provider
+        same_provider = provider == reasoning.provider
+        has_decision_secret = bool(d and d.api_key is not None and d.api_key.get_secret_value())
         has_decision_model = bool(d and d.model and d.model.strip())
-        if not has_decision_model:
+        if not has_decision_model or (not same_provider and not has_decision_secret):
             return EffectiveTierConfig(
                 kind="decision",
                 provider=reasoning.provider,
@@ -235,14 +238,9 @@ class LLMConfig(BaseModel):
                 fallback_to_reasoning=True,
             )
         assert d is not None and d.model is not None
-        provider = d.provider if d.provider else reasoning.provider
-        same_provider = provider == reasoning.provider
         base_url = d.base_url or (reasoning.base_url if same_provider else _default_url_for_provider(provider))
-        api_key = (
-            d.api_key
-            if d.api_key is not None and d.api_key.get_secret_value()
-            else (reasoning.api_key if same_provider else SecretStr(""))
-        )
+        api_key = d.api_key if has_decision_secret else reasoning.api_key
+        assert api_key is not None
         return EffectiveTierConfig(
             kind="decision",
             provider=provider,

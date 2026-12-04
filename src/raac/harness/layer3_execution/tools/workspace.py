@@ -48,7 +48,7 @@ class WorkspaceTools:
         identity = {"mode": getattr(self, "execution_mode", "local"), "root": str(self.root),
                     "container": getattr(container, "id", None), "requirement": self.requirement}
         fingerprint = getattr(self, "_checkpoint_fingerprint", None)
-        if refresh or identity["mode"] != "docker" or fingerprint is None:
+        if refresh or fingerprint is None:
             current = None if refresh else getattr(self, "_verified_command_snapshot", None)
             if current is None:
                 current = self._snapshot()
