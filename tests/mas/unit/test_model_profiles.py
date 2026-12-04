@@ -84,9 +84,17 @@ def test_deployed_roles_use_default_model_from_dotenv(tmp_path, model):
         models = config.resolve_role_models({role.id: role.model.ref for role in registry.roles.values()})
     raw = yaml.safe_load((ROOT / "configs/llm.yaml").read_text())
     expected = model or raw["model"]
-    decision_model = (raw.get("decision") or {}).get("model") or expected
     assert set(models) == set(registry.roles)
-    for role_id, settings in models.items():
+    # Without NACE_API_KEY / DECISION_LLM_API_KEY, decision roles fall back to reasoning.
+    for settings in models.values():
+        assert settings.model == expected
+
+    with patch.dict(os.environ, {"NACE_API_KEY": "nace-test-key"}, clear=True):
+        load_dotenv(dotenv)
+        config_with_key = load_llm_config(ROOT / "configs/llm.yaml")
+        models_with_key = config_with_key.resolve_role_models({role.id: role.model.ref for role in registry.roles.values()})
+    decision_model = (raw.get("decision") or {}).get("model") or expected
+    for role_id, settings in models_with_key.items():
         assert settings.model == (decision_model if role_id in DECISION_ROLES else expected)
 
 
