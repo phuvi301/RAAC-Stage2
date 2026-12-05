@@ -2,7 +2,7 @@ id: reviewer
 role: Reviewer
 group: core
 prompt: prompts/reviewer.md
-prompt_version: chain-v9
+prompt_version: chain-v10
 tools:
   - read_tool_result
   - list_files

@@ -21,13 +21,17 @@ def commit_payload(data):
     if not isinstance(data, dict):
         return data
     if "acceptance_criteria" in data:
-        return {**data, "requirements": [{"id": "R1", "description": data["summary"]}],
+        return {"product_goal": data["summary"], "target_users": ["developer"],
+                "user_flows": [{"id": "UF1", "title": "Call the operation", "actor": "developer",
+                                "steps": ["Call the operation"]}],
+                "functional_requirements": [{"id": "R1", "description": data["summary"]}],
                 "acceptance_criteria": [item["description"] if isinstance(item, dict) else item
-                                        for item in data["acceptance_criteria"]], "open_questions": []}
+                                        for item in data["acceptance_criteria"]]}
     if "steps" in data:
         return {**data, "steps": [{"id": int(str(step["id"]).removeprefix("S")),
                 "description": step["approach"], "files": [step["target"].split("::")[0]],
-                "depends_on": [], "ac_ids": step["ac_ids"]} for step in data["steps"]]}
+                "depends_on": [], "ac_ids": step["ac_ids"]} for step in data["steps"]],
+                "test_strategy": {"test_framework": "pytest", "test_command": "pytest"}}
     if "tests_run" in data:
         names = data["test_cases"] or ["<no tests executed>"]
         status = data["status"]
@@ -39,10 +43,15 @@ def commit_payload(data):
                 "covered_ac_ids": data["covered_ac_ids"], "blocking_issues": data["blocking_issues"]}
     if "verdict" in data:
         rejected = data["verdict"] == "REJECT"
-        comments = [{"severity": "blocker", "message": issue} for issue in data["blocking_issues"]]
+        comments = data.get("comments") or [
+            {"file": "app.py", "line": 1, "category": "requirement_coverage",
+             "severity": "blocker", "message": issue} for issue in data["blocking_issues"]
+        ]
         if rejected and not comments:
-            comments = [{"severity": "major", "message": "Fixture review rejects this change"}]
-        return {"decision": "reject" if rejected else "approve", "summary": data["summary"],
+            comments = [{"file": "app.py", "line": 1, "category": "requirement_coverage",
+                         "severity": "major", "message": "Fixture review rejects this change"}]
+        return {"decision": "request_changes" if rejected else "approve", "stop": not rejected,
+                "completion_status": "needs_changes" if rejected else "completed", "summary": data["summary"],
                 "comments": comments, "covered_ac_ids": data["covered_ac_ids"]}
     if "summary" in data:
         return data.get("patch", "")
@@ -170,10 +179,17 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertNotIn("requirement", request)
                 if role in {"Coder", "Tester", "Reviewer"}:
-                    self.assertEqual(request["artifacts"]["spec"], output["spec"])
+                    spec = request["artifacts"]["spec"]
+                    self.assertEqual(spec["product_goal"], output["spec"]["product_goal"])
+                    if role == "Reviewer":
+                        self.assertEqual(spec, output["spec"])
+                    else:
+                        self.assertNotIn("acceptance_criteria", spec)
                     self.assertEqual(request["artifacts"]["ac_catalog"], output["ac_catalog"])
                 if role == "Tester":
-                    self.assertEqual(request["artifacts"]["plan"], {"interface_contracts": {}})
+                    self.assertEqual(request["artifacts"]["plan"], {
+                        "interface_contracts_ref": "artifacts.spec.interface_contracts",
+                    })
                     self.assertNotIn("patch", request["artifacts"])
                     self.assertEqual(request["incoming_message"]["patch_ref"], "artifacts.patch_context")
                     self.assertEqual(request["repository_changes"], [{"path": "app.py", "deleted": False}])
@@ -195,7 +211,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         update = await nodes.analyst(state)
         self.assertEqual(update["ac_catalog"], {"ROOT9": "Empty input returns zero"})
         self.assertEqual(update["spec"]["acceptance_criteria"], ["Empty input returns zero"])
-        self.assertTrue(update["spec"]["requirements"])
+        self.assertTrue(update["spec"]["functional_requirements"])
 
     async def test_missing_plan_coverage_is_not_invented(self):
         agents = FakeAgents(overrides={"Planner": lambda output, request: {**output, "covered_ac_ids": []}})
@@ -245,7 +261,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["rounds_completed"], 2)
         self.assertEqual(output["result"]["verdict"], "PASS")
 
-    async def test_always_fail_stops_at_cap_and_overrules_false_review_pass(self):
+    async def test_review_approval_at_cap_passes_even_when_tests_fail(self):
         agents = FakeAgents(pass_on_round=100)
         output = await self.run_graph(agents, make_state(rounds=3))
         roles = [role for role, _ in agents.calls]
@@ -254,8 +270,8 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(roles.count("Tester"), 3)
         self.assertEqual(roles.count("Reviewer"), 1)
         self.assertEqual(output["review_report"]["verdict"], "PASS")
-        self.assertEqual(output["verdict"], "REJECT")
-        self.assertEqual(output["stop_reason"], "max_rounds_reached")
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["stop_reason"], "reviewer_approved")
 
     async def test_review_rejection_does_not_restart_coder(self):
         output = await self.run_graph(FakeAgents(verdict="REJECT"))
@@ -263,7 +279,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
 
-    async def test_zero_tests_missing_coverage_or_blockers_cannot_pass(self):
+    async def test_incomplete_tester_evidence_does_not_override_reviewer_approval(self):
         reports = (
             {"tests_run": 0, "test_cases": []},
             {"covered_ac_ids": []},
@@ -275,10 +291,11 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                     "Tester": lambda output, request: {**output, **changes},
                 })
                 output = await self.run_graph(agents, make_state(rounds=1))
-                self.assertEqual(output["verdict"], "REJECT")
+                self.assertEqual(output["verdict"], "PASS")
                 self.assertFalse(output["tests_passed"])
+                self.assertEqual(output["stop_reason"], "reviewer_approved")
 
-    async def test_an_observed_run_without_test_names_passes_but_skips_alone_do_not(self):
+    async def test_test_verdict_still_distinguishes_executed_tests_from_skips(self):
         """Django's runtests.py reports counts without names; that used to force retries until max_rounds."""
         for tests_run, passes in ((377, True), (1, False)):  # 1 run, 1 skipped: nothing really executed
             with self.subTest(tests_run=tests_run):
@@ -287,7 +304,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                 })
                 output = await self.run_graph(agents, make_state(rounds=1))
                 self.assertEqual(output["tests_passed"], passes)
-                self.assertEqual(output["verdict"], "PASS" if passes else "REJECT")
+                self.assertEqual(output["verdict"], "PASS")
 
     async def test_old_patch_test_or_review_is_rejected(self):
         for role, reason in (("Tester", "stale_test_report"), ("Reviewer", "stale_review_report")):
@@ -497,13 +514,15 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]["routing_reason"], "architecture_consistency")
         self.assertIsNone(output["review_feedback"])
 
-    async def test_loop_is_bounded_by_max_rounds(self):
+    async def test_review_feedback_budget_resets_coder_round_cap(self):
         agents = FakeAgents(verdict="REJECT")
-        output = await self.run_loop(agents, rounds=2)
+        output = await self.run_loop(agents, rounds=2, review_rounds=2)
         roles = [role for role, _ in agents.calls]
-        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 2, 2))
+        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 3, 3))
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
+        self.assertEqual(output["rounds_completed"], 3)
+        self.assertEqual(output["review_rounds"], 2)
 
     async def test_review_feedback_rounds_have_their_own_cap(self):
         agents = FakeAgents(verdict="REJECT")
@@ -527,7 +546,7 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         output = await self.run_loop(agents, rounds=2)
         roles = [role for role, _ in agents.calls]
         self.assertEqual(roles.count("Reviewer"), 1)
-        self.assertEqual(output["stop_reason"], "max_rounds_reached")
+        self.assertEqual(output["stop_reason"], "reviewer_approved")
 
     async def test_plain_chain_never_loops_back_from_reviewer(self):
         agents = FakeAgents(verdict="REJECT")

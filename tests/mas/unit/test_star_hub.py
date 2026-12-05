@@ -158,7 +158,7 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
                                               "Planner", "Coder", "Tester", "Reviewer"])
         again = [request for role, request in agents.calls if role == "Analyst"][1]
         self.assertEqual(again["incoming_message"]["from"], "Hub")
-        self.assertEqual(again["artifacts"]["previous_spec"]["summary"], "Handle empty input")
+        self.assertEqual(again["artifacts"]["previous_spec"]["product_goal"], "Handle empty input")
         self.assertEqual(again["artifacts"]["test_report"]["failed"], 1)
         self.assertEqual(again["artifacts"]["hub_note"], "re-read the issue")
         # With a new spec the plan is stale, so the rule default is the Planner and the summary says so.
@@ -267,16 +267,15 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
         output = await self.run_star(agents, mode="rules", rounds=2)
         roles = self.roles(agents)
         self.assertEqual((roles.count("Coder"), roles.count("Tester"), roles.count("Reviewer")), (2, 2, 1))
-        self.assertEqual(output["verdict"], "REJECT")
-        self.assertEqual(output["stop_reason"], "max_rounds_reached")
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["stop_reason"], "reviewer_approved")
 
-    async def test_review_before_the_rounds_run_out_does_not_claim_they_did(self):
+    async def test_early_reviewer_approval_stops_star_without_extra_rounds(self):
         agents = HubAgents(pass_on_round=100, choices=BEFORE_TEST_RESULT + [{"next": "reviewer", "reason": "get a verdict"}])
         output = await self.run_star(agents)
         reviews = [event for event in output["events"] if event["event"] == "review_evaluated"]
-        self.assertEqual(reviews[0]["reason"], "reviewer_rejected")  # asked early: rounds were still left
-        self.assertEqual(reviews[-1]["reason"], "max_rounds_reached")  # the final review after the last round
-        self.assertEqual(self.roles(agents).count("Coder"), 3)
+        self.assertEqual([review["reason"] for review in reviews], ["reviewer_approved"])
+        self.assertEqual(self.roles(agents).count("Coder"), 1)
 
     async def test_coder_is_withdrawn_once_its_rounds_are_used(self):
         agents = HubAgents(pass_on_round=100)

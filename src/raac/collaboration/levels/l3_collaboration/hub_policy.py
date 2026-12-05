@@ -26,8 +26,7 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     Totals stay bounded by max_rounds, max_review_rounds and max_dispatches.
     """
     limits = state["limits"]
-    # Coder vòng trước không đổi patch: thêm vòng nữa cũng vậy, chỉ còn review/finish.
-    coder_left = state.get("round_number", 0) < limits["max_rounds"] and not state.get("coder_stalled")
+    coder_left = state.get("round_number", 0) < limits["max_rounds"]
     review_left = state.get("review_rounds", 0) < limits.get("max_review_rounds", 0)
     spec, plan, patch = state.get("spec"), state.get("plan"), state.get("patch")
     report, review = state.get("test_report"), state.get("review_report")
@@ -48,6 +47,8 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
         # After a re-plan the patch is rebuilt by default; re-testing it is a choice the Hub may make.
         default = "coder" if state.get("plan_changed") and "coder" in available else "tester"
     elif not tests_passed:
+        if review is not None and (review.get("stop") is True or review.get("decision") == "reject_final"):
+            return ["finish"], "finish"
         if not coder_left:
             return (["reviewer"], "reviewer") if review is None else (["finish"], "finish")
         default = "coder"
@@ -56,6 +57,8 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     elif review is None:
         default = "reviewer"
     elif state.get("verdict") == "PASS":
+        return ["finish"], "finish"
+    elif review.get("stop") is True or review.get("decision") == "reject_final":
         return ["finish"], "finish"
     elif coder_left and review_left:
         uncovered = set(state["ac_catalog"]) - set(review.get("covered_ac_ids", []))

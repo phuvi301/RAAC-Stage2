@@ -55,10 +55,10 @@ CHAIN = TopologySpec(
     entry_node="hub", exit_node="result",
 )
 
-# Same roles and contracts as CHAIN; a rejecting Reviewer routes local code/test/security
-# fixes directly to Coder, and architecture/plan mismatches back to Planner while rounds remain.
+# Same roles and contracts as CHAIN; each Reviewer feedback cycle resets the Coder round
+# budget. The separate review-round budget bounds how many feedback cycles are allowed.
 CHAIN_REVIEW_LOOP = TopologySpec(
-    topology_id="chain_review_loop", version="5",
+    topology_id="chain_review_loop", version="6",
     steps=CHAIN.steps,
     edges=CHAIN.edges + (("reviewer", "coder"), ("reviewer", "planner")),
     entry_node=CHAIN.entry_node, exit_node=CHAIN.exit_node,

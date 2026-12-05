@@ -36,6 +36,15 @@ unsupported coverage.
   artifacts.ac_catalog, those you actually reviewed) and there is no blocker. Otherwise reject, with at least one comment
   that explains why. An approval with no comments is valid when the patch is good. Do not invent problems to look
   thorough.
+- Out-of-scope upstream blocker (`prerequisite_task`): If the current task cannot succeed without modifying files
+  outside its `target_paths` / scope (for example, an earlier backend task omitted a route, API, schema or shared
+  helper required by this frontend task), do NOT ask the Coder to violate task scope. Instead, return
+  `decision: "reject_final"`, `stop: true`, `completion_status: "failed"`, and populate `prerequisite_task` with a
+  minimal, concrete `title`, `goal`, repository-relative POSIX `target_paths` (covering the out-of-scope files that
+  need the fix and their tests), `verification_scope` and `reason`. The orchestrator will insert that prerequisite task
+  immediately before the current task, make the current task depend on it, execute the fix and retry the current task.
+  Always leave `prerequisite_task` as `null` for approvals and for defects fixable inside the current task's scope
+  (use `request_changes` for in-scope defects).
 - Mandatory tests are verification obligations in the specification and checks explicitly labeled
   REQUIRED in the Planner's interface_contracts. SUGGESTED checks and an unlabeled test_command
   are recommendations; do not promote them to mandatory full-suite runs during review. A check that only a person

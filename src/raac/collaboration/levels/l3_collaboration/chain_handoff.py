@@ -1,6 +1,7 @@
 """Chain-owned input selection. Runtime adapters and Layer 2 never choose role visibility."""
 
 from copy import deepcopy
+import re
 
 from raac.common.report_context import clip_text, compact_environment_report, compact_test_report
 
@@ -27,14 +28,16 @@ SPEC_NOTE = {
 
 
 def extract_immutable_contract(requirement) -> str | None:
-    """Mục hợp đồng toàn cục (tới tiêu đề `## ` kế tiếp) trong requirement markdown, None nếu không có."""
+    """Mục hợp đồng toàn cục (tới tiêu đề `# ` hoặc `## ` kế tiếp) trong requirement markdown, None nếu không có."""
     if not isinstance(requirement, str):
         return None
     for heading in IMMUTABLE_CONTRACT_HEADINGS:
         start = requirement.find(heading)
         if start >= 0:
-            end = requirement.find("\n## ", start + len(heading))
-            return requirement[start:end if end >= 0 else None].strip()
+            body_start = start + len(heading)
+            next_heading = re.search(r"\n#{1,2} ", requirement[body_start:])
+            end = body_start + next_heading.start() if next_heading else None
+            return requirement[start:end].strip()
     return None
 
 
@@ -49,6 +52,7 @@ def previous_test_summary(report) -> dict | None:
     return {key: value for key, value in {
         "status": report.get("status"), "verdict": report.get("verdict"),
         "generated_tests": report.get("generated_tests"),
+        "covered_ac_ids": report.get("covered_ac_ids"),
         "failed_results": failed,
         "failed_runtime_checks": [item for item in report.get("runtime_test_results") or []
                                   if isinstance(item, dict) and item.get("status") in {"failed", "error"}][:10],

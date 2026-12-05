@@ -21,6 +21,7 @@ STOP_REASONS = {
     "budget_exceeded": "Vượt ngân sách token",
     "agent_call_limit": "Chạm giới hạn gọi LLM của role",
     "tests_and_review_passed": "Test đạt và Reviewer chấp thuận",
+    "reviewer_approved": "Reviewer chấp thuận",
     "environment_setup_failed": "Môi trường chưa sẵn sàng; xem báo cáo Environment",
     "max_rounds_reached": "Đã đạt số vòng tối đa",
     "timeout": "Hết thời gian chạy",

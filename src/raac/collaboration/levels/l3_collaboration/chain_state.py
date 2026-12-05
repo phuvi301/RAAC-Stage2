@@ -145,6 +145,7 @@ class ChainState(TypedDict):
     deadline_at: float
     round_number: int
     rounds_completed: int
+    review_cycle_rounds: int
     spec: dict[str, Any] | None
     ac_catalog: dict[str, str]
     plan: dict[str, Any] | None
@@ -159,7 +160,7 @@ class ChainState(TypedDict):
     coder_report: dict[str, Any] | None
     test_report: dict[str, Any] | None
     previous_test_report: dict[str, Any] | None  # báo cáo Tester vòng trước, cho Tester vòng sau
-    coder_stalled: bool  # Coder vòng sau không đổi patch: không test lại, chuyển Reviewer
+    coder_stalled: bool  # Coder giữ nguyên patch, Tester nhận lại bằng chứng và phản hồi của vòng trước.
     review_report: dict[str, Any] | None
     review_feedback: dict[str, Any] | None
     review_rounds: int
@@ -184,7 +185,7 @@ def initial_chain_state(work: WorkItem, limits: ChainLimits, topology_id: str = 
     return {
         "work": work.model_dump(), "limits": limits.model_dump(),
         "deadline_at": time.time() + limits.timeout_seconds,
-        "round_number": 0, "rounds_completed": 0, "ac_catalog": {},
+        "round_number": 0, "rounds_completed": 0, "review_cycle_rounds": 0, "ac_catalog": {},
         "spec": None, "plan": None, "patch": None, "patch_hash": None,
         "coder_evidence": [], "coder_summary": None, "coder_report": None, "repository_changes": [],
         "workspace_changes": [], "patch_status": None, "developer_report": None,
