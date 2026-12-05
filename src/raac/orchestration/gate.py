@@ -19,6 +19,7 @@ from raac.harness.layer3_execution.local_executor import (
 )
 
 from .config import TaskGateConfig
+from .envvars import is_secret
 
 SHELL_SUBSTITUTIONS = ("$(", "`")
 SHELL_OPERATOR_CHARS = frozenset(";&|<>")
@@ -180,6 +181,11 @@ def _step_subdir(cwd: str, argv: list[str]) -> str | None:
         return _normalize_rel_subdir(cwd, _flag_value(argv[1:], {"--dir", "--cwd", "-C"}))
     if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
         return _normalize_rel_subdir(cwd, _flag_value(argv[1:], {"-p", "--project-dir"}))
+    if name in {"cargo", "cargo.exe"}:
+        manifest = _flag_value(argv[1:], {"--manifest-path"})
+        if manifest:
+            raw = Path(manifest.replace("\\", "/")).parent.as_posix() if manifest.lower().endswith(".toml") else manifest
+            return _normalize_rel_subdir(cwd, raw)
     return None
 
 
@@ -285,6 +291,52 @@ def _shell_steps(planned: list[tuple[str, list[str]]], workspace: Path) -> list[
                     head = wrapper
         out.append([head, *argv[1:]])
     return out
+
+
+def describe_task_test_command(
+    test_command: str,
+    *,
+    workspace: Path | None = None,
+    existing_paths: Sequence[str] | None = None,
+    target_paths: Sequence[str] | None = None,
+) -> tuple[str, list[str]]:
+    """Tính lệnh test hiệu lực cho task hiện tại và danh sách thư mục gói con chưa tồn tại sẽ bị bỏ qua.
+
+    Dùng chung quy tắc lọc với `mas_test_spec` và `run_task_gate`: chỉ bỏ qua bước của gói con khi lệnh có
+    từ 2 bước trở lên, thư mục gói đó chưa tồn tại trong workspace (hoặc `existing_paths`) và nằm ngoài
+    `target_paths` của task.
+    """
+    raw = str(test_command or "").strip()
+    if not raw:
+        return "", []
+    try:
+        planned = plan_test_steps(raw, workspace)
+    except GateCommandError:
+        return raw, []
+    if len(planned) <= 1 or not target_paths:
+        return raw, []
+
+    root = Path(workspace).resolve() if workspace is not None else None
+    tree_entries = [str(p).replace("\\", "/").strip().lstrip("./") for p in (existing_paths or ())]
+
+    def _dir_exists(sub: str) -> bool:
+        if root is not None:
+            return (root / sub).is_dir()
+        prefix = sub.strip("/")
+        return any(entry == prefix or entry.startswith(prefix + "/") for entry in tree_entries)
+
+    active: list[tuple[str, list[str]]] = []
+    skipped: list[str] = []
+    for item in planned:
+        sub = _step_subdir(item[0], item[1])
+        if sub is not None and not _dir_exists(sub) and not _path_matches_target(sub, target_paths):
+            if sub not in skipped:
+                skipped.append(sub)
+            continue
+        active.append(item)
+    if not active or not skipped:
+        return raw, []
+    return " ".join(_display_command(active)), skipped
 
 
 def mas_test_spec(
@@ -409,6 +461,8 @@ async def run_task_gate(
             break
 
         run_kwargs: dict[str, Any] = {"command": step, "env": env or None}
+        if executor is None:
+            run_kwargs["capture_gate_output"] = True
         if can_cwd and cwd != ".":
             run_kwargs["cwd"] = cwd
         elif cwd != ".":
@@ -430,8 +484,19 @@ async def run_task_gate(
             break
 
     limit = config.max_output_tail_chars
-    stdout_tail = "\n".join(stdout_parts)[-limit:]
-    stderr_tail = "\n".join(stderr_parts)[-limit:]
+    secrets = sorted({v for k, v in (env or {}).items() if v and is_secret(k)}, key=len, reverse=True)
+
+    def excerpt(value):
+        for secret in secrets:
+            value = value.replace(secret, "[REDACTED]")
+        if len(value) <= limit:
+            return value
+        middle = "\n[...]\n"
+        head = (limit - len(middle)) // 2
+        return value[:head] + middle + value[-(limit - head - len(middle)):]
+
+    stdout_tail = excerpt("\n".join(stdout_parts))
+    stderr_tail = excerpt("\n".join(stderr_parts))
     if executed == 0 and status == "completed":
         passed = False
         status = "error"
@@ -444,8 +509,11 @@ async def run_task_gate(
         elif passed:
             summary = f"Task Gate passed (exit 0): {' '.join(argv)}"
         else:
-            summary = (f"Task Gate failed at step {failed_index or len(planned)}/{len(planned)} "
-                       f"(status={status}, exit_code={exit_code}): {outcome.get('summary') or ''}").strip()
+            step_number = failed_index or len(planned)
+            command_text = excerpt(" ".join(planned[step_number - 1][1]))
+            summary = (f"Task Gate failed at step {step_number}/{len(planned)} "
+                       f"(status={status}, exit_code={exit_code}): {command_text}: "
+                       f"{excerpt(outcome.get('summary') or '')}").strip()
 
     return TaskGateResult(
         passed=passed,

@@ -2,7 +2,7 @@ id: environment
 role: Environment
 group: core
 prompt: prompts/environment.md
-prompt_version: chain-v7
+prompt_version: chain-v8
 tools:
   - read_tool_result
   - list_files
@@ -11,8 +11,6 @@ tools:
   - search_repo
   - run_command
   - run_commands
-  - provision_environment
-  - configure_environment
 model:
   ref: default
 cost_weight: 1.0

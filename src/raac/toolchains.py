@@ -1,4 +1,4 @@
-"""Dò toolchain đã cài trên máy (Java, Maven, Gradle, Node, npm, Python, git, Docker) bằng code, không gọi model.
+"""Dò toolchain đã cài trên máy (Java, Maven, Gradle, Node, npm/pnpm/yarn/bun, Python/uv, Go, Rust/Cargo, .NET, PHP/Composer, Ruby/Bundler, Dart/Flutter, git, Docker) bằng code, không gọi model.
 
 Dùng ở hai chỗ:
 - pre_executor/solution_architect: đưa danh sách đã có vào đầu vào để SA ưu tiên phiên bản sẵn có.
@@ -19,9 +19,53 @@ from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
-TOOLS = ("java", "maven", "gradle", "node", "npm", "python", "git", "docker")
-ALIASES = {"jdk": "java", "openjdk": "java", "mvn": "maven", "nodejs": "node", "node.js": "node", "python3": "python"}
+# Các tool phổ biến dò trực tiếp qua PATH: (tên chuẩn, (tên lệnh thử theo thứ tự...), đối số lấy phiên bản)
+PATH_TOOL_SPECS: tuple[tuple[str, tuple[str, ...], list[str]], ...] = (
+    ("npm", ("npm",), ["--version"]),
+    ("pnpm", ("pnpm",), ["--version"]),
+    ("yarn", ("yarn",), ["--version"]),
+    ("bun", ("bun",), ["--version"]),
+    ("python", ("python", "python3"), ["--version"]),
+    ("uv", ("uv",), ["--version"]),
+    ("go", ("go",), ["version"]),
+    ("cargo", ("cargo",), ["--version"]),
+    ("rustc", ("rustc",), ["--version"]),
+    ("dotnet", ("dotnet",), ["--version"]),
+    ("php", ("php",), ["--version"]),
+    ("composer", ("composer",), ["--version"]),
+    ("ruby", ("ruby",), ["--version"]),
+    ("bundle", ("bundle",), ["--version"]),
+    ("dart", ("dart",), ["--version"]),
+    ("flutter", ("flutter",), ["--version"]),
+    ("git", ("git",), ["--version"]),
+    ("docker", ("docker",), ["--version"]),
+)
+TOOLS = ("java", "maven", "gradle", "node", *(name for name, _, _ in PATH_TOOL_SPECS))
+ALIASES = {
+    "jdk": "java",
+    "openjdk": "java",
+    "mvn": "maven",
+    "nodejs": "node",
+    "node.js": "node",
+    "python3": "python",
+    "golang": "go",
+    "rust": "rustc",
+    "csharp": "dotnet",
+    "c#": "dotnet",
+    ".net": "dotnet",
+    "dotnet-sdk": "dotnet",
+    "bundler": "bundle",
+    "rubygems": "ruby",
+}
 HOME_VARS = {"java": "JAVA_HOME", "maven": "MAVEN_HOME", "gradle": "GRADLE_HOME"}
+COMPANION_TOOLS = {
+    "pnpm": "node",
+    "yarn": "node",
+    "cargo": "rustc",
+    "composer": "php",
+    "bundle": "ruby",
+    "flutter": "dart",
+}
 
 
 def _home() -> Path:
@@ -218,12 +262,31 @@ def detect_all(max_age: float = 0) -> dict:
     return value
 
 
+def _detect_from_specs() -> dict[str, list[dict]]:
+    found: dict[str, list[dict]] = {}
+    for canonical, candidates, version_args in PATH_TOOL_SPECS:
+        items: list[dict] = []
+        for binary in candidates:
+            items = _from_path(binary, version_args)
+            if items:
+                break
+        found[canonical] = items
+    return found
+
+
 def _detect_all() -> dict:
-    return {"detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "platform": sys.platform,
-            "tools": {"java": detect_java(), "maven": detect_maven(), "gradle": detect_gradle(),
-                      "node": detect_node(), "npm": _from_path("npm", ["--version"]),
-                      "python": _from_path("python", ["--version"]) or _from_path("python3", ["--version"]),
-                      "git": _from_path("git", ["--version"]), "docker": _from_path("docker", ["--version"])}}
+    tools = {
+        "java": detect_java(),
+        "maven": detect_maven(),
+        "gradle": detect_gradle(),
+        "node": detect_node(),
+        **_detect_from_specs(),
+    }
+    return {
+        "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "platform": sys.platform,
+        "tools": tools,
+    }
 
 
 def summary(detected: dict) -> dict:
@@ -271,6 +334,11 @@ def resolve(contract: dict | None, detected: dict) -> dict:
         wanted.setdefault("java", "")
         if any("mvn" in str(contract.get(key) or "") for key in ("test_command", "build_command", "install_command")):
             wanted.setdefault("maven", "")
+    detected_tools = detected.get("tools") or {}
+    for tool in list(wanted):
+        companion = COMPANION_TOOLS.get(tool)
+        if companion and companion in detected_tools:
+            wanted.setdefault(companion, "")
     selected, missing, mismatched, env, path_prepend = {}, [], [], {}, []
     for tool, spec in wanted.items():
         items = (detected.get("tools") or {}).get(tool)

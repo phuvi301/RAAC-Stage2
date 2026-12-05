@@ -67,6 +67,7 @@ class WorkspaceTools:
                 "baseline_files": dict(cached[1]),
                 "coder_paths": sorted(self.coder_paths), "tester_paths": sorted(self.tester_paths),
                 "code_edit_count": self.code_edit_count, "test_spec": deepcopy(self.test_spec),
+                "contract_test_spec": deepcopy(getattr(self, "contract_test_spec", None)),
                 "environment": {name: deepcopy(getattr(self.environment, name, None)) for name in
                     ("configuration", "verification", "revision", "ready", "smoke_report", "observation_ref")},
                 "executor_environment": deepcopy(getattr(self.executor, "environment", None)),
@@ -101,6 +102,8 @@ class WorkspaceTools:
         self.baseline_ref = snapshot["baseline_ref"]
         self.coder_paths, self.tester_paths = set(snapshot["coder_paths"]), set(snapshot["tester_paths"])
         self.code_edit_count, self.test_spec = snapshot["code_edit_count"], deepcopy(snapshot["test_spec"])
+        if "contract_test_spec" in snapshot:
+            self.contract_test_spec = deepcopy(snapshot["contract_test_spec"])
         for name in ("configuration", "verification", "revision", "ready", "smoke_report", "observation_ref"):
             setattr(self.environment, name, deepcopy(snapshot["environment"][name]))
         if self.executor is not None:
@@ -147,6 +150,7 @@ class WorkspaceTools:
         # Đếm thao tác Coder thành công, không phải số file khác nhau.
         self.code_edit_count = 0
         self.test_spec = None
+        self.contract_test_spec = None
         from ..environment import EnvironmentManager
         self.environment = EnvironmentManager(self)
 
@@ -659,6 +663,7 @@ class WorkspaceTools:
         from ..local_test_runner import normalize_pytest_report
 
         command, report_path = normalize_pytest_report(command, report_path)
+        contract = getattr(self, "contract_test_spec", None)
         spec = ({"command": command, "cwd": cwd or ".", "env": env or {}, "report_path": report_path}
                 if command is not None else self.test_spec)
         if spec is None:
@@ -677,7 +682,20 @@ class WorkspaceTools:
                or not isinstance(v, str) or "\0" in v for k, v in spec["env"].items()):
             raise ValueError("Invalid test environment")
         self.test_spec = spec
-        return await self.executor.run_tests(self.root, **spec, **({"unlimited": True} if unlimited else {}))
+        extra = {"unlimited": True} if unlimited else {}
+        matches_contract = contract is not None and all(spec.get(key) == contract.get(key)
+                                                        for key in ("command", "cwd", "env", "report_path"))
+        if matches_contract:
+            import inspect
+            sig = inspect.signature(self.executor.run_tests)
+            if "allow_exit_code_fallback" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                extra["allow_exit_code_fallback"] = True
+        result = await self.executor.run_tests(self.root, **spec, **extra)
+        if contract is not None:
+            result = {**result, "matches_contract": matches_contract}
+        return result
 
 
 

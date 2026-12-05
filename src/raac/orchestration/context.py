@@ -11,6 +11,7 @@ from typing import Any
 from raac.harness.layer3_execution.tools.paths import excluded_directory, is_secret_file
 
 from .controller import LevelDecision
+from .gate import describe_task_test_command
 from .store import HandoffNote, utc_now_iso
 
 
@@ -150,17 +151,25 @@ def machine_environment_section(resolved: dict[str, Any]) -> list[str]:
                      f"{item['required']}: dùng bản có sẵn nếu vẫn chạy được, nếu không thì báo lại.")
     command = (resolved.get("commands") or {}).get("test_command")
     if command:
-        lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
-                      "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
-    env = configure_env(resolved)
-    if env:
-        lines += ["", "Gọi `configure_environment` một lần với `env` dưới đây, chép nguyên (PATH đã gồm thư mục công cụ "
-                      "ở đầu và PATH hiện có của máy; harness thay cả PATH bằng giá trị này):", "", "```json",
-                  json.dumps(env, ensure_ascii=False, indent=2), "```"]
-        check = check_command(resolved)
-        if check:
-            lines += ["", "`check_command` gợi ý (chỉ kiểm phiên bản):", "", "```json",
-                      json.dumps(check, ensure_ascii=False), "```"]
+        effective_cmd, skipped_dirs = describe_task_test_command(
+            command,
+            workspace=workspace,
+            existing_paths=(repo_snapshot or {}).get("tree"),
+            target_paths=target_paths,
+        )
+        if skipped_dirs:
+            skipped_label = ", ".join(f"`{d}`" for d in skipped_dirs)
+            lines += [
+                "",
+                f"Lệnh test hiệu lực cho task này: `{effective_cmd}` "
+                f"(hợp đồng toàn dự án là `{command}`, nhưng gói {skipped_label} chưa tồn tại và nằm ngoài "
+                "`target_paths` của task này nên Task Gate và harness tự động bỏ qua bước của gói đó). "
+                "Dùng đúng lệnh hiệu lực này cho task hiện tại; không gắn nhãn `REQUIRED`, không chặn review chỉ vì "
+                "gói chưa tạo kia chưa tồn tại và không tạo gói giả ngoài phạm vi task.",
+            ]
+        else:
+            lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
+                          "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
     return lines
 
 
@@ -276,8 +285,12 @@ def build_micro_prompt(
             "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
             "`DM-n` (data_models), `global_tech_stack`, or `global_runtime_contract`. "
             "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
-            "`files[].purpose` and `modules[].responsibility` describe the final project; implement only what this "
-            "task's scoped requirements need."
+            "`files[].purpose`, `modules[].responsibility`, and multi-package `global_runtime_contract` commands "
+            "(e.g. `backend && frontend`) describe the final project; implement only what this task's scoped "
+            "requirements need. When `test_command` chains multiple packages and another package directory does not "
+            "exist yet and is outside this task's `target_paths`, Task Gate and the test harness automatically skip "
+            "that uncreated package — run only the active package's test step and do NOT mark the uncreated package "
+            "as a REQUIRED check or blocker."
         ),
         "```json",
         _dump_json(immutable_contract),

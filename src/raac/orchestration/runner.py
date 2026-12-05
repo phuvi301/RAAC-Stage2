@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -242,6 +243,7 @@ async def _execute_task(
     })
     try:
         with envvars.exported(workspace, toolchain=resolved):
+            gate_environment = dict(os.environ)
             mas_record = await mas_fn(
                 workspace,
                 prompt,
@@ -302,7 +304,7 @@ async def _execute_task(
 
         _emit(on_task_event, "task_gate_started", task_id=tid)
         gate_extra = _accepted_kwargs(gate_fn, {
-            "env": toolchains.environment(resolved, envvars.environment(workspace)),
+            "env": gate_environment,
             "target_paths": task.get("target_paths"),
         })
         gate_res = await gate_fn(
@@ -533,6 +535,9 @@ async def rerun_gate(
     auto_approve: bool = False,
     run_gate=None,
     detect=None,
+    env_handler=None,
+    allow_missing_env: bool = False,
+    on_task_event=None,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
     """Chạy lại riêng Task Gate cho task có lần chạy MAS gần nhất đã PASS (vd. gate lỗi cấu hình/môi trường), không
@@ -556,6 +561,14 @@ async def rerun_gate(
     task = next((item for item in tasks_data.get("tasks", []) if str(item.get("id")) == task_id), None)
     if task is None:
         raise ValueError(f"Không tìm thấy task {task_id} trong tasks.json")
+    if env_handler is not None:
+        await _ensure_required_env(
+            root,
+            task_id=task_id,
+            allow_missing_env=allow_missing_env,
+            env_handler=env_handler,
+            on_task_event=on_task_event,
+        )
     resolved = toolchains.resolve(tasks_data.get("global_runtime_contract") or {},
                                   detect() if detect else toolchains.detect_all(max_age=60))
     effective_approval = approval_handler or (auto_approve_handler if auto_approve else None)
@@ -951,6 +964,7 @@ async def resume_task_from_role(
     })
     try:
         with envvars.exported(root, toolchain=resolved):
+            gate_environment = dict(os.environ)
             mas_record = await mas_fn(
                 root, prompt, topology=effective_topology,
                 approval_handler=effective_approval, level="L3",
@@ -1006,7 +1020,7 @@ async def resume_task_from_role(
 
         _emit(on_task_event, "task_gate_started", task_id=task_id)
         gate_extra = _accepted_kwargs(gate_fn, {
-            "env": toolchains.environment(resolved, envvars.environment(root)),
+            "env": gate_environment,
             "target_paths": task.get("target_paths"),
         })
         gate_res = await gate_fn(

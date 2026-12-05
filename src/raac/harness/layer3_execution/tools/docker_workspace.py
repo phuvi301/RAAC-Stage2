@@ -205,6 +205,7 @@ class DockerWorkspaceTools(WorkspaceTools):
         self.coder_paths, self.tester_paths = set(), set()
         self.environment_generated_paths = set()  # files the Environment's commands created; never source
         self.code_edit_count, self.test_spec = 0, None
+        self.contract_test_spec = None
         self.active_role = "Environment"
         self.environment = DockerEnvironmentManager(self)
         manifest = [(name, hashlib.sha256(data).hexdigest()) for name, data in sorted(self.baseline_files.items())]
@@ -352,7 +353,7 @@ class DockerWorkspaceTools(WorkspaceTools):
 
     async def run_tests(self, **kwargs):
         # The JUnit report run_tests writes for itself is a tool artifact, not a source edit, and is never exported.
-        spec = kwargs if kwargs.get("command") is not None else (self.test_spec or {})
+        spec = kwargs if kwargs.get("command") is not None else (self.contract_test_spec or self.test_spec or {})
         if spec.get("report_path"):
             name = posixpath.normpath(posixpath.join(spec.get("cwd") or ".", spec["report_path"]))
             if not name.startswith("..") and name not in self.baseline_files and name not in self.coder_paths:

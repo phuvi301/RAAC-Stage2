@@ -337,6 +337,216 @@ def vitest_jest_text_report(text):
     return None
 
 
+def go_test_report(text):
+    """Đọc kết quả từ `go test` (cả chế độ `-v` từng test lẫn chế độ tóm tắt theo package)."""
+    clean = _ANSI_RE.sub("", text or "")
+    case_matches = re.findall(r"^\s*--- (PASS|FAIL|SKIP):\s+(\S+)\s+\(", clean, re.M)
+    pkg_matches = re.findall(r"^(ok|FAIL)\s+(\S+)\b(.*)$", clean, re.M)
+    if case_matches:
+        failed = sum(1 for status, _ in case_matches if status == "FAIL")
+        skipped = sum(1 for status, _ in case_matches if status == "SKIP")
+        cases = list(dict.fromkeys(name for _, name in case_matches))
+        # Nếu có package fail (vd. lỗi biên dịch/setup) mà không có dòng `--- FAIL:` tương ứng, vẫn tính là lỗi.
+        pkg_fails = [pkg for status, pkg, _ in pkg_matches if status == "FAIL"]
+        extra_fail = len(pkg_fails) if (pkg_fails and failed == 0) else 0
+        total = len(case_matches) + extra_fail
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": failed + extra_fail,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": cases + ([f"{p} [package FAIL]" for p in pkg_fails] if extra_fail else []),
+            }
+    executed_pkgs = [
+        (status, pkg)
+        for status, pkg, rest in pkg_matches
+        if "[no tests to run]" not in rest and "[no test files]" not in rest
+    ]
+    if executed_pkgs:
+        failed = sum(1 for status, _ in executed_pkgs if status == "FAIL")
+        return {
+            "tests_run": len(executed_pkgs),
+            "failed": failed,
+            "skipped": 0,
+            "expected_failures": 0,
+            "test_cases": list(dict.fromkeys(pkg for _, pkg in executed_pkgs)),
+        }
+    return None
+
+
+def cargo_test_report(text):
+    """Đọc và cộng gộp các dòng `test result: ...` của Rust `cargo test` (unit + integration + doc tests)."""
+    clean = _ANSI_RE.sub("", text or "")
+    summary_re = re.compile(
+        r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+        r"\s+(\d+)\s+measured;\s+(\d+)\s+filtered out\b",
+        re.M,
+    )
+    matches = list(summary_re.finditer(clean))
+    if not matches:
+        return None
+    passed = sum(int(m.group(2)) for m in matches)
+    failed = sum(int(m.group(3)) for m in matches)
+    ignored = sum(int(m.group(4)) for m in matches)
+    total = passed + failed + ignored
+    if total <= 0:
+        return None
+    names = re.findall(r"^test\s+(\S+)\s+\.\.\.\s+(?:ok|FAILED|ignored)\b", clean, re.M)
+    return {
+        "tests_run": total,
+        "failed": failed,
+        "skipped": ignored,
+        "expected_failures": 0,
+        "test_cases": list(dict.fromkeys(names)) or ["<cargo test suite>"],
+    }
+
+
+def dotnet_test_report(text):
+    """Đọc và cộng gộp tổng kết của `dotnet test` (xUnit, NUnit, MSTest)."""
+    clean = _ANSI_RE.sub("", text or "")
+    modern = re.findall(
+        r"^(?:Passed|Failed)!\s*-\s*Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)\b",
+        clean,
+        re.M,
+    )
+    if modern:
+        failed = sum(int(f) for f, _, _, _ in modern)
+        skipped = sum(int(s) for _, _, s, _ in modern)
+        total = sum(int(t) for _, _, _, t in modern)
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<dotnet test suite>"],
+            }
+    legacy_totals = re.findall(r"^\s*Total tests:\s*(\d+)\s*$", clean, re.M)
+    if legacy_totals:
+        total = sum(int(v) for v in legacy_totals)
+        if total > 0:
+            failed = sum(int(v) for v in re.findall(r"^\s*Failed:\s*(\d+)\s*$", clean, re.M))
+            skipped = sum(int(v) for v in re.findall(r"^\s*Skipped:\s*(\d+)\s*$", clean, re.M))
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<dotnet test suite>"],
+            }
+    return None
+
+
+def phpunit_text_report(text):
+    """Đọc dòng tổng kết của PHPUnit (`OK (N tests, ...)` hoặc `Tests: N, Assertions: M, Failures: F`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    ok_matches = re.findall(r"^OK\s+\((\d+)\s+tests?,\s*\d+\s+assertions?\)\s*$", clean, re.M)
+    if ok_matches:
+        total = int(ok_matches[-1])
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": 0,
+                "skipped": 0,
+                "expected_failures": 0,
+                "test_cases": ["<phpunit suite>"],
+            }
+    detail_matches = re.findall(r"^Tests:\s*(\d+),\s*Assertions:\s*\d+(.*)$", clean, re.M)
+    if detail_matches:
+        total_str, tail = detail_matches[-1]
+        total = int(total_str)
+        if total > 0:
+            def _pnum(label):
+                m = re.search(rf"\b{label}:\s*(\d+)\b", tail)
+                return int(m.group(1)) if m else 0
+            failed = _pnum("Errors") + _pnum("Failures")
+            skipped = _pnum("Skipped") + _pnum("Incomplete")
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<phpunit suite>"],
+            }
+    return None
+
+
+def rspec_text_report(text):
+    """Đọc dòng tổng kết của Ruby RSpec (`N examples, F failures[, P pending]`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    matches = re.findall(r"^(\d+)\s+examples?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+pending)?\b", clean, re.M)
+    if not matches:
+        return None
+    examples, failures, pending = matches[-1]
+    total = int(examples)
+    if total <= 0:
+        return None
+    return {
+        "tests_run": total,
+        "failed": int(failures),
+        "skipped": int(pending or 0),
+        "expected_failures": 0,
+        "test_cases": ["<rspec suite>"],
+    }
+
+
+TEXT_REPORT_PARSERS = (
+    node_tap_report,
+    unittest_text_report,
+    maven_text_report,
+    vitest_jest_text_report,
+    go_test_report,
+    cargo_test_report,
+    dotnet_test_report,
+    phpunit_text_report,
+    rspec_text_report,
+)
+
+
+def parse_text_report(text):
+    """Thử lần lượt các bộ đọc báo cáo chuẩn trong TEXT_REPORT_PARSERS."""
+    for parser in TEXT_REPORT_PARSERS:
+        parsed = parser(text)
+        if parsed and parsed.get("tests_run", 0) > 0:
+            return parsed
+    return None
+
+
+_ZERO_TESTS_RE = re.compile(
+    r"(?:\b0\s+tests?\b|\b0\s+examples?\b|\bno\s+test\s+files?\b|\bno\s+tests?\s+(?:to\s+run|found|ran|executed)\b"
+    r"|\bcollected\s+0\s+items?\b|\bran\s+0\s+tests?\b|\b0\s+passed,\s*0\s+failed\b|\b0\s+total\b)",
+    re.I,
+)
+
+
+def exit_code_fallback_report(text, exit_code):
+    """Fallback an toàn theo exit_code cho lệnh test thuộc hợp đồng runtime dùng runner chưa có parser riêng.
+
+    Từ chối đầu ra rỗng hoặc có dấu hiệu 0 test chạy để tránh pass giả.
+    """
+    clean = _ANSI_RE.sub("", text or "").strip()
+    if exit_code != 0:
+        return {
+            "tests_run": 1,
+            "failed": 1,
+            "skipped": 0,
+            "expected_failures": 0,
+            "test_cases": ["<contract test suite>"],
+            "report_mode": "exit_code_fallback",
+        }
+    if not clean or _ZERO_TESTS_RE.search(clean):
+        return None
+    return {
+        "tests_run": 1,
+        "failed": 0,
+        "skipped": 0,
+        "expected_failures": 0,
+        "test_cases": ["<contract test suite>"],
+        "report_mode": "exit_code_fallback",
+    }
+
+
 def emit_report(report, config):
     destination = config.get("observed_report_path")
     if destination:
@@ -429,12 +639,14 @@ def main():
             # Fallback khi model đoán sai report_path nhưng Maven/Gradle vừa ghi XML mới ở thư mục chuẩn.
             stats = junit_directory_report(inferred_dir, started)
         if stats is None:
-            # Fallback sang các bộ đọc tóm tắt rõ ràng (Node TAP, unittest, Maven Surefire, Vitest/Jest).
-            stats = (node_tap_report(text) or unittest_text_report(text)
-                     or maven_text_report(text) or vitest_jest_text_report(text))
+            # Fallback sang các bộ đọc tóm tắt rõ ràng trong TEXT_REPORT_PARSERS (Node TAP, unittest, Maven, Vitest/Jest, Go, Cargo, .NET, PHPUnit, RSpec).
+            stats = parse_text_report(text)
+        if stats is None and config.get("allow_exit_code_fallback"):
+            # Chỉ bật cho lệnh test thuộc hợp đồng runtime (đã duyệt) khi runner chưa có parser riêng.
+            stats = exit_code_fallback_report(text, exit_code)
     if not stats or stats["tests_run"] <= 0:
         report = {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
-                  "summary": "No reliable test report. Select unittest, pytest, Node TAP or a JUnit report_path.\n" + text[-14000:]}
+                  "summary": "No reliable test report. Select a supported test runner (unittest, pytest, Node TAP, Maven/Gradle, Vitest/Jest, Go, Cargo, dotnet, PHPUnit, RSpec) or a JUnit report_path.\n" + text[-14000:]}
     else:
         # An observed expected failure is different from an unexecuted skip. Skipped totals stay in the report.
         # Skips are tolerated by default (large suites skip tests for optional dependencies); with
