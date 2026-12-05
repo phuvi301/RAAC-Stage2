@@ -131,7 +131,9 @@ def _review_passed(review: Any) -> tuple[str, str]:
         isinstance(item, Mapping) and item.get("severity") == "blocker"
         for item in comments
     )
-    if decision == "approve" and not has_blocker:
+    blocking_failures = review.get("blocking_failures")
+    has_blocking_failures = isinstance(blocking_failures, list) and any(blocking_failures)
+    if decision in {"approve", "approve_with_known_failures"} and not has_blocker and not has_blocking_failures:
         return "PASS", "tests_and_review_passed"
     return "REJECT", "reviewer_rejected"
 
@@ -174,10 +176,14 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
         return {"status": "aborted", "verdict": None,
                 "stop_reason": error.get("kind") or "agent_failed", "error": error}
     tests_ok = _tests_passed(state.get("test_results"))
-    review_verdict, review_reason = _review_passed(state.get("review"))
+    review = state.get("review")
+    review_verdict, review_reason = _review_passed(review)
+    has_prereq = isinstance(review, Mapping) and bool(review.get("prerequisite_task"))
     final_round = state.get("rounds", 0) >= settings.max_rounds
     if tests_ok and review_verdict == "PASS":
         return {"status": "completed", "verdict": "PASS", "stop_reason": "tests_and_review_passed"}
+    if has_prereq:
+        return {"status": "rejected", "verdict": "REJECT", "stop_reason": "prerequisite_task_requested"}
     if not tests_ok:
         # The last round still went through the Code Reviewer; the workflow finished but
         # the patch is not accepted. Reviewer approval cannot waive failing tests.
@@ -205,9 +211,14 @@ def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
     if _failed(state):
         return "finish"
     tests_ok = _tests_passed(state.get("test_results"))
-    approved = _review_passed(state.get("review"))[0] == "PASS"
+    review = state.get("review")
+    approved = _review_passed(review)[0] == "PASS"
     if tests_ok and approved:
         return "finish"  # early stop: the Code Reviewer accepted a passing patch
+    if isinstance(review, Mapping) and (
+        review.get("stop") is True or str(review.get("decision", "")).lower() == "reject_final"
+    ):
+        return "finish"
     if _failure_scope(state.get("test_results")) in {"generated_test", "test_harness"}:
         return "finish"
     return "developer" if state.get("rounds", 0) < settings.max_rounds else "finish"

@@ -180,3 +180,78 @@ def test_macro_acceptance_criteria_keep_macro_ids_and_only_the_task_criteria():
     assert macro_acceptance_criteria(task) == [
         {"id": "FR-5.AC1", "description": "Hiển thị trạng thái. Cho work 20/25, khi xem, thì thấy 20:00"}]
     assert macro_acceptance_criteria({}) == []
+
+
+def test_prerequisite_retry_check_belongs_to_the_blocked_task():
+    from raac.orchestration.context import macro_acceptance_criteria
+
+    local = "Open each guest path directly. Run the frontend tests."
+    retry = "On retry of the operations task, verify both decoded QR paths."
+    parent = {"id": "T5", "context_slice": {"functional_requirements": [{
+        "description": "Issue QR", "acceptance_criteria": [{"id": "FR-1.AC1"}],
+    }]}}
+    for fields in ({"verification_scope": f"{local} {retry}"},
+                   {"verification_scope": local, "retry_verification": retry}):
+        child = {"id": "T12", "prerequisite_for": "T5", **fields}
+        data = {"tasks": [child, parent]}
+        assert macro_acceptance_criteria(child, data) == [{"id": "AC-LOCAL", "description": local}]
+        checks = macro_acceptance_criteria(parent, data)
+        assert [item["id"] for item in checks] == ["FR-1.AC1", "AC-RETRY-T12"]
+        assert checks[1]["description"] == retry
+        args = dict(repo_snapshot={}, dependency_handoffs=[], decision=decide([2, 2, 4, 2], ControllerRules()))
+        assert retry not in build_micro_prompt(child, data, **args)
+        assert retry in build_micro_prompt(parent, data, **args)
+
+
+def test_build_micro_prompt_scopes_multi_package_test_command_when_other_package_uncreated(tmp_path):
+    from raac.orchestration.context import build_micro_prompt
+    from raac.orchestration.gate import describe_task_test_command
+
+    (tmp_path / "backend").mkdir()
+    cmd = "mvn -B -f backend/pom.xml test && npm --prefix frontend test"
+    tasks_data = {
+        "global_tech_stack": {"language": {"name": "Java + JS"}},
+        "global_runtime_contract": {"test_command": cmd},
+    }
+    toolchain = {"selected": {}, "missing": [], "mismatched": [], "commands": {"test_command": cmd}}
+    decision = decide([2, 2, 2, 2], ControllerRules(), force_level="L3")
+
+    # Backend-only task before frontend/ exists -> only backend test step is effective
+    eff, skipped = describe_task_test_command(cmd, workspace=tmp_path, target_paths=["backend/src/main/java/App.java"])
+    assert eff == "mvn -B -f backend/pom.xml test"
+    assert skipped == ["frontend"]
+
+    backend_task = {
+        "id": "T2", "title": "Backend OTP", "kind": "feature", "goal": "OTP",
+        "depends_on": ["T1"], "target_paths": ["backend/src/main/java/App.java"],
+        "verification_scope": "Maven test", "context_slice": {},
+    }
+    prompt_be = build_micro_prompt(
+        backend_task, tasks_data,
+        repo_snapshot={"file_count": 1, "truncated": False, "tree": ["backend/pom.xml"],
+                       "existing_target_files": [], "missing_target_paths": []},
+        dependency_handoffs=[], decision=decision, toolchain=toolchain, workspace=tmp_path,
+    )
+    assert "Lệnh test hiệu lực cho task này: `mvn -B -f backend/pom.xml test`" in prompt_be
+    assert "gói `frontend` chưa tồn tại" in prompt_be
+    assert "không thay bằng lệnh chỉ chạy một phần dự án" not in prompt_be
+    assert "automatically skip that uncreated package" in prompt_be
+
+    # Frontend task targeting frontend/ -> full test command is required
+    eff_fe, skipped_fe = describe_task_test_command(cmd, workspace=tmp_path, target_paths=["frontend/package.json"])
+    assert eff_fe == cmd and skipped_fe == []
+
+    frontend_task = {
+        "id": "T5", "title": "Frontend UI", "kind": "feature", "goal": "UI",
+        "depends_on": ["T1"], "target_paths": ["frontend/package.json"],
+        "verification_scope": "Vitest + Maven", "context_slice": {},
+    }
+    prompt_fe = build_micro_prompt(
+        frontend_task, tasks_data,
+        repo_snapshot={"file_count": 1, "truncated": False, "tree": ["backend/pom.xml"],
+                       "existing_target_files": [], "missing_target_paths": []},
+        dependency_handoffs=[], decision=decision, toolchain=toolchain, workspace=tmp_path,
+    )
+    assert f"Lệnh test theo hợp đồng: `{cmd}`" in prompt_fe
+    # Immutable Global Contract prefix remains identical across tasks for KV-cache
+    assert prompt_be.split("# Task ", 1)[0] == prompt_fe.split("# Task ", 1)[0]

@@ -25,6 +25,11 @@ from .context import (
 )
 from .controller import decide
 from .gate import TaskGateResult, mas_test_spec, run_task_gate
+from .prerequisite import (
+    PrerequisiteTaskError,
+    extract_prerequisite_proposal,
+    insert_prerequisite_task,
+)
 from .store import (
     OrchestrationArtifacts,
     OrchestrationState,
@@ -232,7 +237,7 @@ async def _execute_task(
         ),
         "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
-        "acceptance_criteria": macro_acceptance_criteria(task),
+        "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
         "run_handler": _capture_run,
     })
     try:
@@ -262,6 +267,34 @@ async def _execute_task(
                 mas_verdict=mas_record.get("verdict"), gate_result=None,
                 usage=mas_record.get("usage"), error=err, **attempt_extra,
             ))
+            proposal = extract_prerequisite_proposal(mas_record)
+            if proposal is not None:
+                try:
+                    created = insert_prerequisite_task(
+                        workspace, pre, store, state, tasks_data, tid, proposal,
+                        source_run_id=mas_record.get("run_id"),
+                    )
+                except PrerequisiteTaskError as exc:
+                    _emit(on_task_event, "task_prerequisite_rejected", task_id=tid, reason=str(exc))
+                else:
+                    _write_summary(workspace, store, state, pre)
+                    _emit(
+                        on_task_event,
+                        "task_prerequisite_created",
+                        task_id=tid,
+                        prerequisite_task_id=created["id"],
+                        title=created["title"],
+                        target_paths=list(created["target_paths"]),
+                        reason=proposal["reason"],
+                    )
+                    return {
+                        "task_id": tid,
+                        "status": "blocked_by_prerequisite",
+                        "prerequisite_task_id": created["id"],
+                        "error": err,
+                        "decision": decision.model_dump(),
+                        "mas_run_id": rec.mas_run_id,
+                    }
             store.save_state(state)
             _write_summary(workspace, store, state, pre)
             _emit(on_task_event, "task_failed", task_id=tid, error=err, mas_run_id=rec.mas_run_id)
@@ -477,6 +510,8 @@ async def run_pipeline(
             run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
             detect=detect, allow_missing_env=allow_missing_env, context_compaction=context_compaction,
         )
+        if outcome["status"] == "blocked_by_prerequisite" and outcome.get("prerequisite_task_id"):
+            continue
         if outcome["status"] != "passed":
             res = _result_payload("failed", state, store, failed_task=tid, reason=outcome.get("error"))
             _emit(on_task_event, "pipeline_finished", **res)
@@ -910,7 +945,7 @@ async def resume_task_from_role(
         ),
         "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
-        "acceptance_criteria": macro_acceptance_criteria(task),
+        "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
         "resume_from": resume_from,
         "run_handler": _capture_run,
     })
@@ -935,6 +970,34 @@ async def resume_task_from_role(
                 mas_verdict=mas_record.get("verdict"), gate_result=None,
                 usage=mas_record.get("usage"), error=err, **attempt_extra,
             ))
+            proposal = extract_prerequisite_proposal(mas_record)
+            if proposal is not None:
+                try:
+                    created = insert_prerequisite_task(
+                        root, pre, store, state, tasks_data, task_id, proposal,
+                        source_run_id=mas_record.get("run_id"),
+                    )
+                except PrerequisiteTaskError as exc:
+                    _emit(on_task_event, "task_prerequisite_rejected", task_id=task_id, reason=str(exc))
+                else:
+                    _write_summary(root, store, state, pre)
+                    _emit(
+                        on_task_event,
+                        "task_prerequisite_created",
+                        task_id=task_id,
+                        prerequisite_task_id=created["id"],
+                        title=created["title"],
+                        target_paths=list(created["target_paths"]),
+                        reason=proposal["reason"],
+                    )
+                    return {
+                        "task_id": task_id,
+                        "status": "blocked_by_prerequisite",
+                        "prerequisite_task_id": created["id"],
+                        "error": err,
+                        "decision": decision_dict,
+                        "mas_run_id": rec.mas_run_id,
+                    }
             store.save_state(state)
             _write_summary(root, store, state, pre)
             _emit(on_task_event, "task_failed", task_id=task_id, error=err, mas_run_id=rec.mas_run_id)

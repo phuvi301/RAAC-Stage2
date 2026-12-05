@@ -138,6 +138,42 @@ def test_test_side_failure_never_routes_to_developer():
     assert route_after_reviewer({**state, "review": {"decision": "reject"}}, settings) == "finish"
 
 
+def test_review_passed_and_routing_handle_approve_with_known_failures():
+    from raac.collaboration.levels.l1_fixed import _review_passed
+
+    settings = validate_l1_config({})
+    passing_tests = {"verdict": "pass", "results": [{"status": "passed"}], "blocking_issues": []}
+
+    clean_known = {
+        "decision": "approve_with_known_failures",
+        "stop": True,
+        "blocking_failures": [],
+        "comments": [{"file": "README.md", "severity": "minor", "message": "Update README later."}],
+    }
+    assert _review_passed(clean_known) == ("PASS", "tests_and_review_passed")
+    assert route_after_reviewer({"test_results": passing_tests, "review": clean_known, "rounds": 1}, settings) == "finish"
+
+    blocked_known = {
+        "decision": "approve_with_known_failures",
+        "stop": True,
+        "blocking_failures": ["AC2 failed"],
+        "comments": [{"file": "app.py", "severity": "minor", "message": "Note."}],
+    }
+    assert _review_passed(blocked_known) == ("REJECT", "reviewer_rejected")
+    assert route_after_reviewer({"test_results": passing_tests, "review": blocked_known, "rounds": 1}, settings) == "finish"
+
+    blocker_comment_known = {
+        "decision": "approve_with_known_failures",
+        "stop": True,
+        "blocking_failures": [],
+        "comments": [{"file": "app.py", "severity": "blocker", "message": "Must fix."}],
+    }
+    assert _review_passed(blocker_comment_known) == ("REJECT", "reviewer_rejected")
+    assert route_after_reviewer(
+        {"test_results": passing_tests, "review": blocker_comment_known, "rounds": 1}, settings
+    ) == "finish"
+
+
 @pytest.mark.asyncio
 async def test_pass_in_round_one_stops_early_after_review():
     runner = ScriptedRunner()

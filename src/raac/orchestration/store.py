@@ -61,6 +61,7 @@ class TaskRecord(BaseModel):
     title: str
     kind: str
     depends_on: list[str] = Field(default_factory=list)
+    prerequisite_for: str | None = None
     status: TaskStatus = "pending"
     profile: list[int] | None = None
     decision: dict[str, Any] | None = None
@@ -179,6 +180,7 @@ class OrchestrationArtifacts(Artifacts):
                 title=by_id[tid].get("title", tid),
                 kind=by_id[tid].get("kind", "feature"),
                 depends_on=list(by_id[tid].get("depends_on") or []),
+                prerequisite_for=by_id[tid].get("prerequisite_for"),
             )
             for tid in order
             if tid in by_id
@@ -232,6 +234,7 @@ class OrchestrationArtifacts(Artifacts):
             title=old.title,
             kind=old.kind,
             depends_on=list(old.depends_on),
+            prerequisite_for=old.prerequisite_for,
         )
         handoff_path = self.path(f"handoffs/{task_id}.json")
         if handoff_path.is_file():
