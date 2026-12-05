@@ -37,15 +37,17 @@ def _validate_profile(profile: Sequence[int]) -> list[int]:
 
 
 def decide(
-    profile: Sequence[int],
+    profile: Sequence[int] | None,
     rules: ControllerRules,
     *,
     force_level: str | None = None,
     topology_override: str | None = None,
     hub_mode_override: str | None = None,
 ) -> LevelDecision:
-    """Ánh xạ bộ 4 điểm (C, T, S, A) sang L1/L2/L3 theo ngưỡng RAAC v1."""
-    scores = _validate_profile(profile)
+    """Ánh xạ bộ 4 điểm (C, T, S, A) sang L1/L2/L3 theo ngưỡng RAAC v1.
+
+    Khi `force_level` được bật, `profile` có thể là `None` (bỏ qua Requirement Analyzer để không tốn token).
+    """
     if force_level is not None and force_level not in VALID_LEVELS:
         raise ValueError(f"Invalid force_level {force_level!r}; expected one of {sorted(VALID_LEVELS)}")
     if topology_override is not None and topology_override not in VALID_TOPOLOGIES:
@@ -53,38 +55,49 @@ def decide(
     if hub_mode_override is not None and hub_mode_override not in VALID_HUB_MODES:
         raise ValueError(f"Invalid hub_mode_override {hub_mode_override!r}; expected one of {sorted(VALID_HUB_MODES)}")
 
-    c, t, s, a = scores
-    p_max, p_sum = max(scores), sum(scores)
-
-    if force_level is not None:
+    if profile is None:
+        if force_level is None:
+            raise ValueError("Requirement profile is required when force_level is not set")
+        scores: list[int] = []
+        p_max, p_sum = 0, 0
         level = force_level
         rule_matched = "forced_override"
-        rationale = f"Ép chạy {level} theo cờ force_level (profile C={c}, T={t}, S={s}, A={a}; max={p_max}, sum={p_sum})."
+        rationale = f"Ép chạy {level} theo cờ force_level (bỏ qua Requirement Analyzer)."
         forced = True
-    elif p_max <= rules.l1_max_axis and p_sum <= rules.l1_max_sum:
-        level = "L1"
-        rule_matched = "l1_simple"
-        rationale = (
-            f"Chọn L1: C={c}, T={t}, S={s}, A={a} có max={p_max} <= {rules.l1_max_axis} "
-            f"và sum={p_sum} <= {rules.l1_max_sum} (task đơn giản)."
-        )
-        forced = False
-    elif p_max >= rules.l3_min_max_axis or p_sum >= rules.l3_min_sum:
-        level = "L3"
-        rule_matched = "l3_high_risk"
-        rationale = (
-            f"Chọn L3: C={c}, T={t}, S={s}, A={a} đạt ngưỡng cao "
-            f"(max={p_max} >= {rules.l3_min_max_axis} hoặc sum={p_sum} >= {rules.l3_min_sum})."
-        )
-        forced = False
     else:
-        level = "L2"
-        rule_matched = "l2_moderate"
-        rationale = (
-            f"Chọn L2: C={c}, T={t}, S={s}, A={a} ở mức trung bình (max={p_max}, sum={p_sum}); "
-            f"định tuyến gọn các role phù hợp."
-        )
-        forced = False
+        scores = _validate_profile(profile)
+        c, t, s, a = scores
+        p_max, p_sum = max(scores), sum(scores)
+
+        if force_level is not None:
+            level = force_level
+            rule_matched = "forced_override"
+            rationale = f"Ép chạy {level} theo cờ force_level (profile C={c}, T={t}, S={s}, A={a}; max={p_max}, sum={p_sum})."
+            forced = True
+        elif p_max <= rules.l1_max_axis and p_sum <= rules.l1_max_sum:
+            level = "L1"
+            rule_matched = "l1_simple"
+            rationale = (
+                f"Chọn L1: C={c}, T={t}, S={s}, A={a} có max={p_max} <= {rules.l1_max_axis} "
+                f"và sum={p_sum} <= {rules.l1_max_sum} (task đơn giản)."
+            )
+            forced = False
+        elif p_max >= rules.l3_min_max_axis or p_sum >= rules.l3_min_sum:
+            level = "L3"
+            rule_matched = "l3_high_risk"
+            rationale = (
+                f"Chọn L3: C={c}, T={t}, S={s}, A={a} đạt ngưỡng cao "
+                f"(max={p_max} >= {rules.l3_min_max_axis} hoặc sum={p_sum} >= {rules.l3_min_sum})."
+            )
+            forced = False
+        else:
+            level = "L2"
+            rule_matched = "l2_moderate"
+            rationale = (
+                f"Chọn L2: C={c}, T={t}, S={s}, A={a} ở mức trung bình (max={p_max}, sum={p_sum}); "
+                f"định tuyến gọn các role phù hợp."
+            )
+            forced = False
 
     topology = (topology_override or rules.l3_topology) if level == "L3" else None
     hub_mode = (hub_mode_override or rules.l3_hub_mode) if topology == "star" else None

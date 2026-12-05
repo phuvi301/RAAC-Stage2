@@ -26,7 +26,7 @@ button.ghost { background: transparent; color: var(--text); border: 1px solid va
 button.ok { background: var(--ok); }
 button.bad { background: var(--bad); }
 button.small { padding: 3px 9px; font-size: 12.5px; }
-input[type=text], textarea, select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+input[type=text], input[type=password], textarea, select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
 textarea { width: 100%; min-height: 90px; resize: vertical; }
 a { color: var(--accent); }
 code { font-family: var(--mono); font-size: 12.5px; background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
@@ -133,6 +133,22 @@ table.tasks tr:hover td { background: var(--panel-2); cursor: pointer; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; z-index: 20; max-width: 80vw; }
 .empty { text-align: center; padding: 40px 10px; color: var(--muted); }
 button.models-active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+button.env-missing { border-color: var(--bad); color: var(--bad); background: var(--bad-soft); font-weight: 600; }
+button.env-active { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); font-weight: 600; }
+.env-card-missing { border-color: var(--bad); }
+.env-request { margin: 10px 14px 0; padding: 11px 12px; border: 1px solid var(--bad); background: var(--bad-soft); border-radius: 8px; }
+.env-request-title { font-weight: 700; margin-bottom: 4px; }
+.env-req-field { margin: 8px 0; display: flex; flex-direction: column; gap: 3px; }
+.env-req-field label { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.env-input-wrap { display: flex; gap: 6px; align-items: center; }
+.env-input-wrap input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12.5px; padding: 5px 8px; }
+.env-desc { font-size: 12px; color: var(--muted); }
+.env-list { display: flex; flex-direction: column; gap: 10px; }
+.env-row { display: flex; flex-direction: column; gap: 4px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.env-row.is-missing { border-color: var(--bad); background: var(--bad-soft); }
+.env-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.env-custom-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(180px, 1.4fr) auto; gap: 6px; align-items: center; }
+.env-custom-row input { font-family: var(--mono); font-size: 12.5px; padding: 5px 8px; min-width: 0; }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 20, 30, 0.55); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 15; }
 .modal-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: min(860px, 100%); max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25); }
 .modal-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 18px; border-bottom: 1px solid var(--line); }

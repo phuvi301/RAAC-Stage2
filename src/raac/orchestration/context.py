@@ -148,13 +148,19 @@ def check_command(resolved: dict[str, Any]) -> list[str] | None:
     return ["cmd", "/c", joined] if os.name == "nt" else ["sh", "-c", joined]
 
 
-def machine_environment_section(resolved: dict[str, Any]) -> list[str]:
+def machine_environment_section(
+    resolved: dict[str, Any],
+    *,
+    workspace: Path | None = None,
+    repo_snapshot: dict[str, Any] | None = None,
+    target_paths: Sequence[str] | None = None,
+) -> list[str]:
     """Môi trường dò trên máy (raac.toolchains.resolve): công cụ đã nạp vào môi trường chạy lệnh; kèm `env` và
     `check_command` cho role Environment nếu có."""
     lines = ["", "## Môi trường trên máy này (đã dò sẵn bằng code)", "",
-             "Dùng đúng các bản đã cài dưới đây; không tự tìm hay tải bản khác khi đã có bản dùng được. Chỉ kiểm "
-             "phiên bản (một lần run_commands), KHÔNG chạy bộ test hay build đầy đủ: việc đó của Tester và Task Gate. "
-             "Đặt biến môi trường chỉ qua tham số `env`, không dùng `cmd /c set ...` hay `set \"PATH=...\"`."]
+             "Các công cụ dưới đây đã được nạp sẵn vào `PATH` và biến môi trường (`JAVA_HOME`, `MAVEN_HOME`...) "
+             "của phiên chạy; dùng trực tiếp, không tự tìm hay tải bản khác khi đã có bản dùng được. "
+             "Đặt biến môi trường bổ sung chỉ qua tham số `env`, không dùng `cmd /c set ...` hay `set \"PATH=...\"`."]
     for tool, item in (resolved.get("selected") or {}).items():
         state = {True: "khớp", False: "LỆCH", None: "chưa so được"}[item.get("matches")]
         required = f", hợp đồng yêu cầu {item['required']} ({state})" if item.get("required") else ""
@@ -262,6 +268,7 @@ def build_micro_prompt(
     profile_entry: dict[str, Any] | None = None,
     toolchain: dict[str, Any] | None = None,
     env_check: dict[str, Any] | None = None,
+    workspace: Path | None = None,
 ) -> str:
     """Dựng prompt cô đọng cho L1/L2/L3 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
     ctx = task.get("context_slice") or {}
@@ -271,18 +278,21 @@ def build_micro_prompt(
         "global_tech_stack": tasks_data.get("global_tech_stack") or {},
         "global_runtime_contract": tasks_data.get("global_runtime_contract") or {},
         "global_constraints": ctx.get("global_constraints") or [],
-        "api_contracts": ctx.get("api_contracts") or [],
-        "data_models": ctx.get("data_models") or [],
-        "modules": ctx.get("modules") or [],
-        "files": ctx.get("files") or [],
         "security_architecture": ctx.get("security_architecture"),
+        "external_integration_specs": ctx.get("external_integration_specs") or [],
+        "modules": ctx.get("modules") or [],
+        "data_models": ctx.get("data_models") or [],
+        "api_contracts": ctx.get("api_contracts") or [],
+        "files": ctx.get("files") or [],
     }
     scoped_requirements = {
         "features": ctx.get("features") or [],
         "functional_requirements": ctx.get("functional_requirements") or [],
+        "user_flows": ctx.get("user_flows") or [],
         "manual_checks": ctx.get("manual_checks") or [],
         "non_functional_requirements": ctx.get("non_functional_requirements") or [],
         "external_integrations": ctx.get("external_integrations") or [],
+        "constraints": ctx.get("constraints") or [],
         "relevant_assumptions": ctx.get("relevant_assumptions") or [],
         "relevant_open_questions": ctx.get("relevant_open_questions") or [],
     }
@@ -291,18 +301,11 @@ def build_micro_prompt(
     # Đặt khối hợp đồng bất biến lên đầu prompt (trước phần biến thiên theo task) để tái sử dụng KV-cache
     # giữa các role trong cùng task và tối đa hóa tiền tố chung giữa nhiều task liên tiếp.
     sections = [
-        f"# Task {task['id']}: {task.get('title', '')}",
-        f"- Kind: `{task.get('kind', '')}`",
-        f"- Goal: {task.get('goal', '')}",
-        f"- Depends on: {', '.join(task.get('depends_on') or []) or '(none)'}",
-        f"- Target paths: {', '.join(task.get('target_paths') or []) or '(none)'}",
-        f"- Verification scope: {task.get('verification_scope', '')}",
-        f"- Integration notes: {task.get('integration_notes', '') or '(none)'}",
-        "",
         "## Immutable Global Contract (READ-ONLY)",
         (
             "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
-            "`DM-n` (data_models), `global_tech_stack`, or `global_runtime_contract`. "
+            "`DM-n` (data_models), `external_integration_specs` (chosen external provider/protocol), "
+            "`global_tech_stack`, or `global_runtime_contract`. "
             "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
             "`files[].purpose`, `modules[].responsibility`, and multi-package `global_runtime_contract` commands "
             "(e.g. `backend && frontend`) describe the final project; implement only what this task's scoped "
@@ -344,11 +347,16 @@ def build_micro_prompt(
         "```json",
         _dump_json(handoffs_payload),
         "```",
-        *(machine_environment_section(toolchain) if toolchain else []),
+        *(machine_environment_section(
+            toolchain,
+            workspace=workspace,
+            repo_snapshot=repo_snapshot,
+            target_paths=task.get("target_paths"),
+        ) if toolchain else []),
         *required_env_section(env_check),
         "",
         "## Requirement Profile & Adaptivity Decision",
-        f"- Profile (C,T,S,A): {decision.profile}",
+        f"- Profile (C,T,S,A): {decision.profile or '(skipped — force_level)'}",
         f"- Decision: {decision.level}" + (f" (topology={decision.topology})" if decision.topology else ""),
         f"- Rationale: {decision.rationale}",
     ]

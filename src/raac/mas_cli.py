@@ -127,6 +127,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                      if local else WorkspaceTools(Path(args.project_dir).resolve(), executor))
         if local and getattr(args, "test_spec", None):
             workspace.test_spec = deepcopy(args.test_spec)  # `run_tests {}` chạy lệnh test của hợp đồng
+            workspace.contract_test_spec = deepcopy(args.test_spec)
     except FileNotFoundError:
         raise DemoError("Missing project input: --project-dir must contain a repo/ directory "
                         "and requirement/user_chat.txt. No previous result was loaded.") from None
@@ -186,7 +187,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         memory_policy=memory_policy,
         auto_approve=not local,
         approval_handler=request_approval if approval_handler is not None else None,
-        approval_tools=frozenset({"run_command", "run_commands", "run_tests", "configure_environment", "provision_environment"}),
+        approval_tools=frozenset({"run_command", "run_commands", "run_tests"}),
         role_model_refs=override_refs,
     )
 

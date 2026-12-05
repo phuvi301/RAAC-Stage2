@@ -79,6 +79,34 @@ def _emit(callback: Callable[[dict[str, Any]], None] | None, event: str, **paylo
         callback({"event": event, **payload})
 
 
+async def _ensure_required_env(
+    workspace: Path,
+    *,
+    task_id: str,
+    allow_missing_env: bool = False,
+    env_handler=None,
+    on_task_event=None,
+) -> dict[str, Any]:
+    """Kiểm tra biến môi trường bắt buộc; nếu thiếu và có `env_handler` (vd. WebUI) thì tạm dừng chờ người dùng điền."""
+    env_check = envvars.check(workspace)
+    if env_check["missing"] and not allow_missing_env:
+        if env_handler is not None:
+            _emit(
+                on_task_event,
+                "task_env_required",
+                task_id=task_id,
+                missing=list(env_check["missing"]),
+                required=dict(env_check["required"]),
+            )
+            res = env_handler(workspace, env_check, task_id=task_id)
+            if inspect.isawaitable(res):
+                await res
+            env_check = envvars.check(workspace)
+        if env_check["missing"]:
+            raise MissingEnvError(workspace, env_check["missing"], env_check["required"])
+    return env_check
+
+
 def _write_summary(workspace: Path, store: OrchestrationArtifacts, state: OrchestrationState,
                    pre_artifacts: Artifacts) -> Path:
     return store.write_summary(
@@ -96,6 +124,7 @@ def _prepare(
     force_level: str | None,
     project: Path,
     enforce_provenance: bool,
+    allow_config_changes: bool = False,
 ) -> tuple[Path, OrchestrationConfig, Artifacts, dict[str, Any], OrchestrationArtifacts, OrchestrationState]:
     root = Path(workspace).resolve()
     effective_cfg_path = Path(config_path) if config_path else (project / "configs/orchestration.yaml")
@@ -120,6 +149,7 @@ def _prepare(
     store = OrchestrationArtifacts(root)
     state = store.init_or_load(
         tasks_data, tasks_sha, provenance, force_level=force_level, enforce_provenance=enforce_provenance,
+        allow_config_changes=allow_config_changes,
     )
     return root, cfg, pre, tasks_data, store, state
 
@@ -147,42 +177,57 @@ async def _execute_task(
     run_gate=None,
     detect=None,
     allow_missing_env: bool = False,
+    env_handler=None,
     context_compaction: bool | None = None,
+    always_run_ra: bool = False,
 ) -> dict[str, Any]:
-    """context_compaction: bật/tắt cắt context của harness cho lần chạy MAS này (None = theo configs/harness.yaml)."""
+    """context_compaction: bật/tắt cắt context của harness cho lần chạy MAS này (None = theo configs/harness.yaml).
+    always_run_ra: vẫn gọi Requirement Analyzer ngay cả khi force_level đang bật (phục vụ benchmark thu thập profile)."""
     tid = str(task["id"])
     rec = state.tasks[tid]
     effective_model = model or cfg.model or None
     effective_ra_model = ra_model or effective_model
 
-    # Biến môi trường bắt buộc: kiểm trước cả RA để không tốn token khi còn thiếu.
-    env_check = envvars.check(workspace)
-    if env_check["missing"] and not allow_missing_env:
-        raise MissingEnvError(workspace, env_check["missing"], env_check["required"])
+    # Biến môi trường bắt buộc: kiểm trước cả RA để không tốn token khi còn thiếu (hoặc chờ WebUI điền).
+    env_check = await _ensure_required_env(
+        workspace,
+        task_id=tid,
+        allow_missing_env=allow_missing_env,
+        env_handler=env_handler,
+        on_task_event=on_task_event,
+    )
 
     ra_store = RaArtifacts(workspace)
     ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
-    profile_entry = ra_data.get(tid)
-    if profile_entry is None or ra_analyze.stale(pre, profile_entry, tid):
-        _emit(on_task_event, "task_ra_started", task_id=tid)
-        ra_fn = run_ra or (lambda ws, t_id, **kw: run_analyze(ws, t_id, observe="none", write=lambda _: None, **kw))
-        try:
-            await ra_fn(workspace, tid, model=effective_ra_model)
-        except asyncio.CancelledError:
-            rec.status = "failed"
-            rec.error = "cancelled"
-            store.save_state(state)
-            _write_summary(workspace, store, state, pre)
-            _emit(on_task_event, "task_failed", task_id=tid, error="cancelled", mas_run_id=rec.mas_run_id)
-            raise
-        ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
-        profile_entry = ra_data.get(tid)
-        if profile_entry is None:
-            raise RuntimeError(f"Requirement Analyzer did not save profile for task {tid}")
-    _emit(on_task_event, "task_ra_completed", task_id=tid, profile=profile_entry["profile"])
+    existing_entry = ra_data.get(tid)
+    fresh_entry = existing_entry if (existing_entry is not None and not ra_analyze.stale(pre, existing_entry, tid)) else None
+
+    if force_level is not None and not always_run_ra:
+        # Đang ép level: không đốt token gọi LLM RA; nếu đã có profile còn mới trên đĩa thì tái sử dụng miễn phí.
+        profile_entry = fresh_entry
+        _emit(on_task_event, "task_ra_skipped", task_id=tid, force_level=force_level, reason="force_level")
+    else:
+        profile_entry = existing_entry
+        if profile_entry is None or ra_analyze.stale(pre, profile_entry, tid):
+            _emit(on_task_event, "task_ra_started", task_id=tid)
+            ra_fn = run_ra or (lambda ws, t_id, **kw: run_analyze(ws, t_id, observe="none", write=lambda _: None, **kw))
+            try:
+                await ra_fn(workspace, tid, model=effective_ra_model)
+            except asyncio.CancelledError:
+                rec.status = "failed"
+                rec.error = "cancelled"
+                store.save_state(state)
+                _write_summary(workspace, store, state, pre)
+                _emit(on_task_event, "task_failed", task_id=tid, error="cancelled", mas_run_id=rec.mas_run_id)
+                raise
+            ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
+            profile_entry = ra_data.get(tid)
+            if profile_entry is None:
+                raise RuntimeError(f"Requirement Analyzer did not save profile for task {tid}")
+        _emit(on_task_event, "task_ra_completed", task_id=tid, profile=profile_entry["profile"])
 
     decision = decide(
-        profile_entry["profile"],
+        profile_entry["profile"] if profile_entry is not None else None,
         cfg.controller,
         force_level=force_level,
         topology_override=topology,
@@ -203,6 +248,7 @@ async def _execute_task(
     prompt = build_micro_prompt(
         task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
         decision=decision, profile_entry=profile_entry, toolchain=resolved, env_check=env_check,
+        workspace=workspace,
     )
     store.write_text(f"prompts/{tid}.md", prompt)
     attempt_extra = {
@@ -213,7 +259,7 @@ async def _execute_task(
     started_at = utc_now_iso()
     attempt_no = len(rec.attempts) + 1
     rec.status = "running"
-    rec.profile = list(decision.profile)
+    rec.profile = list(decision.profile) or None
     rec.decision = decision.model_dump()
     rec.error = None
     store.save_state(state)
@@ -425,7 +471,9 @@ async def run_single_task(
     run_gate=None,
     detect=None,
     allow_missing_env: bool = False,
+    env_handler=None,
     context_compaction: bool | None = None,
+    always_run_ra: bool = False,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
     root, cfg, pre, tasks_data, store, state = _prepare(
@@ -442,7 +490,8 @@ async def run_single_task(
         model=model, ra_model=ra_model, role_models=role_models,
         approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
         run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
-        detect=detect, allow_missing_env=allow_missing_env, context_compaction=context_compaction,
+        detect=detect, allow_missing_env=allow_missing_env, env_handler=env_handler,
+        context_compaction=context_compaction, always_run_ra=always_run_ra,
     )
 
 
@@ -458,6 +507,7 @@ async def run_pipeline(
     ra_model: str | None = None,
     role_models: Mapping[str, str] | None = None,
     retry_failed: bool = False,
+    allow_config_changes: bool = False,
     skip_tasks: Sequence[str] = (),
     approval_handler=None,
     auto_approve: bool = False,
@@ -468,22 +518,29 @@ async def run_pipeline(
     run_gate=None,
     detect=None,
     allow_missing_env: bool = False,
+    env_handler=None,
     context_compaction: bool | None = None,
+    always_run_ra: bool = False,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
     root, cfg, pre, tasks_data, store, state = _prepare(
         workspace, config=config, config_path=config_path, force_level=force_level,
         project=project, enforce_provenance=True,
+        allow_config_changes=allow_config_changes,
     )
-    by_id = {str(item["id"]): item for item in tasks_data.get("tasks", [])}
     effective_approval = approval_handler or (auto_approve_handler if auto_approve else None)
     skip_set = set(skip_tasks)
 
     _emit(on_task_event, "pipeline_started", execution_order=list(state.execution_order))
-    for tid in state.execution_order:
+    while True:
+        by_id = {str(item["id"]): item for item in tasks_data.get("tasks", [])}
+        tid = next(
+            (item_id for item_id in state.execution_order if state.tasks[item_id].status not in {"passed", "skipped"}),
+            None,
+        )
+        if tid is None:
+            break
         rec = state.tasks[tid]
-        if rec.status in {"passed", "skipped"}:
-            continue
         if tid in skip_set:
             rec.status = "skipped"
             rec.error = None
@@ -510,7 +567,8 @@ async def run_pipeline(
             model=model, ra_model=ra_model, role_models=role_models,
             approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
             run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
-            detect=detect, allow_missing_env=allow_missing_env, context_compaction=context_compaction,
+            detect=detect, allow_missing_env=allow_missing_env, env_handler=env_handler,
+            context_compaction=context_compaction, always_run_ra=always_run_ra,
         )
         if outcome["status"] == "blocked_by_prerequisite" and outcome.get("prerequisite_task_id"):
             continue
@@ -735,7 +793,7 @@ def inspect_l3_resume_options(run_id: str, *, results_dir: Path | None = None) -
     rejected = (
         data.get("verdict") == "REJECT"
         or review_rep.get("verdict") == "REJECT"
-        or (review_rep.get("decision") not in (None, "approve"))
+        or (review_rep.get("decision") not in (None, "approve", "approve_with_known_failures"))
     )
     if status != "completed" or rejected:
         test_rep = data.get("test_report") or {}
@@ -798,8 +856,8 @@ def extract_l3_resume_state(
             raise ValueError(f"Run {run_id} chưa có đầu ra của Planner (plan) nên chưa thể bắt đầu từ {entry_node}")
         state["plan"] = data["plan"]
 
-    if entry_node == "coder":
-        # Chạy lại Coder trên vòng mới (round_number=0 -> Coder vào round 1) nhưng giữ ngữ cảnh lỗi cũ nếu có.
+    if entry_node in {"planner", "coder"}:
+        # Chạy lại Planner/Coder trên vòng mới (round_number=0 -> Coder vào round 1) nhưng giữ ngữ cảnh lỗi cũ nếu có.
         state["round_number"] = 0
         if data["patch"] is not None:
             state["patch"] = data["patch"]
@@ -864,6 +922,7 @@ async def resume_task_from_role(
     run_gate=None,
     detect=None,
     allow_missing_env: bool = False,
+    env_handler=None,
     context_compaction: bool | None = None,
     note: str | None = None,
     results_dir: Path | None = None,
@@ -882,9 +941,13 @@ async def resume_task_from_role(
     task = by_id[task_id]
     rec = state.tasks[task_id]
 
-    env_check = envvars.check(root)
-    if env_check["missing"] and not allow_missing_env:
-        raise MissingEnvError(root, env_check["missing"], env_check["required"])
+    env_check = await _ensure_required_env(
+        root,
+        task_id=task_id,
+        allow_missing_env=allow_missing_env,
+        env_handler=env_handler,
+        on_task_event=on_task_event,
+    )
 
     resume_from = extract_l3_resume_state(
         source_run_id, entry_node, results_dir=results_dir or (project / "results"), task=task, note=note,
@@ -914,6 +977,7 @@ async def resume_task_from_role(
         prompt = build_micro_prompt(
             task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
             decision=decision_obj, profile_entry=profile_entry, toolchain=resolved, env_check=env_check,
+            workspace=root,
         )
         store.write_text(f"prompts/{task_id}.md", prompt)
 

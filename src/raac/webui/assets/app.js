@@ -16,7 +16,8 @@ const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)
   architecture_impact: "Architecture impact (A)" };
 
 const app = { graphRun: null, graphSnap: null, resumeNote: "", overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
-  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" } };
+  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" },
+  promptedEnvIds: new Set(), envModalMode: null, envModalReqId: null };
 
 // ---------------------------------------------------------------- tiện ích
 function h(tag, attrs = {}, ...children) {
@@ -48,7 +49,12 @@ async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
-  if (!response.ok || (data && data.error)) throw new Error((data && data.error) || `HTTP ${response.status}`);
+  if (!response.ok || (data && data.error)) {
+    const err = new Error((data && data.error) || `HTTP ${response.status}`);
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 async function act(fn) {
@@ -119,6 +125,7 @@ async function refreshOverview() {
              h("span", {}, "MAS: ", h("b", {}, tokens(data.micro_usage))));
   }
   updateModelsButton(data.models);
+  updateEnvButton(data.workspace ? data.env : null);
   renderSteps();
   if (data.job && (!app.job || app.job.id !== data.job.id)) {
     app.job = data.job; app.jobLines = 0;
@@ -325,7 +332,9 @@ async function renderTasks(view) {
       data.levels.map((l) => h("option", { value: l, selected: (micro.level || "auto") === l }, l)));
     return h("tr", { class: app.selectedTask === task.id ? "sel" : "", onclick: () => { app.selectedTask = task.id; app.scrollToDetail = true; renderView(); } },
       h("td", {}, h("b", {}, task.id)),
-      h("td", {}, task.title, h("div", { class: "muted", style: "font-size:12px" }, [task.kind, task.depends_on.length ? `sau ${task.depends_on.join(", ")}` : ""].filter(Boolean).join(" · "))),
+      h("td", {}, task.title,
+        task.prerequisite_for ? [" ", badge(`tiên quyết cho ${task.prerequisite_for}`, "accent")] : null,
+        h("div", { class: "muted", style: "font-size:12px" }, [task.kind, task.depends_on.length ? `sau ${task.depends_on.join(", ")}` : ""].filter(Boolean).join(" · "))),
       ...[0, 1, 2, 3].map((i) => h("td", {}, scoreCell(task.profile && task.profile[i]))),
       h("td", {}, task.stale ? badge("cũ", "stale") : null),
       h("td", { title: micro.error || "" }, micro.status && micro.status !== "pending" ? badge(`${micro.status} · ${micro.level}`, micro.status) : badge("chưa chạy")),
@@ -340,10 +349,15 @@ async function renderTasks(view) {
   const snap = app.graphRun ? await api(`/api/mas_live?run_id=${encodeURIComponent(app.graphRun)}`).catch(() => null) : null;
   const toolchain = await api("/api/toolchain").catch(() => null);
   const envStatus = await api("/api/env").catch(() => null);
+  const hasAnyEnv = envStatus && (
+    Object.keys(envStatus.required || {}).length
+    || Object.keys(envStatus.contract || {}).length
+    || (envStatus.custom_keys || []).length
+  );
   const parts = [h("h1", {}, "Task → Requirement Analyzer → MAS"),
     h("p", { class: "lead" }, data.summary),
     h("div", { class: "card" }, optionBar),
-    envStatus && Object.keys(envStatus.required).length ? envCard(envStatus) : null,
+    hasAnyEnv ? envCard(envStatus) : null,
     toolchain ? toolchainCard(toolchain) : null,
     snap ? graphCard(snap, { live: isRunning() }) : null,
     detail,
@@ -514,24 +528,80 @@ function graphCard(snap, { live }) {
     snap.stop_reason ? h("div", { class: "muted", style: "font-size:12.5px" }, `Lý do dừng: ${snap.stop_reason}`) : null);
 }
 
+function secretInput(isSecret, placeholder) {
+  const input = h("input", { type: isSecret ? "password" : "text", autocomplete: "off", placeholder });
+  if (!isSecret) return { input, wrap: h("div", { class: "env-input-wrap" }, input) };
+  const toggle = h("button", {
+    type: "button", class: "ghost small", title: "Hiện / ẩn giá trị",
+    onclick: () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      toggle.textContent = show ? "Ẩn" : "Hiện";
+    },
+  }, "Hiện");
+  return { input, wrap: h("div", { class: "env-input-wrap" }, input, toggle) };
+}
+
 function envCard(data) {
-  const names = Object.keys(data.required);
+  const requiredNames = Object.keys(data.required || {});
+  const contractNames = Object.keys(data.contract || {}).filter((k) => !data.required[k]);
+  const customNames = data.custom_keys || [];
+  const missing = (data.missing || []).length;
+  const openBtn = h("button", { type: "button", class: "ghost small", onclick: () => openEnvModal() }, "Quản lý / thêm biến");
+
+  if (!missing) {
+    const totalSet = Object.keys(data.provided || {}).length + customNames.length
+      + Object.keys(data.contract_provided || {}).filter((k) => !data.required[k]).length;
+    const summaryText = requiredNames.length
+      ? `đủ ${requiredNames.length} biến bắt buộc` + (contractNames.length ? ` · ${contractNames.length} biến hợp đồng` : "")
+      : `${contractNames.length} biến khai báo trong hợp đồng · ${totalSet} đã đặt`;
+    const rows = [
+      ...requiredNames.map((name) => h("tr", {},
+        h("td", {}, h("code", {}, name), " ", badge(data.provided[name] === "env" ? "env" : ".env", "approved")),
+        h("td", { class: "muted", style: "font-size:12px" }, (data.required[name] || []).join(", ")),
+        h("td", { class: "muted", style: "font-size:12px" }, (data.descriptions || {})[name] || "–"))),
+      ...contractNames.map((name) => {
+        const src = (data.contract_provided || {})[name];
+        return h("tr", {},
+          h("td", {}, h("code", {}, name), " ", src ? badge(src === "env" ? "env" : ".env", "approved") : badge("chưa đặt")),
+          h("td", { class: "muted", style: "font-size:12px" }, "hợp đồng kiến trúc"),
+          h("td", { class: "muted", style: "font-size:12px" }, (data.contract || {})[name] || "–"));
+      }),
+      ...customNames.map((name) => h("tr", {},
+        h("td", {}, h("code", {}, name), " ", badge(".env", "approved")),
+        h("td", { class: "muted", style: "font-size:12px" }, "tuỳ chỉnh"),
+        h("td", { class: "muted", style: "font-size:12px" }, "–"))),
+    ];
+    return h("details", { class: "card", id: "env-card" },
+      h("summary", {}, h("b", {}, "Biến môi trường (.env)"), " ",
+        badge(requiredNames.length ? "đủ" : `${totalSet} đã đặt`, requiredNames.length ? "approved" : ""),
+        h("span", { class: "muted" }, ` · ${summaryText}`)),
+      h("div", { class: "md", style: "margin-top:8px" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, "Biến"), h("th", {}, "Nguồn"), h("th", {}, "Mô tả"))),
+        h("tbody", {}, rows))),
+      h("div", { class: "row", style: "margin-top:8px" }, openBtn));
+  }
+
   const inputs = {};
-  const rows = names.map((name) => {
+  const rows = requiredNames.map((name) => {
     const has = data.provided[name];
-    const input = h("input", { type: data.secret[name] ? "password" : "text", autocomplete: "off",
-      placeholder: has ? `đã có (${has === "env" ? "biến môi trường" : ".env"}), để trống thì giữ nguyên` : "nhập giá trị" });
+    const desc = (data.descriptions || {})[name];
+    const { input, wrap } = secretInput(!!(data.secret || {})[name],
+      has ? `đã có (${has === "env" ? "biến môi trường" : ".env"}), để trống giữ nguyên` : "nhập giá trị bắt buộc");
     inputs[name] = input;
-    return h("tr", {}, h("td", {}, h("code", {}, name), " ", has ? badge("đã có", "approved") : badge("thiếu", "stale")),
-      h("td", { class: "muted", style: "font-size:12px" }, data.required[name].join(", ")), h("td", {}, input));
+    return h("tr", {},
+      h("td", {}, h("code", {}, name), " ", has ? badge("đã có", "approved") : badge("thiếu", "stale"),
+        desc ? h("div", { class: "env-desc" }, desc) : null),
+      h("td", { class: "muted", style: "font-size:12px" }, (data.required[name] || []).join(", ")),
+      h("td", {}, wrap));
   });
-  const missing = data.missing.length;
-  return h("div", { class: "card", id: "env-card" },
+  return h("div", { class: "card env-card-missing", id: "env-card" },
     h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Biến môi trường bắt buộc"),
-      missing ? badge(`thiếu ${missing}`, "stale") : badge("đủ", "approved"),
-      h("span", { class: "muted" }, "· placeholder không có giá trị mặc định trong cấu hình của dự án")),
-    missing ? h("p", {}, "Phải điền đủ trước khi chạy MAS. Giá trị lưu vào ", h("code", {}, data.dotenv),
-      " (đã thêm vào .gitignore), không đưa vào requirement hay log.") : null,
+      badge(`thiếu ${missing}`, "stale"),
+      h("span", { class: "muted" }, "· điền ngay trên web trước khi chạy MAS"),
+      h("span", { class: "spacer" }), openBtn),
+    h("p", {}, "Giá trị lưu vào ", h("code", {}, data.dotenv),
+      " (tự thêm vào .gitignore), không đưa vào requirement hay log."),
     h("div", { class: "md" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Biến"), h("th", {}, "Dùng ở"), h("th", {}, "Giá trị"))),
       h("tbody", {}, rows))),
     h("div", { class: "row" }, h("button", { onclick: () => act(async () => {
@@ -539,7 +609,7 @@ function envCard(data) {
       if (!Object.keys(values).length) { toast("Chưa nhập giá trị nào"); return; }
       const saved = await api("/api/env", { values });
       toast(saved.missing.length ? `Còn thiếu: ${saved.missing.join(", ")}` : "Đã lưu, đủ biến môi trường");
-      renderView();
+      await refreshOverview(); renderView();
     }) }, "Lưu vào .env")));
 }
 
@@ -826,7 +896,17 @@ async function openTrace(runId) {
 const isRunning = () => !!(app.job && app.job.status === "running");
 
 async function startJob(path, body) {
-  const job = await act(() => api(path, body));
+  let job = null;
+  try {
+    job = await api(path, body);
+  } catch (error) {
+    if (error && error.data && error.data.code === "missing_env" && error.data.env) {
+      renderEnvModal(error.data.env, { mode: "retry", retryAction: { path, body } });
+      return;
+    }
+    toast((error && error.message) || "Không khởi chạy được tác vụ", 6000);
+    return;
+  }
   if (!job) return;
   app.job = job; app.jobLines = 0; app.jobHidden = false;
   document.getElementById("job-log").textContent = "";
@@ -891,7 +971,9 @@ function renderJob(data) {
     app.jobLines = data.line_count;
     if (stick) log.scrollTop = log.scrollHeight;
   }
-  if (data.approvals.length) { app.jobHidden = false; panel.hidden = false; }
+  const envReqs = data.env_requests || [];
+  if (envReqs.length || data.approvals.length) { app.jobHidden = false; panel.hidden = false; }
+  renderEnvRequests(envReqs);
   const box = document.getElementById("approvals");
   const ids = data.approvals.map((item) => item.id).join(",");
   if (box.dataset.ids === ids) return;  // chỉ vẽ lại khi có yêu cầu mới, để nút không bị thay giữa lúc bấm
@@ -902,6 +984,94 @@ function renderJob(data) {
     h("div", { class: "row" },
       h("button", { class: "ok small", onclick: () => answer(item.id, true) }, "Cho phép"),
       h("button", { class: "bad small", onclick: () => answer(item.id, false) }, "Từ chối")))));
+}
+
+function renderEnvRequests(list) {
+  const box = document.getElementById("env-requests");
+  if (!box) return;
+  const sig = list.map((item) => `${item.id}:${(item.request.missing || []).join(",")}`).join("|");
+  if (!list.length) {
+    if (box.dataset.sig) { box.replaceChildren(); box.dataset.sig = ""; }
+    if (app.envModalMode === "live_request") closeEnvModal();
+    return;
+  }
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.replaceChildren(...list.map((item) => {
+    const req = item.request || {};
+    const missing = req.missing || [];
+    const inputs = {};
+    const form = h("form", {
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitLiveEnv(item.id, inputs);
+      },
+    },
+    h("div", { class: "env-request-title" },
+      req.task_id ? `[${req.task_id}] Cần điền biến môi trường` : "Cần điền biến môi trường"),
+    h("div", { class: "env-desc" }, `Lưu vào ${req.dotenv || ".env"} (đã thêm vào .gitignore) để tiếp tục chạy.`),
+    ...missing.map((name) => {
+      const desc = (req.descriptions || {})[name];
+      const files = ((req.required || {})[name] || []).join(", ");
+      const { input, wrap } = secretInput(!!(req.secret || {})[name], `nhập ${name}`);
+      inputs[name] = input;
+      return h("div", { class: "env-req-field" },
+        h("label", {}, h("code", {}, name), files ? h("span", { class: "muted", style: "font-weight:400" }, files) : null),
+        desc ? h("div", { class: "env-desc" }, desc) : null,
+        wrap);
+    }),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { type: "submit", class: "ok small" }, "Lưu & tiếp tục"),
+      h("button", { type: "button", class: "ghost small",
+        onclick: () => openLiveEnvModal(item) }, "Hộp thoại lớn"),
+      h("span", { class: "spacer" }),
+      h("button", { type: "button", class: "bad small",
+        onclick: () => cancelLiveEnv(item.id) }, "Hủy")));
+    return h("div", { class: "env-request" }, form);
+  }));
+  const first = list[0];
+  if (first && !app.promptedEnvIds.has(first.id)) {
+    app.promptedEnvIds.add(first.id);
+    const modal = document.getElementById("env-modal");
+    if (modal && modal.hidden) openLiveEnvModal(first);
+  }
+}
+
+async function submitLiveEnv(requestId, inputs) {
+  const values = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]).filter(([, v]) => v !== ""));
+  if (!Object.keys(values).length) { toast("Chưa nhập giá trị nào"); return false; }
+  const res = await act(() => api("/api/env/submit", { id: requestId, values }));
+  if (!res) return false;
+  toast("Đã lưu biến môi trường, đang chạy tiếp…");
+  closeEnvModal();
+  const box = document.getElementById("env-requests");
+  if (box) { box.replaceChildren(); box.dataset.sig = ""; }
+  await refreshOverview();
+  return true;
+}
+
+async function cancelLiveEnv(requestId) {
+  const res = await act(() => api("/api/env/submit", { id: requestId, cancel: true }));
+  if (!res) return;
+  closeEnvModal();
+  const box = document.getElementById("env-requests");
+  if (box) { box.replaceChildren(); box.dataset.sig = ""; }
+  toast("Đã hủy điền biến môi trường");
+}
+
+function openLiveEnvModal(item) {
+  const req = item.request || {};
+  renderEnvModal({
+    required: req.required || {},
+    provided: req.provided || {},
+    missing: req.missing || [],
+    descriptions: req.descriptions || {},
+    secret: req.secret || {},
+    contract: {},
+    contract_provided: {},
+    custom_keys: [],
+    dotenv: req.dotenv || ".env",
+  }, { mode: "live_request", requestId: item.id, taskId: req.task_id || "" });
 }
 
 async function answer(id, approve) {
@@ -1050,6 +1220,238 @@ function renderModelsModal(data) {
   modal.hidden = false;
 }
 
+// ---------------------------------------------------------------- quản lý biến môi trường (.env)
+function updateEnvButton(info) {
+  const btn = document.getElementById("env-btn");
+  if (!btn) return;
+  if (!info) { btn.hidden = true; return; }
+  btn.hidden = false;
+  const missing = info.missing_count || 0;
+  const provided = info.provided_count || 0;
+  btn.classList.toggle("env-missing", missing > 0);
+  btn.classList.toggle("env-active", missing === 0 && provided > 0);
+  if (missing > 0) {
+    btn.textContent = `Env · thiếu ${missing}`;
+    btn.title = `Thiếu biến môi trường bắt buộc: ${(info.missing || []).join(", ")} (bấm để điền ngay)`;
+  } else if (provided > 0) {
+    btn.textContent = `Env (${provided})`;
+    btn.title = `Quản lý biến môi trường (.env) · đã đặt ${provided} biến`;
+  } else {
+    btn.textContent = "Env";
+    btn.title = "Quản lý biến môi trường (.env) của dự án";
+  }
+}
+
+function closeEnvModal() {
+  const modal = document.getElementById("env-modal");
+  if (modal) { modal.hidden = true; modal.replaceChildren(); }
+  app.envModalMode = null;
+  app.envModalReqId = null;
+}
+
+async function openEnvModal() {
+  if (!app.overview || !app.overview.workspace) {
+    toast("Hãy chọn workspace trước");
+    return;
+  }
+  const data = await act(() => api("/api/env"));
+  if (!data) return;
+  renderEnvModal(data, { mode: "manage" });
+}
+
+function renderEnvModal(data, { mode = "manage", retryAction = null, requestId = null, taskId = "" } = {}) {
+  const modal = document.getElementById("env-modal");
+  if (!modal) return;
+  app.envModalMode = mode;
+  app.envModalReqId = requestId;
+
+  const missingSet = new Set(data.missing || []);
+  const requiredNames = Object.keys(data.required || {});
+  // Đưa các biến đang thiếu lên đầu danh sách
+  requiredNames.sort((a, b) => (missingSet.has(b) - missingSet.has(a)) || a.localeCompare(b));
+  const contractNames = Object.keys(data.contract || {}).filter((k) => !(data.required || {})[k]);
+  const customNames = data.custom_keys || [];
+  const inputs = {};
+  const customRows = [];
+
+  const renderKnownRow = (name, { isRequired, sourceLabel, desc, provided }) => {
+    const isMissing = isRequired && !provided;
+    const { input, wrap } = secretInput(!!(data.secret || {})[name],
+      provided ? `đã có (${provided === "env" ? "biến môi trường" : ".env"}) — để trống giữ nguyên`
+        : (isRequired ? "bắt buộc — nhập giá trị" : "tuỳ chọn — nhập để lưu vào .env"));
+    inputs[name] = input;
+    const delBtn = provided === ".env" && mode === "manage"
+      ? h("button", {
+          type: "button", class: "ghost small", title: `Xoá ${name} khỏi .env`,
+          onclick: () => act(async () => {
+            const fresh = await api("/api/env", { delete: [name] });
+            toast(`Đã xoá ${name} khỏi .env`);
+            await refreshOverview();
+            if (app.step === "tasks") renderView();
+            renderEnvModal(fresh, { mode });
+          }),
+        }, "Xoá")
+      : null;
+    if (delBtn) wrap.append(delBtn);
+    return h("div", { class: `env-row${isMissing ? " is-missing" : ""}` },
+      h("div", { class: "env-row-head" },
+        h("code", {}, name),
+        isMissing ? badge("thiếu", "stale")
+          : provided ? badge(provided === "env" ? "đã có (env)" : "đã có (.env)", "approved")
+            : badge("chưa đặt"),
+        (data.secret || {})[name] ? badge("bí mật") : null,
+        sourceLabel ? h("span", { class: "muted", style: "font-size:12px" }, sourceLabel) : null),
+      desc ? h("div", { class: "env-desc" }, desc) : null,
+      wrap);
+  };
+
+  const groups = [];
+  if (requiredNames.length) {
+    groups.push(h("div", { class: "model-group" },
+      h("h3", {}, mode === "live_request" && taskId ? `Biến môi trường bắt buộc cho ${taskId}` : "Biến môi trường bắt buộc"),
+      h("p", { class: "desc" }, "Các placeholder chưa có giá trị mặc định trong cấu hình dự án. Cần điền đủ để chạy MAS / Task Gate."),
+      h("div", { class: "env-list" }, requiredNames.map((name) => renderKnownRow(name, {
+        isRequired: true,
+        sourceLabel: ((data.required || {})[name] || []).join(", "),
+        desc: (data.descriptions || {})[name] || "",
+        provided: (data.provided || {})[name],
+      })))));
+  } else if (mode === "manage") {
+    groups.push(h("div", { class: "model-group" },
+      h("h3", {}, "Biến môi trường bắt buộc"),
+      h("p", { class: "desc", style: "margin:0" }, "Hiện chưa phát hiện placeholder thiếu giá trị mặc định nào trong mã nguồn dự án.")));
+  }
+
+  if (contractNames.length && mode === "manage") {
+    groups.push(h("div", { class: "model-group" },
+      h("h3", {}, `Biến khai báo trong hợp đồng kiến trúc (${contractNames.length})`),
+      h("p", { class: "desc" }, "Có thể điền trước ngay tại đây để sẵn sàng khi các task sau sử dụng (như API key, bí mật máy chủ…)."),
+      h("div", { class: "env-list" }, contractNames.map((name) => renderKnownRow(name, {
+        isRequired: false,
+        sourceLabel: "hợp đồng kiến trúc",
+        desc: (data.contract || {})[name] || "",
+        provided: (data.contract_provided || {})[name],
+      })))));
+  }
+
+  let customContainer = null;
+  if (mode === "manage") {
+    customContainer = h("div", { class: "env-list" });
+    const addCustomRow = (kVal = "", vVal = "") => {
+      const kInput = h("input", { type: "text", placeholder: "TÊN_BIẾN (vd. OPENAI_API_KEY)", autocomplete: "off", value: kVal });
+      const vInput = h("input", { type: "text", placeholder: "Giá trị", autocomplete: "off", value: vVal });
+      const entry = { key: kInput, value: vInput };
+      customRows.push(entry);
+      const row = h("div", { class: "env-custom-row" }, kInput, vInput,
+        h("button", {
+          type: "button", class: "ghost small", title: "Bỏ dòng này",
+          onclick: () => {
+            const idx = customRows.indexOf(entry);
+            if (idx >= 0) customRows.splice(idx, 1);
+            row.remove();
+          },
+        }, "×"));
+      customContainer.append(row);
+      if (!kVal) kInput.focus();
+    };
+    const existingCustom = customNames.map((name) => renderKnownRow(name, {
+      isRequired: false, sourceLabel: "biến tuỳ chỉnh (.env)", desc: "", provided: ".env",
+    }));
+    groups.push(h("div", { class: "model-group" },
+      h("div", { class: "row", style: "margin-bottom:6px" },
+        h("h3", { style: "margin:0" }, "Biến tuỳ chỉnh trong .env"),
+        h("span", { class: "spacer" }),
+        h("button", { type: "button", class: "ghost small", onclick: () => addCustomRow() }, "+ Thêm biến")),
+      h("p", { class: "desc" }, "Thêm bất kỳ key môi trường nào dự án cần (ví dụ API key dịch vụ ngoài)."),
+      existingCustom.length ? h("div", { class: "env-list", style: "margin-bottom:10px" }, existingCustom) : null,
+      customContainer));
+  }
+
+  const collectValues = () => {
+    const out = {};
+    for (const [k, el] of Object.entries(inputs)) {
+      if (el.value !== "") out[k] = el.value;
+    }
+    for (const row of customRows) {
+      const k = row.key.value.trim();
+      const v = row.value.value;
+      if (k || v) out[k] = v;
+    }
+    return out;
+  };
+
+  const title = mode === "live_request"
+    ? (taskId ? `Cần điền biến môi trường cho ${taskId}` : "Cần điền biến môi trường để chạy tiếp")
+    : mode === "retry"
+      ? "Cần điền biến môi trường trước khi chạy"
+      : "Biến môi trường của dự án (.env)";
+
+  const primaryLabel = mode === "live_request" ? "Lưu & tiếp tục"
+    : mode === "retry" ? "Lưu vào .env & chạy tiếp"
+      : "Lưu vào .env";
+
+  const handleSubmit = async () => {
+    const values = collectValues();
+    if (mode === "live_request") {
+      if (!Object.keys(values).length) { toast("Hãy nhập giá trị cho các biến còn thiếu"); return; }
+      const res = await act(() => api("/api/env/submit", { id: requestId, values }));
+      if (!res) return;
+      toast("Đã lưu biến môi trường, đang chạy tiếp…");
+      closeEnvModal();
+      const box = document.getElementById("env-requests");
+      if (box) { box.replaceChildren(); box.dataset.sig = ""; }
+      await refreshOverview();
+      return;
+    }
+    if (!Object.keys(values).length) {
+      toast(mode === "retry" ? "Hãy nhập giá trị cho các biến còn thiếu" : "Chưa nhập giá trị mới nào");
+      return;
+    }
+    const saved = await act(() => api("/api/env", { values }));
+    if (!saved) return;
+    await refreshOverview();
+    if (saved.missing && saved.missing.length) {
+      toast(`Vẫn còn thiếu: ${saved.missing.join(", ")}`, 5000);
+      renderEnvModal(saved, { mode, retryAction });
+      return;
+    }
+    closeEnvModal();
+    if (mode === "retry" && retryAction) {
+      toast("Đã lưu đủ biến môi trường, đang bắt đầu chạy…");
+      await startJob(retryAction.path, retryAction.body);
+    } else {
+      toast("Đã lưu biến môi trường vào .env");
+      if (app.step === "tasks") renderView();
+    }
+  };
+
+  const formEl = h("form", {
+    class: "modal-panel",
+    onclick: (e) => e.stopPropagation(),
+    onsubmit: (e) => { e.preventDefault(); handleSubmit(); },
+  },
+  h("div", { class: "modal-head" },
+    h("h2", {}, title),
+    missingSet.size ? badge(`thiếu ${missingSet.size}`, "stale") : badge("đủ", "approved"),
+    h("span", { class: "spacer" }),
+    h("button", { type: "button", class: "ghost small", onclick: closeEnvModal }, "Đóng")),
+  h("div", { class: "modal-body" }, ...groups),
+  h("div", { class: "modal-foot" },
+    h("span", { class: "muted", style: "font-size:12px" },
+      `Lưu tại ${data.dotenv || ".env"} (tự thêm vào .gitignore). Giá trị bí mật không bao giờ ghi vào log hay requirement.`),
+    h("span", { class: "spacer" }),
+    mode === "live_request"
+      ? h("button", { type: "button", class: "bad", onclick: () => cancelLiveEnv(requestId) }, "Hủy tác vụ")
+      : h("button", { type: "button", class: "ghost", onclick: closeEnvModal }, "Đóng"),
+    h("button", { type: "submit", class: mode === "manage" ? "" : "ok" }, primaryLabel)));
+
+  modal.onclick = closeEnvModal;
+  modal.replaceChildren(formEl);
+  modal.hidden = false;
+  const firstMissing = requiredNames.find((n) => missingSet.has(n));
+  if (firstMissing && inputs[firstMissing]) inputs[firstMissing].focus();
+}
+
 // ---------------------------------------------------------------- khởi động
 document.getElementById("workspace-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1058,8 +1460,11 @@ document.getElementById("workspace-form").addEventListener("submit", (event) => 
     app.selectedTask = null; await refreshOverview(); renderView();
   });
 });
+document.getElementById("env-btn").addEventListener("click", openEnvModal);
 document.getElementById("models-btn").addEventListener("click", openModelsModal);
-document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeModelsModal(); });
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { closeModelsModal(); closeEnvModal(); }
+});
 document.getElementById("job-stop").addEventListener("click", stopJob);
 document.getElementById("job-close").addEventListener("click", () => { app.jobHidden = true; document.getElementById("job").hidden = true; });
 

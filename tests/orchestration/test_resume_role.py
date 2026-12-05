@@ -111,6 +111,16 @@ def test_inspect_and_extract_l3_resume_state_recommendations(tmp_path: Path):
     state_rev_coder = extract_l3_resume_state("chain-reject", "coder", results_dir=tmp_path)
     assert state_rev_coder["state"]["review_feedback"]["issues"][0]["summary"] == "missing null check"
 
+    # Case 2b: Resume from planner also preserves review_feedback, test_report, patch and note
+    state_rev_planner = extract_l3_resume_state("chain-reject", "planner", results_dir=tmp_path, note="PATCH CSRF enabled")
+    assert state_rev_planner["entry_node"] == "planner"
+    assert state_rev_planner["state"]["round_number"] == 0
+    assert state_rev_planner["state"]["patch"] == "diff-2"
+    assert state_rev_planner["state"]["patch_hash"] == "hash2"
+    assert state_rev_planner["state"]["test_report"]["status"] == "passed"
+    assert state_rev_planner["state"]["review_feedback"]["issues"][0]["summary"] == "missing null check"
+    assert state_rev_planner["state"]["hub_note"] == "PATCH CSRF enabled"
+
     # Case 3: Non-L3 run rejected
     r3 = tmp_path / "chain-l1"
     r3.mkdir()
@@ -138,3 +148,79 @@ def test_mas_live_marks_upstream_roles_skipped_on_resumed_event(tmp_path: Path):
     assert by_id["coder"]["status"] == "skipped"
     assert by_id["tester"]["status"] == "running"
     assert by_id["reviewer"]["status"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_resume_from_planner_delivers_review_and_test_reports_to_chain_nodes(tmp_path: Path):
+    from raac.collaboration.levels.l3_collaboration import (
+        ChainLimits, ChainNodes, WorkItem, initial_chain_state,
+    )
+
+    run_dir = tmp_path / "chain-plan-resume"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({
+        "level": "L3", "topology": "chain_review_loop", "status": "rejected", "verdict": "REJECT",
+        "spec": {"product_goal": "g", "target_users": ["u"], "user_flows": [],
+                 "functional_requirements": [], "acceptance_criteria": ["AC text"]},
+        "ac_catalog": {"FR-10.AC1": "AC text"},
+        "plan": {"steps": [{"id": 1, "description": "old", "ac_ids": ["FR-10.AC1"]}],
+                 "test_strategy": {"test_framework": "vitest", "test_command": "npm test"},
+                 "covered_ac_ids": ["FR-10.AC1"]},
+        "patch": "--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-a\n+b\n",
+        "patch_hash": "hash-x",
+        "test_report": {"status": "failed", "verdict": "fail", "blocking_issues": ["PATCH missing CSRF"]},
+        "review_report": {"decision": "request_changes", "blocking_failures": ["UF3 incomplete"]},
+    }), encoding="utf-8")
+
+    extracted = extract_l3_resume_state(
+        "chain-plan-resume", "planner", results_dir=tmp_path, note="api.js now protects PATCH",
+    )
+    seen = []
+
+    async def fake_agent(role, request):
+        seen.append((role, request))
+        return {
+            "steps": [{"id": 1, "description": "wire PATCH controls", "ac_ids": ["FR-10.AC1"]}],
+            "test_strategy": {"test_framework": "vitest", "test_command": "npm test"},
+            "covered_ac_ids": ["FR-10.AC1"],
+        }
+
+    state = initial_chain_state(
+        WorkItem(run_id="run-new", task_id="T7", work_id="T7", scope="task",
+                 requirement="req", baseline_ref="base"),
+        ChainLimits(max_rounds=3, hard_max_rounds=4, max_review_rounds=2,
+                    timeout_seconds=10.0, agent_timeout_seconds=2.0),
+        "chain_review_loop",
+    )
+    state.update(extracted["state"])
+    state["coder_stalled"] = True
+    update = await ChainNodes(fake_agent).planner(state)
+
+    assert len(seen) == 1
+    role, req = seen[0]
+    assert role == "Planner"
+    assert req["incoming_message"]["from"] == "Reviewer"
+    assert req["artifacts"]["review_report"]["blocking_failures"] == ["UF3 incomplete"]
+    assert req["artifacts"]["test_report"]["blocking_issues"] == ["PATCH missing CSRF"]
+    assert req["artifacts"]["hub_note"] == "api.js now protects PATCH"
+    assert update["next_node"] == "coder"
+    assert update["plan_changed"] is True
+    assert update["coder_stalled"] is False
+    assert update["test_report"] is None
+    assert update["review_feedback"] is None
+
+
+def test_inspect_l3_resume_options_treats_passed_approve_with_known_failures_as_completed(tmp_path):
+    run_dir = tmp_path / "chain-known-pass"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(json.dumps({
+        "level": "L3", "topology": "chain_review_loop", "status": "completed", "verdict": "PASS",
+        "spec": {"acceptance_criteria": ["AC1"]},
+        "plan": {"steps": [{"id": 1}]},
+        "patch": "diff", "patch_hash": "h1",
+        "test_report": {"status": "passed", "verdict": "pass"},
+        "review_report": {"decision": "approve_with_known_failures", "verdict": "PASS", "blocking_failures": []},
+    }), encoding="utf-8")
+    opts = inspect_l3_resume_options("chain-known-pass", results_dir=tmp_path)
+    assert opts["recommended_resume"] is None
+    assert opts["resumable_roles"] == ["analyst", "planner", "coder", "tester", "reviewer"]

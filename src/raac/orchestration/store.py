@@ -152,6 +152,7 @@ class OrchestrationArtifacts(Artifacts):
         *,
         force_level: str | None = None,
         enforce_provenance: bool = False,
+        allow_config_changes: bool = False,
     ) -> OrchestrationState:
         existing = self.load_state()
         if existing is not None:
@@ -162,7 +163,7 @@ class OrchestrationArtifacts(Artifacts):
                 )
             if enforce_provenance and (
                 existing.provenance.get("registry_version") != provenance.get("registry_version")
-                or existing.provenance.get("configs") != provenance.get("configs")
+                or (not allow_config_changes and existing.provenance.get("configs") != provenance.get("configs"))
                 or existing.force_level != force_level
             ):
                 raise OrchestrationStateError(
@@ -275,7 +276,12 @@ class OrchestrationArtifacts(Artifacts):
             last = rec.attempts[-1] if rec.attempts else None
             run_id = rec.mas_run_id or (last.mas_run_id if last else None) or "—"
             gate = rec.gate_result if rec.gate_result is not None else (last.gate_result if last else None)
-            gate_info = "PASS" if (gate or {}).get("passed") else ("FAIL" if gate is not None else "—")
+            if gate is None:
+                gate_info = "—"
+            elif gate.get("skipped"):
+                gate_info = "SKIPPED"
+            else:
+                gate_info = "PASS" if gate.get("passed") else "FAIL"
             lines.append(f"| {tid} | {rec.status} | {prof} | {lvl} | {rule} | {run_id} | {gate_info} |")
 
         lines.extend([
