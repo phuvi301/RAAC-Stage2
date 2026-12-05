@@ -576,6 +576,7 @@ Ghi chú tuần 9
 
 # Nhật ký vấn đề và quyết định
 
+- 2026-12-06 | Snapshot bỏ qua bản sao node_modules.pre-tN, .backup, .bak và .old. DevSprout bỏ qua frontend/node_modules.pre-t2 trong Git. | Agent hỗ trợ Tuấn | Snapshot thật lấy được 29 file. 16 test bộ lọc qua. Nhóm Docker workspace có 42 qua, 2 bỏ qua và 1 lỗi ở ca daemon unavailable.
 
 - 2026-12-05 | Thống nhất môi trường Tester/Gate và phân biệt test thử có env riêng bằng matches_contract. Gate đọc hết output, giới hạn phần lưu và giữ chẩn đoán khi lệnh lỗi. DevSprout dùng Asia/Ho_Chi_Minh cho JVM. | Agent hỗ trợ Tuấn | 55 test Gate, runner, resume, executor và đa ngôn ngữ qua. Chạy lại riêng Gate DevSprout T1: Maven 6/6, exit 0, frontend chưa tạo ngoài phạm vi, task passed.
 

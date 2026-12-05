@@ -11,6 +11,7 @@ EXCLUDED_DIRS = {".git", ".hg", ".svn", ".raac", ".venv", "venv", "node_modules"
                  # setuptools downloads setup_requires eggs here while an image is built; never source.
                  ".eggs"}
 SECRET_FILES = {".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519"}
+NODE_MODULES_BACKUP = re.compile(r"node_modules\.(?:pre-t\d+|bak|backup|old)", re.I)
 ENV_TEMPLATE_FILES = {".env.example", ".env.sample", ".env.template"}
 WINDOWS_DEVICES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
                    *(f"lpt{i}" for i in range(1, 10))}
@@ -37,7 +38,8 @@ def excluded_runtime_name(name: str) -> bool:
 
 
 def excluded_directory(name: str) -> bool:
-    return name.lower() in EXCLUDED_DIRS or excluded_runtime_name(name)
+    return (name.lower() in EXCLUDED_DIRS or excluded_runtime_name(name)
+            or NODE_MODULES_BACKUP.fullmatch(name) is not None)
 
 
 def repo_path(name: str, *, allow_root=False) -> str:
@@ -58,6 +60,19 @@ def repo_path(name: str, *, allow_root=False) -> str:
 
 def test_path(name: str) -> bool:
     path = PurePosixPath(name)
-    return (any(part in {"test", "tests", "__tests__", "spec", "specs"} for part in path.parts[:-1])
-            or path.name.startswith("test_") or path.stem.endswith("_test")
-            or ".test." in path.name or ".spec." in path.name)
+    dir_parts = [part.lower() for part in path.parts[:-1]]
+    stem = path.stem
+    stem_lower = stem.lower()
+    return (
+        any(
+            part in {"test", "tests", "__tests__", "spec", "specs"}
+            or part.endswith((".test", ".tests", ".spec", ".specs"))
+            for part in dir_parts
+        )
+        or path.name.startswith("test_")
+        or stem_lower.endswith(("_test", "_spec"))
+        or ".test." in path.name.lower()
+        or ".spec." in path.name.lower()
+        or (len(stem) > 4 and stem.endswith(("Test", "Spec")))
+        or (len(stem) > 5 and stem.endswith("Tests"))
+    )

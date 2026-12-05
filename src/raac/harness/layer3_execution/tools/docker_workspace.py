@@ -15,7 +15,7 @@ from raac.common.errors import WorkspaceIntegrityError
 
 
 from ..environment import EnvironmentManager
-from .paths import EXCLUDED_DIRS, SECRET_FILES, repo_path, test_path
+from .paths import EXCLUDED_DIRS, NODE_MODULES_BACKUP, SECRET_FILES, repo_path, test_path
 from .workspace import WorkspaceTools
 
 # Trusted Python 2.7-compatible helper; no framework or credentials in the image.
@@ -42,6 +42,7 @@ def checked(name):
 def excluded(name):
     lower = name.lower()
     return (lower in request['excluded'] or lower in request['secrets']
+        or re.fullmatch(NODE_MODULES_BACKUP_PATTERN, lower) is not None
         or ((lower == '.env' or lower.startswith('.env.'))
             and lower not in ('.env.example', '.env.sample', '.env.template'))
         or lower.endswith(('.pem','.key'))
@@ -108,7 +109,7 @@ else:
     elif operation == 'delete': os.unlink(path); result = True
     else: raise ValueError('unknown operation')
 print(json.dumps(result))
-'''
+'''.replace("NODE_MODULES_BACKUP_PATTERN", repr(NODE_MODULES_BACKUP.pattern))
 
 
 _CONTAINER_REASONS = ("path escape", "symlink escape", "symlink", "hardlink", "file too large", "snapshot limit",

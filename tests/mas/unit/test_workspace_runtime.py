@@ -29,6 +29,8 @@ RUNTIME_FILES = (
     "xarray/.python-3.9.13/python.exe",
     "xarray/.python-3.8.10-installer.exe",
     "xarray/.python-3.9.13-installer.exe",
+    "xarray/node_modules.pre-t2/@esbuild/esbuild.exe",
+    "xarray/node_modules.backup/pkg/index.js",
 )
 
 
@@ -74,6 +76,7 @@ def test_runtime_excluded_before_and_after_environment_setup(project, relative):
 @pytest.mark.parametrize("relative", (
     "xarray/.python-tools/helper.py", "xarray/.venv_config/settings.py",
     "xarray/.venv39_notes.py", "xarray/python39/helper.py", "xarray/venv_helpers.py",
+    "xarray/node_modules.helpers/source.js",
 ))
 def test_similarly_named_source_is_preserved(project, relative):
     source = project / "repo" / relative
