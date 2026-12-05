@@ -12,6 +12,14 @@ Ground rules (the framework checks them by code):
   task only that context; do not list them.
 
 How to split the work:
+- Assign every runtime_contract.env_vars key in `env_examples` to the task that first introduces or consumes it.
+  Map the name to its actual sample path (.env.example, .env.sample or .env.template, including package paths).
+  Also update that example when a later task changes a variable's meaning or default.
+- Assign each independently started component in `startup_guides` to the task that first makes it runnable.
+  Use the component names from runtime_contract.runnable_components and a package guide or shared README path.
+  Include working directory, prerequisites, install, configuration, startup command and an observable readiness check.
+  Verify by following the guide from a clean setup with safe example values and record the outcome;
+  if a later task changes these steps, update and recheck the guide in that task.
 - Use the fewest tasks such that each one is a coherent slice that one agent session can implement and test on its
   own. A small project can be one or two tasks. Do not create a task only to set up the project, write
   documentation or "harden" things: project setup belongs to the first task that needs it, and README or
@@ -32,17 +40,22 @@ How to split the work:
 - Split acceptance criteria cleanly across paired backend and frontend tasks: keep the hard rule that every `automated`
   AC belongs to **exactly one** task. Assign server/API/data/auth/business-rule ACs to the backend task and assign
   UI/screen/form/navigation/display ACs to the corresponding frontend task, noting cross-layer API expectations in
-  `integration_notes`. When all automated ACs of a feature belong to the backend task and no UI-specific AC exists in
-  `ba_spec`, the corresponding frontend task may use `acceptance_criteria_ids: []` and must state its paired backend
-  task, UI flows and automated UI tests clearly in `goal`, `integration_notes` and `verification_scope`.
+  `integration_notes`. In particular, any AC whose behavior depends on server-side search, ranking, suggestion,
+  validation, concurrency, persistence or security rules belongs to the **backend** task (even if a user ultimately
+  views the result on screen); never assign a server-algorithm AC to a frontend-only task. When all automated ACs of a
+  feature belong to the backend task and no UI-specific AC exists in `ba_spec`, the corresponding frontend task may use
+  `acceptance_criteria_ids: []` and must state its paired backend task, UI flows and automated UI tests clearly in
+  `goal`, `integration_notes` and `verification_scope`.
 - For each task write the `goal`, the contracts it must respect (`api_contract_ids`, `data_model_ids`,
   `constraint_ids`, `nfr_ids` it must satisfy), the relative `target_paths` it will touch (including its own test
   files and the manifest or config it needs to run them), and the `verification_scope`: how its own acceptance
   criteria are tested automatically, plus regression of earlier tasks. Do not restate NFRs or manual checks there.
-- For web frontend tasks, put the chosen UI kit setup, theme and shared layout/primitives in the first frontend task
-  (paired with the first backend task it consumes), attach the UI/visual `CON-n` to every frontend task, and include any
-  shared stylesheet or UI primitive path in subsequent frontend tasks' `target_paths` when pages need to extend it so no
-  screen is left unstyled.
+- For web frontend tasks, put the chosen UI kit setup, theme, shared layout/primitives, and shared API/HTTP client in
+  the first frontend task (paired with the first backend task it consumes); ensure the shared API client supports all
+  HTTP methods (including `PATCH`, `PUT`, `DELETE`) and auth/CSRF rules required across all frontend `api_contracts`.
+  Attach the UI/visual `CON-n` to every frontend task, and include shared stylesheet, UI primitive, and shared API
+  client paths in subsequent frontend tasks' `target_paths` whenever pages need to extend them so no screen is left
+  unstyled or blocked on out-of-scope shared frontend helpers.
 - A requirement about tests or documentation as a whole (e.g. "add tests", "write a README") does not move test
   writing out of the feature tasks: every task tests its own criteria; the last task keeps only what is left. `kind` is only a label (bootstrap, feature,
   integration, hardening). Do not list internal functions or code diffs.

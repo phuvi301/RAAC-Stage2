@@ -20,7 +20,7 @@ import yaml
 from . import contracts
 
 PROJECT = Path(__file__).resolve().parents[3]  # gốc RAAC: configs/, registry/, results/
-APPROVAL_TOOLS = frozenset({"run_command", "run_commands", "run_tests", "configure_environment", "provision_environment"})
+APPROVAL_TOOLS = frozenset({"run_command", "run_commands", "run_tests"})
 
 
 @dataclass

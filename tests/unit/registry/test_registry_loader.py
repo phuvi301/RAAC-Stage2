@@ -196,8 +196,8 @@ def test_core_micro_prompts_are_deduplicated_and_macro_aware():
 
 def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     registry = load_registry(REAL_REGISTRY)
-    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v9"
-    assert registry.get_role("project_manager").prompt_version == "pre-executor-v9"
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v12"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v11"
 
     sa_prompt = " ".join(registry.prompts["solution_architect"].split())
     assert "Separate frontend UI and backend system packages" in sa_prompt
@@ -209,3 +209,23 @@ def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     assert "never mix backend implementation and frontend UI implementation in the same task" in pm_prompt
     assert "Pair each frontend task with its corresponding backend task(s)" in pm_prompt
     assert "every `automated` AC belongs to **exactly one** task" in pm_prompt
+    assert "never assign a server-algorithm AC to a frontend-only task" in pm_prompt
+    assert "shared API/HTTP client" in pm_prompt
+    assert "`PATCH`, `PUT`, `DELETE`" in pm_prompt
+    assert "shared API client paths in subsequent frontend tasks' `target_paths`" in pm_prompt
+
+
+def test_pre_executor_clarifier_and_ba_restored_without_assumptions():
+    registry = load_registry(REAL_REGISTRY)
+    assert registry.get_role("clarifier").prompt_version == "pre-executor-v8"
+    assert registry.get_role("business_analyst").prompt_version == "pre-executor-v9"
+
+    clarifier_prompt = " ".join(registry.prompts["clarifier"].split())
+    assert "user flows, functional requirements and acceptance criteria" in clarifier_prompt
+    assert "Do not suggest features" not in clarifier_prompt
+
+    ba_prompt = " ".join(registry.prompts["business_analyst"].split())
+    assert "`user_flows`" in ba_prompt and "`key_entities`" in ba_prompt and "`success_criteria`" in ba_prompt
+    assert "One place per fact" in ba_prompt
+    assert "assumptions" not in ba_prompt.lower()
+    assert "`business_rules`" not in ba_prompt and "`edge_cases`" not in ba_prompt

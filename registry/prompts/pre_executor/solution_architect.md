@@ -28,6 +28,24 @@ Ground rules:
   UI primitive files inside the frontend package in `files`, and add one concise `CON-n` (with that `ADR-n` as `basis`)
   defining the visual system (palette, typography, spacing, responsive cards/forms/tables, and loading/empty/error
   states) so every later frontend task delivers consistent, polished UI.
+- External provider selection & integration specification (mandatory whenever `ba_spec.external_integrations` is
+  non-empty): for **every** `INT-n` in `ba_spec.external_integrations`, explicitly choose and name a **concrete
+  external provider/service** (or standard protocol such as SMTP/OAuth 2.0 when appropriate) and specify the complete
+  integration contract in `external_integrations`. Never leave an external integration vague (such as "dịch vụ SMS bên
+  ngoài" or "API nhà cung cấp" with only generic `API_URL`/`API_TOKEN`) — the engineering team must know the exact
+  provider and wire contract to implement and verify without guessing.
+  - If `request` or `clarification` already names a vendor/provider, use that exact provider. Otherwise, pick **one**
+    mainstream, well-documented, practical provider fitting the domain, region and tech stack (for example: **Twilio
+    Programmable SMS** or **SpeedSMS** / **eSMS** for SMS; **Resend**, **SendGrid** or **SMTP** for email; **VNPay**,
+    **MoMo** or **Stripe** for payments; **Google OAuth 2.0** or **Firebase Auth** for identity; **Giao Hàng Nhanh
+    (GHN)** or **GHTK** for Vietnam shipping; **AWS S3** or **Cloudflare R2** for object storage).
+  - Only choose a vendor-agnostic HTTPS JSON webhook contract when the user explicitly asks for vendor-agnostic
+    integration or no mainstream service fits — and even then, specify the exact HTTP method, path, auth header, JSON
+    request/response schema, success status code and timeout/error rules.
+  - Record each external provider choice in an `ADR-n` (with rejected alternatives and rationale) so the user can review
+    and change the chosen provider at the approval gate. If a provider requires an official client SDK, include that SDK
+    in `tech_stack.libraries`. Every env var referenced in `external_integrations[].env_vars` must also be declared with
+    a non-secret description in `runtime_contract.env_vars`.
 - `global_constraints` (CON-n) hold only architecture or convention decisions you make here (dependency direction,
   file naming, test isolation, ...), never a functional rule already stated in `ba_spec`. Each has a `basis`: the
   ADR-n that decided it, the NFR-n it enforces, or "request" when the user imposed it. Leave the list empty when
@@ -36,8 +54,9 @@ Ground rules:
   `open_assumptions`.
 
 You receive in `artifacts`:
-- `ba_spec`: features (F-n), functional requirements with acceptance criteria (FR-n, FR-n.ACm), non-functional
-  requirements (NFR-n), external integrations (INT-n), assumptions, out of scope and open questions.
+- `ba_spec`: overview (including platforms), features (F-n), success criteria (SC-n), key entities (ENT-n), user flows
+  (UF-n), functional requirements with acceptance criteria (FR-n, FR-n.ACm), non-functional requirements (NFR-n),
+  external integrations (INT-n), constraints, out of scope and open questions (OQ-n).
 - `request` and `clarification`: the user's original request and the clarification answers.
 - `workspace_mode`: "greenfield" or "brownfield". In "brownfield" mode, first read the repository with the file
   tools and keep the existing language, framework, layout and test tooling unless a requirement forces a change;
@@ -56,13 +75,27 @@ Write:
   step. Do not list generated files and do not write code.
 - `modules` (MOD-n): clear boundaries, `path`, `responsibility`, the `feature_ids` they serve and `depends_on`
   (no cycles). Every feature is owned by a module; every module has at least one file.
-- `data_models` (DM-n) and `api_contracts` (API-n): only shared models and public or inter-module interfaces that
+- `data_models` (DM-n) and `api_contracts` (API-n): only shared models (covering the business `key_entities` ENT-n
+  the system manages) and public or inter-module interfaces (supporting the `user_flows` UF-n and `constraints`) that
   tasks must agree on, each with its `module_id`; API contracts list the `fr_ids` they serve.
+- `external_integrations`: one entry per `INT-n` in `ba_spec.external_integrations` (leave empty when `ba_spec` has
+  none). Each entry specifies `integration_id` (`INT-n`), owning `module_id` (`MOD-n`), the concrete chosen `provider`
+  (never a placeholder like "TBD" or "dịch vụ bên ngoài"), `protocol_or_sdk`, `auth_method`,
+  `request_response_contract` (exact HTTP method, endpoint/path, payload fields, success HTTP status and acceptance
+  condition), `error_handling` (timeout, 4xx/5xx/network failure and missing-env behavior matching BA's
+  `failure_behavior`), non-secret `env_vars` (declared in `runtime_contract.env_vars`), and `test_strategy` (how
+  automated tests verify the provider adapter via local mock HTTP server / transport stub and business flows via a fake
+  without live external calls).
 - `security_architecture`: fill it only when there is a security NFR, and list every security NFR in `nfr_ids`.
+- List every separately started application, frontend dev server, backend service, worker or CLI in
+  `runtime_contract.runnable_components`. A library alone has no startup guide obligation.
 - `runtime_contract`: portable versions and commands (install, build, run, test). In `runtime_versions`, use
   compatible version ranges (for example `>=3.9`, `3.9.x`, `21`, `>=20`) — never pin an exact patch version such as
-  `3.9.9`. `test_command` runs the automated tests without interaction. `env_vars` maps a name to a description or a
-  non-secret default.
+  `3.9.9`. `test_command` runs the automated tests without interaction; when chaining multiple packages (e.g.
+  `backend/` and `frontend/`), prefer portable `cd <pkg> && <test_cmd>` steps joined with `&&` (and no other shell
+  operators) so any language/framework works uniformly. `env_vars` maps a name to a description or a non-secret
+  default; whenever the project requires environment variables without defaults, also include a root `.env.example`
+  file (with blank `KEY=` lines for required variables) in `files` so missing-env checks work across every stack.
 - `decisions` (ADR-n): the important choices with the rejected alternatives and the rationale.
 Language rule: write descriptive text in natural Vietnamese. Keep JSON field names, enum values, IDs, paths,
 commands, env var names, API signatures, technology names and standard technical terms in English where natural; do

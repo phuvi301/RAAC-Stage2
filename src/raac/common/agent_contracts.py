@@ -18,6 +18,7 @@ from pydantic import (
 from raac.registry.output_formats import validate_unified_diff
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+OptionalText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class StructuredOutput(BaseModel):
@@ -153,7 +154,7 @@ class PlanStep(StructuredOutput):
         default_factory=list,
         description="Acceptance Criteria IDs from artifacts.ac_catalog satisfied or verified by this step"
     )
-    verification: Text = Field(
+    verification: OptionalText = Field(
         default="",
         description="Concrete check or command output confirming this step succeeded"
     )
@@ -170,7 +171,7 @@ class TestStrategy(StructuredOutput):
         default=".",
         description="Working directory (cwd) for running tests and build commands"
     )
-    unit_and_integration_scope: Text = Field(
+    unit_and_integration_scope: OptionalText = Field(
         default="",
         description="How core services, data models, and component boundaries are unit/integration tested"
     )
@@ -281,7 +282,7 @@ class DeveloperOutput(StructuredOutput):
     )
 
     # 2. Execution & Operational Handoff (Crucial for Tester)
-    entrypoint: Text = Field(
+    entrypoint: OptionalText = Field(
         default="",
         description="Primary application or module entrypoint path/target verified in the workspace"
     )

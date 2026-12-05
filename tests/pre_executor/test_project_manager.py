@@ -23,6 +23,7 @@ from pe_helpers import (
 from raac.pre_executor import cli, gate
 from raac.pre_executor.artifacts import Artifacts
 from raac.pre_executor.config import PreExecutorConfig
+from raac.pre_executor.contracts import ProjectManagerOutput
 from raac.pre_executor.flows import project_manager, solution_architect
 from raac.pre_executor.flows.base import FlowError
 
@@ -106,6 +107,27 @@ def _extra_task(**fields):
     return [*pm_tasks(), task("T5", deps=["T1"], **fields)]
 
 
+def test_missing_setup_owners_and_task_handoff():
+    from raac.orchestration.context import macro_acceptance_criteria
+
+    architecture = sa_output()
+    architecture["runtime_contract"]["env_vars"]["PUBLIC_BASE_URL"] = "Frontend URL for generated QR links"
+    architecture["runtime_contract"]["runnable_components"] = ["frontend"]
+    check = project_manager.check_against(BA_SPEC, architecture)
+    output = ProjectManagerOutput.model_validate(pm_output())
+    assert any("PUBLIC_BASE_URL" in error for error in check(output))
+    assert any("frontend" in error for error in check(output))
+    output.tasks[0].startup_guides["frontend"] = "frontend/README.md"
+    output.tasks[2].env_examples["PUBLIC_BASE_URL"] = ".env.example"
+    assert check(output) == []
+    plan = project_manager.hydrate(output.model_dump(), BA_SPEC, architecture, "greenfield")
+    frontend, _, backend, _ = plan["tasks"]
+    assert "frontend/README.md" in frontend["target_paths"]
+    assert ".env.example" in backend["target_paths"]
+    assert any("clean setup" in ac["description"] for ac in macro_acceptance_criteria(frontend, plan))
+    assert any("PUBLIC_BASE_URL" in ac["description"] for ac in macro_acceptance_criteria(backend, plan))
+
+
 @pytest.mark.parametrize("bad, problem", [
     (pm_output([*pm_tasks(), task("T2", deps=["T1"], title="Khác")]), "duplicate task id T2"),
     (pm_output(_extra_task(title="task t2")), "duplicate task title task t2"),
@@ -155,12 +177,14 @@ def test_one_task_for_a_whole_project_is_fine(tmp_path):
     everything = task("T1", acceptance_criteria_ids=["FR-1.AC1", "FR-1.AC2", "FR-2.AC1", "FR-3.AC1", "FR-4.AC1"],
                       nfr_ids=["NFR-2"], module_ids=["MOD-1", "MOD-2", "MOD-3"])
     runtime = FakeRuntime(pm_output([everything]))
+    everything["env_examples"] = {name: ".env.example" for name in sa_output()["runtime_contract"]["env_vars"]}
     run(project_manager.run(ready(tmp_path), runtime, CONFIG))
     assert len(runtime.requests) == 1
 
 
 def test_no_bootstrap_task_is_required(tmp_path):
     items = pm_tasks()[1:]
+    items[0]["env_examples"] = {"SHOP_DB": ".env.example"}
     items[0]["depends_on"], items[0]["module_ids"] = [], ["MOD-1", "MOD-2"]
     runtime = FakeRuntime(pm_output(items))
     run(project_manager.run(ready(tmp_path), runtime, CONFIG))
@@ -201,23 +225,29 @@ def test_tasks_json_is_hydrated_by_code(tmp_path):
     frs = BA_SPEC["functional_requirements"]
     assert t2["features"] == [BA_SPEC["features"][0]]
     assert t2["functional_requirements"] == [frs[0], {**frs[1], "acceptance_criteria": frs[1]["acceptance_criteria"][:1]}]
+    assert t2["user_flows"] == BA_SPEC["user_flows"]
     assert t2["manual_checks"] == [frs[1]["acceptance_criteria"][1]]
     assert t2["non_functional_requirements"] == []
     assert t2["modules"] == [sa_data["modules"][1]] and t2["api_contracts"] == [sa_data["api_contracts"][0]]
     assert t2["data_models"] == []
     assert t2["global_constraints"] == [sa_data["global_constraints"][0]]  # chỉ CON architecture dùng chung
     assert t2["security_architecture"] is None
-    assert t2["relevant_assumptions"] == ["giao hàng toàn quốc", "giới hạn 10 món áp dụng mỗi giỏ"]
+    assert t2["constraints"] == BA_SPEC["constraints"]
+    assert t2["relevant_assumptions"] == ["giới hạn 10 món áp dụng mỗi giỏ"]
     assert t2["relevant_open_questions"] == ["có voucher?"]  # OQ-2 toàn cục; OQ-1 chỉ thuộc F-3
     assert t2["external_integrations"] == []  # INT-1 chỉ thuộc F-2
+    assert t2["external_integration_specs"] == []
     for removed in ("business_rules", "edge_cases", "related_features"):
         assert removed not in t2
 
     t3 = data["tasks"][2]["context_slice"]
     assert t3["external_integrations"] == BA_SPEC["external_integrations"]
-    assert t3["relevant_assumptions"] == ["giao hàng toàn quốc"] and t3["security_architecture"] is None
+    assert t3["external_integration_specs"] == sa_data["external_integrations"]
+    assert t3["user_flows"] == BA_SPEC["user_flows"]
+    assert t3["relevant_assumptions"] == [] and t3["security_architecture"] is None
     t4 = data["tasks"][3]["context_slice"]
-    assert t4["relevant_assumptions"] == ["giao hàng toàn quốc", "admin là nhân viên nội bộ"]
+    assert t4["user_flows"] == []
+    assert t4["relevant_assumptions"] == []
     assert t4["relevant_open_questions"] == ["admin có cần xuất báo cáo?", "có voucher?"]
     assert t4["security_architecture"] == sa_data["security_architecture"]
     assert t4["global_constraints"] == [sa_data["global_constraints"][0], sa_data["global_constraints"][1]]
@@ -225,6 +255,20 @@ def test_tasks_json_is_hydrated_by_code(tmp_path):
     t1 = data["tasks"][0]["context_slice"]
     assert t1["global_constraints"] == [sa_data["global_constraints"][0], sa_data["global_constraints"][2]]
     assert t1["features"] == [] and t1["functional_requirements"] == [] and t1["manual_checks"] == []
+    assert t1["user_flows"] == []
+
+
+def test_shared_migration_receives_models_from_other_modules():
+    migration = "backend/src/main/resources/db/migration/V1__schema.sql"
+    architecture = sa_output()
+    architecture["files"].append({"path": migration})
+    tasks = tasks_with(0, target_paths=[migration])
+    output = ProjectManagerOutput.model_validate(pm_output(tasks=tasks))
+
+    data = project_manager.hydrate(output.model_dump(), BA_SPEC, architecture, "greenfield")
+
+    assert data["tasks"][0]["context_slice"]["data_models"] == architecture["data_models"]
+    assert data["tasks"][1]["context_slice"]["data_models"] == []
 
 
 def test_nfrs_reach_a_task_only_through_its_nfr_ids(tmp_path):
@@ -242,20 +286,22 @@ def test_nfrs_reach_a_task_only_through_its_nfr_ids(tmp_path):
 
 def test_old_ba_spec_without_feature_scopes_still_slices(tmp_path):
     spec = deepcopy(BA_SPEC)
-    spec["assumptions"] = [{"text": "giao hàng toàn quốc"}]
     spec["open_questions"] = ["có voucher?"]  # dạng chuỗi của workspace cũ
     for nfr in spec["non_functional_requirements"]:
         nfr.pop("feature_ids")
     spec.pop("external_integrations")
-    artifacts = ready(tmp_path, spec)
+    spec.pop("user_flows")
+    spec.pop("constraints")
+    artifacts = ready(tmp_path, spec, sa_output(external_integrations=[]))
     run(project_manager.run(artifacts, FakeRuntime(pm_output()), CONFIG))
     t2 = artifacts.read_json("tasks.json")["tasks"][1]["context_slice"]
     assert t2["relevant_open_questions"] == ["có voucher?"] and t2["external_integrations"] == []
-    assert t2["relevant_assumptions"][0] == "giao hàng toàn quốc"
+    assert t2["external_integration_specs"] == [] and t2["user_flows"] == [] and t2["constraints"] == []
+    assert t2["relevant_assumptions"] == ["giới hạn 10 món áp dụng mỗi giỏ"]
 
 
 def test_execution_order_is_reproducible_when_the_model_shuffles_tasks(tmp_path):
-    branching = [task("T1", "bootstrap"),
+    branching = [task("T1", "bootstrap", env_examples={name: ".env.example" for name in sa_output()["runtime_contract"]["env_vars"]}),
                  task("T10", deps=["T1"], acceptance_criteria_ids=["FR-4.AC1"], nfr_ids=["NFR-2"], module_ids=["MOD-3"]),
                  task("T3", deps=["T1"], acceptance_criteria_ids=["FR-3.AC1"], module_ids=["MOD-3"]),
                  task("T2", deps=["T1"], module_ids=["MOD-2"],

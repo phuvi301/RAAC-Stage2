@@ -229,8 +229,11 @@ class ChainNodes:
         output = output.output
         inherited = state["work"]["acceptance_criteria"]
         if inherited:
-            # Inherited criteria are the contract: replace whatever the Analyst wrote, never add or drop.
-            output = {**output, "acceptance_criteria": [item["description"] for item in inherited]}
+            descriptions = [item["description"] for item in inherited]
+            # A task with only setup obligations still needs Analyst-derived functional acceptance criteria.
+            if all(item["id"].startswith("AC-SETUP-") for item in inherited):
+                descriptions = list(dict.fromkeys([*output["acceptance_criteria"], *descriptions]))
+            output = {**output, "acceptance_criteria": descriptions}
         inherited_constraints = state["work"]["constraints"]
         if inherited_constraints:
             # The spec contract renamed constraints to non_functional_requirements; accept either.

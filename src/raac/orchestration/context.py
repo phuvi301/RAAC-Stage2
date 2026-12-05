@@ -174,13 +174,56 @@ def required_env_section(env_check: dict[str, Any] | None) -> list[str]:
             *[f"- `{name}`: " + ("đã có" if name in provided else "CHƯA CÓ") for name in env_check["required"]]]
 
 
-def macro_acceptance_criteria(task: dict[str, Any]) -> list[dict[str, str]]:
+def _verification_scopes(task: dict[str, Any]) -> tuple[str, str]:
+    local = task.get("verification_scope") or ""
+    retry = task.get("retry_verification") or ""
+    if task.get("prerequisite_for"):
+        # Older Reviewer proposals embedded the downstream check at the end of the same field.
+        match = re.search(r"(?:^|(?<=[.!?])\s+)(?:on retry of the [\w -]+ task|on the [\w -]+ task retry)\s*,", local, re.I)
+        if match:
+            legacy_retry = local[match.start():].strip()
+            local = local[:match.start()].strip()
+            retry = " ".join(dict.fromkeys(filter(None, [legacy_retry, retry])))
+    return local, retry
+
+
+def _retry_checks(task: dict[str, Any], tasks_data: dict[str, Any]) -> dict[str, str]:
+    return {
+        item["id"]: check for item in tasks_data.get("tasks", [])
+        if item.get("prerequisite_for") == task["id"] and (check := _verification_scopes(item)[1])
+    }
+
+
+def _setup_checks(task: dict[str, Any]) -> list[str]:
+    checks = [
+        f"Verify {path} documents {name}, its purpose and a safe example or placeholder consistent with "
+        "the implemented configuration. Keep real credentials out of the example."
+        for name, path in task.get("env_examples", {}).items()
+    ]
+    for component, guide in task.get("startup_guides", {}).items():
+        checks.append(
+            f"Follow {guide} for {component} from a clean setup using the documented prerequisites, directory, "
+            "installation, configuration and start command. Report the observed readiness check and stop the test "
+            "process afterwards. Record any unavailable external dependency and the unverified step."
+        )
+    return checks
+
+
+def macro_acceptance_criteria(task: dict[str, Any], tasks_data: dict[str, Any] | None = None) -> list[dict[str, str]]:
     """AC automated mà Macro giao cho task (đúng id FR-n.ACm), dùng làm ac_catalog cố định của tầng Micro."""
     criteria = []
     for fr in (task.get("context_slice") or {}).get("functional_requirements") or []:
         for ac in fr.get("acceptance_criteria") or []:
             criteria.append({"id": ac["id"], "description": f"{fr.get('description', '')} Cho {ac.get('given', '')}, "
                                                              f"khi {ac.get('when', '')}, thì {ac.get('then', '')}"})
+    if task.get("prerequisite_for"):
+        local, _ = _verification_scopes(task)
+        criteria.append({"id": "AC-LOCAL", "description": local or task["goal"]})
+    if criteria and tasks_data:
+        for source, check in _retry_checks(task, tasks_data).items():
+            criteria.append({"id": f"AC-RETRY-{source}", "description": check})
+    for index, check in enumerate(_setup_checks(task), 1):
+        criteria.append({"id": f"AC-SETUP-{index}", "description": check})
     return criteria
 
 
@@ -238,6 +281,19 @@ def build_micro_prompt(
         "```json",
         _dump_json(immutable_contract),
         "```",
+        "",
+        f"# Task {task['id']}: {task.get('title', '')}",
+        f"- Kind: `{task.get('kind', '')}`",
+        f"- Goal: {task.get('goal', '')}",
+        f"- Depends on: {', '.join(task.get('depends_on') or []) or '(none)'}",
+        f"- Target paths: {', '.join(task.get('target_paths') or []) or '(none)'}",
+        f"- Verification scope: {_verification_scopes(task)[0]}",
+        *[f"- Required setup acceptance criterion: {check}" for check in _setup_checks(task)],
+        *([f"- This prerequisite unblocks {task['prerequisite_for']}. Its acceptance covers the local fix only."]
+          if task.get("prerequisite_for") else []),
+        *[f"- Required verification on this retry after {source}: {check}"
+          for source, check in _retry_checks(task, tasks_data).items()],
+        f"- Integration notes: {task.get('integration_notes', '') or '(none)'}",
         "",
         "## Scoped Requirements & Acceptance Criteria",
         ("Only functional_requirements with their acceptance criteria (plus Goal and Verification scope) are "

@@ -2,7 +2,7 @@ id: solution_architect
 role: SolutionArchitect
 group: pre_executor
 prompt: prompts/pre_executor/solution_architect.md
-prompt_version: pre-executor-v9
+prompt_version: pre-executor-v12
 tools:
   - list_files
   - read_file
