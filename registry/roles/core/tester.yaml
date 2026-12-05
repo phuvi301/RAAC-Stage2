@@ -10,7 +10,9 @@ tools:
   - read_files
   - search_repo
   - edit_file
+  - edit_files
   - replace_text
+  - replace_texts
   - delete_file
   - run_tests
   - run_command

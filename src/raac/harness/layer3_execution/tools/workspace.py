@@ -23,13 +23,67 @@ from .paths import excluded_directory, excluded_runtime_name, repo_path, test_pa
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
+def _compile_glob(pattern: str) -> tuple[re.Pattern[str], bool]:
+    """Biên dịch glob POSIX (`*`, `?`, `[...]`, `**`) thành regex tương thích Python 3.11+."""
+    if not isinstance(pattern, str):
+        raise ValueError("Invalid glob pattern")
+    cleaned = pattern.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned or len(cleaned) > 256 or cleaned.startswith("/") or "\0" in cleaned:
+        raise ValueError("Invalid glob pattern")
+    if ".." in cleaned.split("/"):
+        raise ValueError("Invalid glob pattern")
+    match_path = "/" in cleaned
+    out: list[str] = ["^"]
+    i, n = 0, len(cleaned)
+    while i < n:
+        if cleaned[i:i + 3] == "**/":
+            out.append("(?:.+/)?")
+            i += 3
+        elif cleaned[i:i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif cleaned[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif cleaned[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif cleaned[i] == "[":
+            end = i + 1
+            if end < n and cleaned[end] in {"!", "^"}:
+                end += 1
+            if end < n and cleaned[end] == "]":
+                end += 1
+            while end < n and cleaned[end] != "]":
+                end += 1
+            if end >= n:
+                out.append(re.escape("["))
+                i += 1
+            else:
+                body = cleaned[i + 1:end]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                body = body.replace("\\", "\\\\")
+                out.append(f"[{body}]")
+                i = end + 1
+        else:
+            out.append(re.escape(cleaned[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out)), match_path
+
+
 class EditConflictError(ValueError):
     """Exact-match edit rejected before writing; the caller must re-read."""
 
-    def __init__(self, actual, expected):
+    def __init__(self, actual, expected, *, edit_index: int | None = None):
         self.actual = actual
         self.expected = expected
-        super().__init__("Text match count differs from expected_occurrences")
+        self.edit_index = edit_index
+        suffix = f" at edits[{edit_index}]" if edit_index is not None else ""
+        super().__init__(f"Text match count differs from expected_occurrences{suffix}")
 
 
 class WorkspaceTools:
@@ -447,19 +501,34 @@ class WorkspaceTools:
             dirs[:] = kept
         return candidates
 
-    # Liệt kê đường dẫn và dung lượng các file trong repo; hỗ trợ chọn thư mục, đệ quy, giới hạn kết quả.
-    def list_files(self, path=".", recursive=True, limit=200):
+    # Liệt kê đường dẫn và dung lượng các file trong repo; hỗ trợ chọn thư mục, đệ quy, lọc glob `pattern`, giới hạn kết quả.
+    def list_files(self, path=".", recursive=True, limit=200, pattern=None):
         parent = self._path(path, allow_root=True)
         if not parent.is_dir():
             raise ValueError("Not a repository directory")
+        matcher = _compile_glob(pattern) if pattern is not None else None
         prefix = "" if path == "." else repo_path(path) + "/"
         entries = []
         # Shallow files first: a truncated listing must still show the repository root (setup.py, tox.ini...).
         for name, data in sorted(self._snapshot().items(), key=lambda item: (item[0].count("/"), item[0])):
-            if not name.startswith(prefix) or (not recursive and "/" in name[len(prefix):]):
+            if not name.startswith(prefix):
                 continue
+            rel = name[len(prefix):]
+            if not recursive and "/" in rel:
+                continue
+            if matcher is not None:
+                regex, match_path = matcher
+                if match_path:
+                    if not (regex.match(rel) or (prefix and regex.match(name))):
+                        continue
+                else:
+                    if not regex.match(rel.rsplit("/", 1)[-1]):
+                        continue
             entries.append({"path": name, "bytes": len(data)})
-        return {"files": entries[:limit], "total": len(entries), "truncated": len(entries) > limit}
+        result = {"files": entries[:limit], "total": len(entries), "truncated": len(entries) > limit}
+        if pattern is not None:
+            result["pattern"] = pattern
+        return result
 
     # Đọc nội dung file hoặc một khoảng dòng.
     # Start_line/end_line dùng số dòng từ 1; end_line=None nghĩa là tới hết file.
@@ -567,24 +636,55 @@ class WorkspaceTools:
         # Observation trả tên file và hash nội dung vừa ghi, không trả lại toàn bộ code.
         return {"path": name, "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest()}
 
-    def replace_text(self, *, role, path, old_text, new_text, expected_occurrences=1):
-        """Sửa vùng văn bản khớp chính xác, giữ quyền role và phần còn lại của file."""
+    def replace_text(self, *, role, path, old_text=None, new_text=None, expected_occurrences=1, edits=None):
+        """Sửa 1 hoặc nhiều vùng văn bản khớp chính xác trong cùng một file (atomic theo từng file)."""
         name = repo_path(path)
         target = self._path(name)
         self._can_write(role, name)
         # File test có tên riêng được phép sửa nếu chính Tester đã tạo trước đó.
         if role == "Tester" and name not in self.tester_paths and not test_path(name):
             raise PermissionError("Tester can replace text only in test files")
-        if not old_text or type(expected_occurrences) is not int or not 1 <= expected_occurrences <= 100:
-            raise ValueError("Specify nonempty old_text and a positive exact match count")
+        if edits is not None:
+            if old_text is not None or new_text is not None:
+                raise ValueError("Provide either edits or old_text/new_text, not both")
+            if not isinstance(edits, list) or not edits or len(edits) > 20:
+                raise ValueError("edits must contain 1..20 edit entries")
+            edit_list = []
+            for item in edits:
+                if not isinstance(item, dict):
+                    raise ValueError("Each edit must be an object with old_text and new_text")
+                o_text = item.get("old_text")
+                n_text = item.get("new_text")
+                exp = item.get("expected_occurrences", 1)
+                if not isinstance(o_text, str) or not o_text or not isinstance(n_text, str):
+                    raise ValueError("Each edit requires nonempty old_text and string new_text")
+                if type(exp) is not int or not 1 <= exp <= 100:
+                    raise ValueError("expected_occurrences must be an integer in 1..100")
+                edit_list.append((o_text, n_text, exp))
+        else:
+            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str) or type(expected_occurrences) is not int or not 1 <= expected_occurrences <= 100:
+                raise ValueError("Specify nonempty old_text and a positive exact match count")
+            edit_list = [(old_text, new_text, expected_occurrences)]
+
         before = self._read(target)
-        actual = before.count(old_text)
-        if actual != expected_occurrences:
-            raise EditConflictError(actual, expected_occurrences)
-        after = before.replace(old_text, new_text)
-        result = self.edit_file(role=role, path=name, content=after)
-        return {**result, "replacements": actual,
-                "before_sha256": hashlib.sha256(before.encode("utf-8")).hexdigest()}
+        working = before
+        total_replacements = 0
+        multi = edits is not None
+        for idx, (o_text, n_text, exp) in enumerate(edit_list):
+            actual = working.count(o_text)
+            if actual != exp:
+                raise EditConflictError(actual, exp, edit_index=idx if multi else None)
+            working = working.replace(o_text, n_text)
+            total_replacements += actual
+        result = self.edit_file(role=role, path=name, content=working)
+        payload = {
+            **result,
+            "replacements": total_replacements,
+            "before_sha256": hashlib.sha256(before.encode("utf-8")).hexdigest(),
+        }
+        if multi:
+            payload["edits_applied"] = len(edit_list)
+        return payload
 
     # Xóa một file cụ thể sau khi kiểm tra quyền.
     def delete_file(self, *, role: str, path: str):
@@ -665,7 +765,7 @@ class WorkspaceTools:
         command, report_path = normalize_pytest_report(command, report_path)
         contract = getattr(self, "contract_test_spec", None)
         spec = ({"command": command, "cwd": cwd or ".", "env": env or {}, "report_path": report_path}
-                if command is not None else self.test_spec)
+                if command is not None else (contract or self.test_spec))
         if spec is None:
             return {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
                     "summary": "Inspect repo and select run_tests(command=[...], cwd=...). No test command was selected."}

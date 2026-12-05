@@ -32,7 +32,7 @@ from raac.harness.layer2_core.context_manager import (
     compact_transcript_message,
     prepare_messages,
 )
-from raac.harness.layer2_core.context_metrics import request_metrics
+from raac.harness.layer2_core.context_metrics import estimate_tokens, request_metrics
 from raac.harness.layer2_core.memory.short_term import (
     ShortTermMemory,
     ShortTermMemoryPolicy,
@@ -88,6 +88,18 @@ class AgentRunner:
 
     def _model_ref(self, role_spec) -> str:
         return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
+
+    def _excluded_tools(self, role) -> set[str]:
+        # Chỉ cấp update_memory khi bật context compaction (và memory_policy đang bật).
+        if not (self.context_policy.enabled and self.memory_policy.enabled):
+            return {"update_memory"}
+        return set()
+
+    def _model_name(self, role_spec) -> str | None:
+        try:
+            return self.client.config.resolve_model(self._model_ref(role_spec)).model
+        except ValueError:
+            return None
 
     def role_timeout(self, name, default):
         timeout = self.registry.get(name).spec.timeout_seconds
@@ -166,9 +178,10 @@ class AgentRunner:
             )
             for msg in history
         ]
+        model_name = self._model_name(self.registry.get(role_name).spec) if role_name in self.registry.roles or any(r.role == role_name for r in self.registry.roles.values()) else None
         kept, used = [], 0
         for message in reversed(compacted):
-            size = len(json.dumps(message, ensure_ascii=False)) // 4 + 1
+            size = estimate_tokens(message, model=model_name)
             if used + size > budget:
                 break
             kept.append(message)
@@ -207,7 +220,8 @@ class AgentRunner:
     async def _perform_tool(self, role, name, arguments, *, context, **kwargs):
         try:
             observation = await self.tools.execute(
-                role, name, arguments, context=context, **kwargs
+                role, name, arguments, context=context,
+                exclude_tools=self._excluded_tools(role), **kwargs
             )
         except (Exception, asyncio.CancelledError) as exc:
             self._remember(
@@ -219,14 +233,20 @@ class AgentRunner:
                 observation={"ok": False, "error_kind": type(exc).__name__},
             )
             raise
-        if name in {"read_files", "run_commands"}:
+        if name in {"read_files", "run_commands", "edit_files", "replace_texts"}:
             batch = observation.get("result", {})
             children = batch.get("results", [])
+            child_tool = {
+                "read_files": "read_file",
+                "run_commands": "run_command",
+                "edit_files": "edit_file",
+                "replace_texts": "replace_text",
+            }[name]
             for item in children:
                 self._remember(
                     context,
                     "tool",
-                    tool="read_file" if name == "read_files" else "run_command",
+                    tool=child_tool,
                     tool_call_id=item.get("tool_call_id"),
                     arguments=item.get("request"),
                     observation=item.get("observation"),
@@ -379,12 +399,13 @@ class AgentRunner:
                     memory=request["role_memory"],
                 )
             self._memory_sessions[context["agent_call_id"]] = memory
-            self.tools.bind_memory(
-                context,
-                lambda notes, call_context: self._write_working_notes(
-                    call_context, notes
-                ),
-            )
+            if self.context_policy.enabled:
+                self.tools.bind_memory(
+                    context,
+                    lambda notes, call_context: self._write_working_notes(
+                        call_context, notes
+                    ),
+                )
             report = request.get("artifacts", {}).get("test_report") or {}
             self._remember(
                 context,
@@ -553,9 +574,10 @@ class AgentRunner:
                 if memory.view() != saved_memory:
                     raise LifecycleError("resume_memory_mismatch")
                 self._memory_sessions[invocation_id] = memory
-                self.tools.bind_memory(
-                    context, lambda notes, ctx: self._write_working_notes(ctx, notes)
-                )
+                if self.context_policy.enabled:
+                    self.tools.bind_memory(
+                        context, lambda notes, ctx: self._write_working_notes(ctx, notes)
+                    )
             try:
                 if approval is not None:
                     if not approval.approve:
@@ -783,6 +805,10 @@ class AgentRunner:
         if turn > effective_max:
             raise AgentExecutionError("agent_call_limit")
         messages = state["messages"]
+        tail_notes: list[str] = []
+        # Giữ messages[0] (system) và messages[1] (user_init) bất biến 100% suốt vòng đời activation để giữ KV-cache.
+        # Mọi trạng thái động (working_notes mới cập nhật, cảnh báo gần hết lượt, tiến độ Coder, gần deadline <120s)
+        # chỉ được nối vào tin nhắn `[Harness note]` ở cuối `prepared` (không sửa prefix).
         memory = self._memory_sessions.get(state["invocation_id"])
         if memory:
             notes = next(
@@ -793,27 +819,15 @@ class AgentRunner:
                 ),
                 None,
             )
-            if notes:
-                task = deepcopy(request)
-                previous = task.get("role_memory", {})
-                task["role_memory"] = {
-                    "version": memory.VERSION,
-                    "identity": deepcopy(memory.identity),
-                    "revision": memory.revision,
-                    "entries": [
-                        deepcopy(notes),
-                        *[
-                            entry
-                            for entry in previous.get("entries", [])
-                            if entry.get("kind") != "working_notes"
-                        ],
-                    ],
-                }
-                messages[1] = hydrate_messages(
-                    role, task, compact=False
-                )[1]
+            initial_rev = state.setdefault("initial_memory_revision", memory.revision if turn == 1 else 0)
+            if notes and memory.revision > initial_rev:
+                tail_notes.append(
+                    "Active working_notes (updated in this activation, rev "
+                    f"{memory.revision}): "
+                    + json.dumps(notes["notes"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                )
         preparation_started = time.perf_counter()
-        raw_declarations = self.tools.declarations(role)
+        raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
         prepared, metrics = prepare_messages(
             messages, self.context_policy, file_validator=self._file_matches
         )
@@ -823,8 +837,8 @@ class AgentRunner:
         handoff_turn = effective_max - (role.spec.name in {"Analyst", "Tester"})
         tool_turns_left = max(0, handoff_turn - turn)
         if 0 < tool_turns_left <= 2:
-            prepared[0]["content"] += (
-                f"\nPrepare to hand off: {tool_turns_left} tool-enabled model call(s) remain including this call. "
+            tail_notes.append(
+                f"Prepare to hand off: {tool_turns_left} tool-enabled model call(s) remain including this call. "
                 f"Tools will be unavailable starting at call {handoff_turn}. "
                 "Stop broad exploration. Use remaining tools only for essential missing evidence, "
                 "then return the required handoff from observed results. Report uncertainties and "
@@ -832,24 +846,24 @@ class AgentRunner:
             )
         if role.spec.name == "Tester" and tool_turns_left > 0:
             if self.tools.workspace.test_spec is None:
-                prepared[0]["content"] += (
-                    "\nNo test suite has been selected. Prioritize identifying the repository's native test command "
+                tail_notes.append(
+                    "No test suite has been selected. Prioritize identifying the repository's native test command "
                     "and calling run_tests(command=[...], cwd='.', env={}) while tools are available. "
                     "run_command/run_commands probes and Coder evidence do not select your test suite. "
                     "Choose a focused suite covering the acceptance criteria before optional exploration; "
                     "do not guess a framework or weaken assertions to obtain a pass."
                 )
             elif tool_turns_left <= 2:
-                prepared[0]["content"] += (
-                    "\nA test suite is selected. Prioritize running it on any updated tests via run_tests, "
+                tail_notes.append(
+                    "A test suite is selected. Prioritize running it on any updated tests via run_tests, "
                     "then hand off observed failures, coverage gaps and blockers. Avoid unrelated probes."
                 )
         if role.spec.name == "Coder":
             seconds = None if state["deadline_at"] is None else max(0, int(state["deadline_at"] - time.time()))
+            deadline_near = seconds is not None and seconds < 120
             progress = {
                 "calls_left_including_this": remaining + 1,
                 "max_llm_calls": effective_max,
-                "seconds_left": seconds,
                 "evidence": self.tools.coder_progress(context),
                 "code_edit_count": self.tools.workspace.code_edit_count,
             }
@@ -857,21 +871,27 @@ class AgentRunner:
                 used_extra = int(state.get("call_extensions", 0))
                 progress["extra_calls_used"] = used_extra
                 progress["extra_calls_available"] = max(0, self.l3_coder_max_extra_calls - used_extra)
-            prepared[0]["content"] += "\nRuntime progress: " + json.dumps(progress)
-            prepared[0]["content"] += (
-                " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
+            if deadline_near:
+                progress["deadline_near"] = True
+            # Không tiêm `seconds_left` đếm từng giây; chỉ đính kèm Runtime progress ở cuối hội thoại
+            # (nhất quán key với sort_keys=True) và cảnh báo deadline chỉ khi thật sự < 120s.
+            progress_line = (
+                "Runtime progress: "
+                + json.dumps(progress, ensure_ascii=False, sort_keys=True)
+                + " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
             )
-            if seconds is not None and seconds <= 60:
-                prepared[0]["content"] += " Deadline is near: prioritize a truthful handoff and state unfinished checks."
+            if deadline_near:
+                progress_line += " Deadline is near (<120s remaining): prioritize a truthful handoff and state unfinished checks."
+            tail_notes.append(progress_line)
         if remaining <= 1:
-            prepared[0]["content"] += (
-                f"\nYou have {remaining + 1} model call(s) left including this call. "
+            tail_notes.append(
+                f"You have {remaining + 1} model call(s) left including this call. "
                 "Prioritize a truthful structured handoff. Report unfinished work and blockers."
             )
         final_call = remaining == 0 or (role.spec.name in {"Analyst", "Tester"} and remaining == 1)
         if final_call:
-            prepared[0]["content"] += (
-                f" This {'final' if remaining == 0 else 'handoff'} call has no tools. Return the required output now: "
+            tail_notes.append(
+                f"This {'final' if remaining == 0 else 'handoff'} call has no tools (tool_choice=none). Return the required output now: "
                 + (
                     "a plain-text STEP/ISSUE/NOTES handoff report; saved files supply the patch."
                     if role.spec.name == "Coder"
@@ -882,12 +902,18 @@ class AgentRunner:
                 call_context, "agent_final_call", max_llm_calls=effective_max,
                 repair_call_reserved=remaining > 0,
             )
+        if tail_notes:
+            prepared.append({"role": "user", "content": "[Harness note]\n" + "\n".join(tail_notes)})
         declarations = raw_declarations
         if self.context_policy.enabled:
             declarations = compact_tools(declarations)
+        # Giữ nguyên `tools_schema` cả ở lượt final_call (chỉ tắt bằng tool_choice="none") để bảo toàn KV-cache.
+        effective_tools = declarations
+        effective_tool_choice = "none" if (final_call and effective_tools) else "auto"
+        model_name = self._model_name(role.spec)
         call_context["context_metrics"] = {
-            "before": request_metrics(messages, [] if final_call else raw_declarations),
-            "after": request_metrics(prepared, [] if final_call else declarations),
+            "before": request_metrics(messages, raw_declarations, model=model_name),
+            "after": request_metrics(prepared, effective_tools, model=model_name),
             "preparation_ms": round((time.perf_counter() - preparation_started) * 1000, 3),
             "policy": self.context_policy.model_dump(),
             "concise_version": CONCISE_VERSION if self.context_policy.concise_output else None,
@@ -898,7 +924,8 @@ class AgentRunner:
             completion = await self.client.complete(
                 prepared,
                 context=call_context,
-                tools=[] if final_call else declarations,
+                tools=effective_tools,
+                tool_choice=effective_tool_choice,
                 allow_empty=role.spec.name == "Coder",
                 model_ref=self._model_ref(role.spec),
             )
@@ -935,7 +962,7 @@ class AgentRunner:
                     and not function["arguments"].strip():
                 function["arguments"] = "{}"
         if calls:
-            maximum = self.registry.get(context["role"]).spec.max_llm_calls
+            maximum = int(state.get("call_budget", self.registry.get(context["role"]).spec.max_llm_calls))
             if state["turn"] == maximum or (context["role"] in {"Analyst", "Tester"} and state["turn"] == maximum - 1):
                 raise AgentExecutionError("agent_call_limit")
             if not isinstance(calls, list) or len(calls) > 8:
@@ -978,7 +1005,7 @@ class AgentRunner:
         context = state["call_context"]
         detail = self.client.trace.redact(detail)[:1200]
         self.client.trace_event(context, "output_invalid", code=code, detail=detail)
-        if state.get("output_recoveries", 0) or state["turn"] >= self.registry.get(context["role"]).spec.max_llm_calls:
+        if state.get("output_recoveries", 0) or state["turn"] >= int(state.get("call_budget", self.registry.get(context["role"]).spec.max_llm_calls)):
             self.client.trace_event(context, "output_recovery_failed", code=code)
             raise AgentExecutionError(code)
         state["output_recoveries"] = 1
@@ -1097,7 +1124,7 @@ class AgentRunner:
             {
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": json.dumps(state.pop("observation"), ensure_ascii=False),
+                "content": json.dumps(state.pop("observation"), ensure_ascii=False, sort_keys=True),
             }
         )
         state["tool_index"] += 1
@@ -1177,15 +1204,12 @@ class AgentRunner:
                     # disk. Verify its new side; never reapply that old base.
                     rebuild_reason = "already_applied_diff"
                 else:
-                    applied = await self._execute_tool(
-                        role,
-                        "apply_patch",
-                        {"patch": patch, "base": "baseline"},
-                        context=call_context,
-                        origin="adapter_coder_patch",
-                    )
-                    if not applied["ok"]:
-                        raise AgentExecutionError("invalid_coder_patch")
+                    if hasattr(self.tools.workspace, "invalidate_runtime_snapshot"):
+                        self.tools.workspace.invalidate_runtime_snapshot()
+                    try:
+                        self.tools.workspace.apply_patch(patch=patch, base="baseline")
+                    except (ValueError, PermissionError, OSError):
+                        raise AgentExecutionError("invalid_coder_patch") from None
             stage = "workspace_diff"
             try:
                 patch = self.tools.workspace.current_patch()
@@ -1247,7 +1271,7 @@ class AgentRunner:
                     "status": "blocked",
                     "summary": "No successful environment verification in this role invocation",
                     "blocking_issues": [
-                        "Call configure_environment successfully before reporting ready."
+                        "Verify the runtime environment before reporting ready."
                     ],
                 }
             return RoleHandoff(

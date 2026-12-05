@@ -75,6 +75,13 @@ def test_build_micro_prompt_includes_immutable_contract_slice_snapshot_and_hando
             "data_models": [{"id": "DM-1", "name": "User"}],
             "global_constraints": [{"id": "CON-1", "category": "security", "rule": "Hash with argon2"}],
             "security_architecture": {"auth_strategy": "JWT"},
+            "external_integration_specs": [{
+                "integration_id": "INT-1", "module_id": "MOD-1", "provider": "Twilio Programmable SMS",
+                "protocol_or_sdk": "HTTPS REST API", "auth_method": "HTTP Basic Auth",
+                "request_response_contract": "POST /Messages.json -> 201",
+                "error_handling": "Timeout 5s", "env_vars": ["TWILIO_ACCOUNT_SID"],
+                "test_strategy": "Mock HTTP server",
+            }],
             "external_integrations": [], "relevant_assumptions": [], "relevant_open_questions": [],
         },
     }
@@ -93,6 +100,7 @@ def test_build_micro_prompt_includes_immutable_contract_slice_snapshot_and_hando
     )
     assert "T2" in prompt and "POST /api/login" in prompt and "CON-1" in prompt
     assert "IMMUTABLE" in prompt.upper() or "READ-ONLY" in prompt.upper()
+    assert "Twilio Programmable SMS" in prompt and "external_integration_specs" in prompt
     assert "src/db.py" in prompt and "T1" in prompt
     assert "JWT" in prompt
     assert len(prompt.encode("utf-8")) < 4 * 1024 * 1024

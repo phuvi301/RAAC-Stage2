@@ -15,14 +15,18 @@ async def test_analyst_warns_before_tools_disabled_without_extending_cap(tmp_pat
     try:
         await runner("Analyst", request())
         assert len(seen) == 5
-        assert "Prepare to hand off" not in seen[1]["messages"][0]["content"]
+        # System prompt và tools_schema bất biến 100% suốt activation; cảnh báo nằm ở [Harness note] cuối.
+        assert len({item["messages"][0]["content"] for item in seen}) == 1
+        assert len({json.dumps(item.get("tools"), sort_keys=True) for item in seen}) == 1
+        assert "Prepare to hand off" not in seen[1]["messages"][-1]["content"]
         for index, left in [(2, 2), (3, 1)]:
-            prompt = seen[index]["messages"][0]["content"]
-            assert f"{left} tool-enabled model call(s)" in prompt
-            assert "unavailable starting at call 5" in prompt
-            assert prompt.count("Prepare to hand off") == 1
-            assert seen[index].get("tools")
-        assert not seen[4].get("tools")
+            note = seen[index]["messages"][-1]["content"]
+            assert seen[index]["messages"][-1]["role"] == "user"
+            assert f"{left} tool-enabled model call(s)" in note
+            assert "unavailable starting at call 5" in note
+            assert note.count("Prepare to hand off") == 1
+            assert seen[index].get("tools") and seen[index].get("tool_choice") == "auto"
+        assert seen[4].get("tools") and seen[4].get("tool_choice") == "none"
     finally:
         await client.aclose()
 
@@ -36,13 +40,14 @@ async def test_planner_warning_respects_existing_final_call_boundary(tmp_path):
         with pytest.raises(AgentExecutionError):
             await runner("Planner", request())
         assert len(seen) == 6
-        assert "Prepare to hand off" not in seen[2]["messages"][0]["content"]
+        assert len({item["messages"][0]["content"] for item in seen}) == 1
+        assert "Prepare to hand off" not in seen[2]["messages"][-1]["content"]
         for index, left in [(3, 2), (4, 1)]:
-            prompt = seen[index]["messages"][0]["content"]
-            assert f"{left} tool-enabled model call(s)" in prompt
-            assert "unavailable starting at call 6" in prompt
-            assert seen[index].get("tools")
-        assert not seen[5].get("tools")
+            note = seen[index]["messages"][-1]["content"]
+            assert f"{left} tool-enabled model call(s)" in note
+            assert "unavailable starting at call 6" in note
+            assert seen[index].get("tools") and seen[index].get("tool_choice") == "auto"
+        assert seen[5].get("tools") and seen[5].get("tool_choice") == "none"
     finally:
         await client.aclose()
 
@@ -62,12 +67,13 @@ async def test_tester_prioritizes_explicit_suite_and_warns_before_handoff(tmp_pa
         result = await runner("Tester", handoff_request())
         assert result.runtime["status"] == "passed"
         assert len(seen) == 9
-        assert "No test suite has been selected" in seen[0]["messages"][0]["content"]
-        assert "run_command/run_commands probes" in seen[0]["messages"][0]["content"]
-        assert "unavailable starting at call 9" in seen[6]["messages"][0]["content"]
-        assert "A test suite is selected" in seen[7]["messages"][0]["content"]
-        assert "No test suite has been selected" not in seen[7]["messages"][0]["content"]
-        assert all(item.get("tools") for item in seen[:8])
-        assert not seen[8].get("tools")
+        assert len({item["messages"][0]["content"] for item in seen}) == 1
+        assert "No test suite has been selected" in seen[0]["messages"][-1]["content"]
+        assert "run_command/run_commands probes" in seen[0]["messages"][-1]["content"]
+        assert "unavailable starting at call 9" in seen[6]["messages"][-1]["content"]
+        assert "A test suite is selected" in seen[7]["messages"][-1]["content"]
+        assert "No test suite has been selected" not in seen[7]["messages"][-1]["content"]
+        assert all(item.get("tools") and item.get("tool_choice") == "auto" for item in seen[:8])
+        assert seen[8].get("tools") and seen[8].get("tool_choice") == "none"
     finally:
         await client.aclose()

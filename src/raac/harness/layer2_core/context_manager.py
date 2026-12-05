@@ -24,7 +24,7 @@ class RoleContextPolicy(BaseModel):
 
 
 def _json(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def compact_schema(schema):
@@ -111,16 +111,13 @@ def _observation(value, limit, tool_name, files=None):
             data["content_ref"] = "role_file_context:" + data["path"]
         else:
             data["context_note"] = "Observed file text omitted; complete current version is in role_file_context."
-    if tool_name == "run_tests" and isinstance(data.get("execution"), dict):
-        # execution.stdout contains the JSON report again. Keep the real counts,
-        # summary and exit metadata, rather than shipping a second report copy.
-        execution = data["execution"]
-        execution.pop("stdout", None)
-        if not execution.get("stderr"):
-            execution.pop("stderr", None)
     if tool_name == "run_tests":
-        data = compact_test_report(data, max(256, limit - 100))
-        result["result"] = data
+        from .command_output import compact_test_observation
+
+        compacted = compact_test_observation(result, max(512, limit))
+        if isinstance(compacted, dict) and isinstance(compacted.get("result"), dict):
+            result = compacted
+            data = result["result"]
     elif tool_name == "configure_environment":
         data = compact_environment_report(data, max(256, limit - 100))
         result["result"] = data
@@ -131,7 +128,7 @@ def _observation(value, limit, tool_name, files=None):
     execution = data.get("execution")
     if isinstance(execution, dict) and isinstance(execution.get("stderr"), str):
         execution["stderr"] = _clip(execution["stderr"], limit)
-    if isinstance(data.get("test_cases"), list) and len(data["test_cases"]) > 20:
+    if tool_name != "run_tests" and isinstance(data.get("test_cases"), list) and len(data["test_cases"]) > 20:
         data["test_cases_omitted"] = len(data["test_cases"]) - 20
         data["test_cases"] = data["test_cases"][:20]
     for key in ("files", "matches"):
@@ -160,7 +157,27 @@ def _arguments(call):
                 text = args.pop(key)
                 args[key + "_chars"] = len(text)
                 args[key + "_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+        if isinstance(args.get("edits"), list):
+            edits = args.pop("edits")
+            args["edits_count"] = len(edits)
+            args["edits_chars"] = sum(
+                len(str(item.get("old_text", ""))) + len(str(item.get("new_text", "")))
+                for item in edits if isinstance(item, dict)
+            )
         args["context_note"] = "Write payload omitted; use the observation to see whether it succeeded."
+    if function.get("name") in {"edit_files", "replace_texts"} and isinstance(args.get("files"), list):
+        summary = []
+        for item in args["files"]:
+            if not isinstance(item, dict):
+                continue
+            entry = {"path": item.get("path")}
+            if isinstance(item.get("content"), str):
+                entry["content_chars"] = len(item["content"])
+            if isinstance(item.get("edits"), list):
+                entry["edits_count"] = len(item["edits"])
+            summary.append(entry)
+        args["files"] = summary
+        args["context_note"] = "Batch write payloads omitted; use per-item observations to see which files succeeded."
     if isinstance(args.get("command"), list):
         args["command"] = [_clip(item, 512) for item in args["command"]]
     if function.get("name") == "run_commands" and isinstance(args.get("commands"), list):
@@ -183,7 +200,7 @@ def compact_transcript_message(message, *, tool_name="unknown", limit=1200):
         if isinstance(copy.get("tool_calls"), list):
             for call in copy["tool_calls"]:
                 function = call.get("function") if isinstance(call, dict) else None
-                if isinstance(function, dict) and function.get("name") in {"edit_file", "apply_patch", "replace_text"}:
+                if isinstance(function, dict) and function.get("name") in {"edit_file", "apply_patch", "replace_text", "edit_files", "replace_texts"}:
                     function["arguments"] = _json(_arguments(call))
     elif role == "tool" and isinstance(content, str):
         try:
@@ -280,9 +297,10 @@ def _file_observations(groups):
             except (ValueError, TypeError):
                 continue
             name = function["name"]
-            if name == "read_files" and isinstance(observation, dict) and observation.get("ok"):
+            if name in {"read_files", "edit_files", "replace_texts"} and isinstance(observation, dict) and observation.get("ok"):
+                child = {"read_files": "read_file", "edit_files": "edit_file", "replace_texts": "replace_text"}[name]
                 for item in observation.get("result", {}).get("results", []):
-                    yield "read_file", item.get("request"), item.get("observation")
+                    yield child, item.get("request"), item.get("observation")
             else:
                 yield name, args, observation
 
@@ -309,9 +327,16 @@ def _file_context(groups, maximum, validator):
         elif name == "replace_text":
             previous = candidates.pop(path, None)
             if previous and previous["sha256"] == data.get("before_sha256"):
-                updated = previous["content"].replace(args["old_text"], args["new_text"])
-                if hashlib.sha256(updated.encode()).hexdigest() == data.get("sha256"):
-                    text = updated
+                updated = previous["content"]
+                edits = args.get("edits") if isinstance(args.get("edits"), list) else (
+                    [{"old_text": args["old_text"], "new_text": args["new_text"]}]
+                    if "old_text" in args and "new_text" in args else None
+                )
+                if edits is not None:
+                    for edit in edits:
+                        updated = updated.replace(edit["old_text"], edit["new_text"])
+                    if hashlib.sha256(updated.encode()).hexdigest() == data.get("sha256"):
+                        text = updated
         elif name == "read_file" and args.get("start_line", 1) == 1 and not data.get("truncated"):
             end = args.get("end_line")
             total = data.get("total_lines")
@@ -387,7 +412,7 @@ def _prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=Non
     compacted = split
     for group in groups[split:]:
         names = {call.get("function", {}).get("name") for call in group[0]["tool_calls"]}
-        if names & {"edit_file", "apply_patch", "replace_text"}:
+        if names & {"edit_file", "apply_patch", "replace_text", "edit_files", "replace_texts"}:
             output.append({"role": "user", "content": _json({
                 "context_checkpoint": "Latest tool results; write payloads omitted, inspect observations for success.",
                 "tools": _receipts(group, policy.max_tool_output_chars, files)})})
@@ -425,9 +450,11 @@ def _tail_text(text, head=TEST_LOG_HEAD, tail=TEST_LOG_TAIL):
 
 
 def compact_test_messages(messages, limit):
-    """Rút gọn tin nhắn kết quả run_tests cho model, kể cả khi context compaction tắt: giữ bộ đếm, test fail (mỗi
-    kiểu lỗi một ví dụ), danh sách test rút gọn, đầu + phần cuối log; bỏ stdout trùng báo cáo. Kết quả đầy đủ vẫn
-    nằm trong trace (observation_ref)."""
+    """Nén tin nhắn kết quả `run_tests` cho model kể cả khi context compaction tắt:
+    giữ đủ count + mọi ca failed/error, rút gọn danh sách ca passed & lọc log Spring Boot/Maven/Mockito,
+    bỏ `execution.stdout` trùng lặp. Bản đầy đủ vẫn giữ nguyên trong `observation_ref`."""
+    from .command_output import compact_test_observation
+
     names = {}
     output = []
     for message in messages:
@@ -440,32 +467,49 @@ def compact_test_messages(messages, limit):
             except (ValueError, TypeError, KeyError):
                 output.append(message)
                 continue
-            result = observation.get("result") if isinstance(observation, dict) else None
-            if isinstance(result, dict) and len(message["content"]) > limit:
-                result = deepcopy(result)
-                execution = result.get("execution")
-                if isinstance(execution, dict):
-                    execution.pop("stdout", None)
-                    if isinstance(execution.get("stderr"), str):
-                        execution["stderr"] = _tail_text(execution["stderr"], 200, 1200)
-                if isinstance(result.get("summary"), str):
-                    result["summary"] = _tail_text(result["summary"])
-                result = compact_test_report(result, max(1024, limit - 200))
-                if isinstance(result.get("summary"), str) and len(result["summary"]) < 400 \
-                        and isinstance(observation["result"].get("summary"), str):
-                    result["summary"] = _tail_text(observation["result"]["summary"], 200, 1600)
-                observation = {**observation, "result": result}
-                message = {**message, "content": _json(observation)}
+            compacted = compact_test_observation(observation, limit)
+            if compacted is not observation:
+                message = {**message, "content": _json(compacted)}
+        output.append(message)
+    return output
+
+
+def compact_command_messages(messages, limit):
+    """Cắt cứng stdout/stderr dài của run_command/run_commands cho model kể cả khi context compaction tắt.
+
+    Chạy tất định trên mọi tin nhắn tool thuộc run_command/run_commands để bảo toàn KV-cache append-only;
+    nội dung đầy đủ vẫn được lưu trong observation_ref cho read_tool_result và audit log.
+    """
+    from .command_output import compact_command_observation
+
+    names = {}
+    output = []
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                names[call.get("id")] = call.get("function", {}).get("name")
+        tool_name = names.get(message.get("tool_call_id"))
+        if message.get("role") == "tool" and tool_name in {"run_command", "run_commands"}:
+            try:
+                observation = json.loads(message["content"])
+            except (ValueError, TypeError, KeyError):
+                output.append(message)
+                continue
+            compacted = compact_command_observation(observation, tool_name, limit)
+            if compacted is not observation:
+                message = {**message, "content": _json(compacted)}
         output.append(message)
     return output
 
 
 def prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None):
     from .command_output import filter_messages
+    from .prompt_hydrator import serialize_task_message
 
     source = filter_messages(messages) if policy.command_output_filter else deepcopy(messages)
-    if not policy.enabled:  # khi bật compaction, _observation đã nén run_tests cùng các tool khác
+    if not policy.enabled:  # khi bật compaction, _observation đã nén run_tests/run_command cùng các tool khác
         source = compact_test_messages(source, policy.max_tool_output_chars)
+        source = compact_command_messages(source, policy.max_tool_output_chars)
     if policy.enabled and len(source) > 1:
         try:
             task = json.loads(source[1]["content"])
@@ -474,7 +518,7 @@ def prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None
         if isinstance(task, dict):
             compacted_task = compact_request(task)
             if compacted_task != task:
-                source[1]["content"] = _json(compacted_task)
+                source[1]["content"] = serialize_task_message(compacted_task, compact=False)
     prepared, metrics = _prepare_messages(source, policy, file_validator=file_validator)
     if policy.concise_output and prepared and CONCISE_GUIDANCE not in prepared[0]["content"]:
         prepared[0]["content"] += CONCISE_GUIDANCE

@@ -102,8 +102,23 @@ def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024)
     return digests
 
 
+def _sort_nested(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _sort_nested(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_sort_nested(item) for item in value]
+    return value
+
+
 def _dump_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2)
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _dump_ordered_top_json(value: Mapping[str, Any]) -> str:
+    """Giữ đúng thứ tự khóa cấp 1 (global trước, task-scoped sau để tối đa tiền tố chung KV-cache),
+    nhưng sắp xếp khóa đệ quy bên trong từng phần tử để đảm bảo tính tất định."""
+    ordered = {k: _sort_nested(v) for k, v in value.items()}
+    return json.dumps(ordered, ensure_ascii=False, indent=2)
 
 
 VERSION_FLAGS = {"java": "java -version", "maven": "mvn -v", "gradle": "gradle -v", "node": "node --version",
@@ -250,6 +265,8 @@ def build_micro_prompt(
 ) -> str:
     """Dựng prompt cô đọng cho L1/L2/L3 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
     ctx = task.get("context_slice") or {}
+    # Đặt trường toàn dự án (global_tech_stack, global_runtime_contract, global_constraints) lên đầu
+    # để tối đa hóa tiền tố byte trùng nhau giữa các task liên tiếp (cross-task KV-cache).
     immutable_contract = {
         "global_tech_stack": tasks_data.get("global_tech_stack") or {},
         "global_runtime_contract": tasks_data.get("global_runtime_contract") or {},
@@ -271,6 +288,8 @@ def build_micro_prompt(
     }
     handoffs_payload = [note.model_dump(mode="json") for note in dependency_handoffs]
 
+    # Đặt khối hợp đồng bất biến lên đầu prompt (trước phần biến thiên theo task) để tái sử dụng KV-cache
+    # giữa các role trong cùng task và tối đa hóa tiền tố chung giữa nhiều task liên tiếp.
     sections = [
         f"# Task {task['id']}: {task.get('title', '')}",
         f"- Kind: `{task.get('kind', '')}`",
@@ -293,7 +312,7 @@ def build_micro_prompt(
             "as a REQUIRED check or blocker."
         ),
         "```json",
-        _dump_json(immutable_contract),
+        _dump_ordered_top_json(immutable_contract),
         "```",
         "",
         f"# Task {task['id']}: {task.get('title', '')}",

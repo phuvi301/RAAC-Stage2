@@ -190,7 +190,8 @@ class LLMClient:
         return report
 
     async def complete(self, messages: list[dict], *, context: dict,
-                       tools: list[dict] | None = None, allow_empty: bool = False,
+                       tools: list[dict] | None = None, tool_choice: str = "auto",
+                       allow_empty: bool = False,
                        model_ref: str = "default") -> Completion:
         required = {"run_id", "task_id", "level", "agent_id", "registry_version",
                     "prompt_version", "provenance"}
@@ -234,7 +235,7 @@ class LLMClient:
             payload['stream_options'] = {'include_usage': True}
         if tools:
             payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = tool_choice
         self.trace_event(context, "llm_request", request=payload)
         for attempt in range(self.config.max_retries + 1):
             self._require_complete_usage(context)
@@ -265,6 +266,20 @@ class LLMClient:
                           error="Cancelled")
                 raise
             except StreamFormatError as exc:
+                if exc.retryable:
+                    usage_complete = self.usage.snapshot(run_id=context["run_id"])["usage_complete"]
+                    retry_scheduled = usage_complete and attempt < self.config.max_retries
+                    self._log(context, event="llm_call", attempt=attempt + 1,
+                              requested_model=settings.model, status=200,
+                              latency_ms=round((time.perf_counter() - started) * 1000, 3),
+                              usage=None, error="InvalidStream", response_error=exc.code,
+                              retry_scheduled=retry_scheduled,
+                              retry_blocked_reason=None if usage_complete else "usage_unavailable")
+                    self._require_complete_usage(context)
+                    if retry_scheduled:
+                        await asyncio.sleep(self.config.backoff_seconds * 2 ** attempt)
+                        continue
+                    raise LLMError(f"Upstream stream temporarily unavailable ({exc.code})") from None
                 self.usage.add(context, None, count_call=False)
                 self._log(context, event='llm_call', attempt=attempt + 1, usage=None,
                           error='InvalidStream', response_error=exc.code,

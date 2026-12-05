@@ -203,6 +203,9 @@ def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     assert "Separate frontend UI and backend system packages" in sa_prompt
     assert "two separate top-level packages/directories" in sa_prompt
     assert "never combine backend and frontend files in the same `MOD-n`" in sa_prompt
+    assert "External provider selection & integration specification" in sa_prompt
+    assert "concrete external provider/service" in sa_prompt
+    assert "`external_integrations`" in sa_prompt
 
     pm_prompt = " ".join(registry.prompts["project_manager"].split())
     assert "Separate backend and frontend tasks" in pm_prompt

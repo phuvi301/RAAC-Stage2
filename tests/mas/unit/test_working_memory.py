@@ -166,11 +166,17 @@ class WorkingMemoryRunnerTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await client.aclose()
             self.assertEqual(first.output, second.output)
-            for index in (2, 3, 4):
-                memory = json.loads(payloads[index]["messages"][1]["content"])["role_memory"]
-                self.assertEqual(memory["entries"][0]["kind"], "working_notes")
-                self.assertEqual(memory["entries"][0]["notes"], NOTES)
+            # Trong cùng activation (payloads[0..3]), msg[1] giữ nguyên bất biến để không phá KV-cache;
+            # working_notes mới cập nhật được nối ở [Harness note] cuối (payloads[2], payloads[3]).
+            self.assertEqual(len({payloads[i]["messages"][1]["content"] for i in range(4)}), 1)
+            for index in (2, 3):
+                tail = payloads[index]["messages"][-1]["content"]
+                self.assertIn("Active working_notes", tail)
+                self.assertIn(NOTES["conclusions"][0]["statement"], tail)
+            # Sang activation vòng 2 (payloads[4]), role_memory được nạp sẵn vào msg[1] ngay đầu phiên.
             current = json.loads(payloads[-1]["messages"][1]["content"])["role_memory"]
+            self.assertEqual(current["entries"][0]["kind"], "working_notes")
+            self.assertEqual(current["entries"][0]["notes"], NOTES)
             read = next(e for e in current["entries"] if e.get("tool") == "read_file")
             self.assertNotIn("content", read["observation"]["result"])
             self.assertEqual(tools._memory_writers, {})

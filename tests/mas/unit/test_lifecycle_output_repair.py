@@ -175,10 +175,13 @@ async def test_near_deadline_coder_receives_handoff_hint_without_losing_tools(tm
         output = await runner("Coder", req)
         assert output.output == ""
         system = seen[0]["messages"][0]["content"]
-        assert "Deadline is near" in system
-        assert '"calls_left_including_this": 20' in system
-        assert seen[0]["tools"]
-        progress = system.split("Runtime progress: ", 1)[1]
+        tail = seen[0]["messages"][-1]["content"]
+        assert "Runtime progress: {" not in system
+        assert "seconds_left" not in tail
+        assert "Deadline is near" in tail
+        assert '"calls_left_including_this": 20' in tail
+        assert seen[0]["tools"] and seen[0]["tool_choice"] == "auto"
+        progress = tail.split("Runtime progress: ", 1)[1]
         assert len(progress) < 1500
     finally:
         await client.aclose()
