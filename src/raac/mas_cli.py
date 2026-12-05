@@ -247,7 +247,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                     "entry_node": entry_node,
                 })
             initial_state["events"] = events
-            state = await graph.ainvoke(initial_state, {"recursion_limit": 6 * limits.max_rounds + 16})
+            state = await graph.ainvoke(initial_state, {"recursion_limit": decision.graph_recursion_limit()})
         else:
             from raac.collaboration import Engine
             from raac.collaboration.levels.l1_fixed import L1Fixed

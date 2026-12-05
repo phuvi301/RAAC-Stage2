@@ -278,10 +278,6 @@ def test_l3_chain_nodes_star_hub_and_l1_outcome_respect_prerequisite_task():
     })
 
     out = asyncio.run(ChainNodes(_FakeRunner()).reviewer(state))
-    assert out["review_feedback"]["prerequisite_task"]["title"] == proposal["title"]
-    assert out["verdict"] is None
-    state["review_rounds"] = state["limits"]["max_review_rounds"]
-    out = asyncio.run(ChainNodes(_FakeRunner()).reviewer(state))
     assert out["verdict"] == "REJECT"
     assert out["stop_reason"] == "prerequisite_task_requested"
     assert out["next_node"] == "result"

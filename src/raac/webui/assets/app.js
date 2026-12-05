@@ -101,7 +101,8 @@ function markdown(source) {
     }
     if (/^<!--/.test(line.trim())) { while (i < lines.length && !/-->/.test(lines[i])) i++; i++; continue; }
     if (!line.trim()) { i++; continue; }
-    const para = [];
+    // A line starting with "|" may be tool output without a table header.
+    const para = [lines[i++]];
     while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*[-*]\s|\s*\d+\.\s|\s*\|)/.test(lines[i])) para.push(lines[i++]);
     out.push(`<p>${inline(para.join(" "))}</p>`);
   }

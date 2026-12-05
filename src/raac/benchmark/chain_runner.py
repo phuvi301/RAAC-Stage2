@@ -62,7 +62,10 @@ async def run_chain(task: Task, *, run_id: str, workspace, registry, llm_config,
         client.trace.emit(context, event="run_started", decision=decision.model_dump(),
                           workspace={"mode": "docker", "repo_dir": "/workspace"})
         graph = build_collaboration_graph(decision, ChainNodes(runner, budget_guard=runner.budget_guard))
-        state = await graph.ainvoke(initial_chain_state(work, limits, decision.topology, decision.hub_mode or "rules"), {"recursion_limit": 6 * limits.max_rounds + 16})
+        state = await graph.ainvoke(
+            initial_chain_state(work, limits, decision.topology, decision.hub_mode or "rules"),
+            {"recursion_limit": decision.graph_recursion_limit()},
+        )
         record.update(**state["result"], events=state["events"])
         return record
     except asyncio.CancelledError:

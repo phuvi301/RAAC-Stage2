@@ -127,7 +127,7 @@ class ContractAndStallTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(output["verdict"], "PASS")
 
     async def test_review_loop_defers_reject_final_until_review_budget_is_used(self):
-        from raac.collaboration.levels.l3_collaboration import ChainLimits, WorkItem, initial_chain_state
+        from raac.collaboration.levels.l3_collaboration import ChainLimits, WorkItem, coordinate_chain, initial_chain_state
         from raac.collaboration.topologies import get_topology
 
         class RejectFinalAgents(Agents):
@@ -150,28 +150,28 @@ class ContractAndStallTests(unittest.IsolatedAsyncioTestCase):
         state = initial_chain_state(
             WorkItem(run_id="run-1", task_id="task-1", work_id="task-1", scope="task",
                      requirement="Return zero for empty input", baseline_ref="base-commit"),
-            ChainLimits(max_rounds=2, hard_max_rounds=4, max_review_rounds=2,
+            ChainLimits(max_rounds=3, hard_max_rounds=4, max_review_rounds=2,
                         timeout_seconds=10.0, agent_timeout_seconds=2.0),
             "chain_review_loop",
         )
         graph = build_chain_graph(ChainNodes(agents), topology=get_topology("chain_review_loop"))
-        output = await graph.ainvoke(state, {"recursion_limit": 40})
+        decision = coordinate_chain({"version": "test", "topology": "chain_review_loop",
+                                     "max_rounds": 3, "max_review_rounds": 2, "hard_max_rounds": 4})
+        output = await graph.ainvoke(state, {"recursion_limit": decision.graph_recursion_limit()})
         self.assertEqual([role for role, _ in agents.calls], [
             "Analyst", "Planner",
-            "Coder", "Tester", "Coder", "Tester", "Reviewer",
-            "Coder", "Tester", "Coder", "Tester", "Reviewer",
-            "Coder", "Tester", "Coder", "Tester", "Reviewer",
+            *(["Coder", "Tester"] * 3 + ["Reviewer"]) * 3,
         ])
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
         self.assertEqual(output["review_rounds"], 2)
-        self.assertEqual(output["rounds_completed"], 6)
+        self.assertEqual(output["rounds_completed"], 9)
         coders = [request for role, request in agents.calls if role == "Coder"]
-        self.assertEqual([request["round_in_cycle"] for request in coders], [1, 2, 1, 2, 1, 2])
+        self.assertEqual([request["round_in_cycle"] for request in coders], [1, 2, 3] * 3)
         feedback = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
         self.assertEqual(
             [(event["review_round"], event["review_cycle_rounds"]) for event in feedback],
-            [(1, 2), (2, 2)],
+            [(1, 3), (2, 3)],
         )
 
     async def test_review_loop_uses_remaining_budget_when_coder_stalls_on_feedback(self):
