@@ -26,7 +26,6 @@ from raac.common.agent_contracts import (  # noqa: F401
     AcceptanceCriterion,
     AnalystOutput,
     CoderOutput,
-    EnvironmentOutput,
     OutputFormatError,
     PlannerOutput,
     PlanStep,

@@ -187,7 +187,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         memory_policy=memory_policy,
         auto_approve=not local,
         approval_handler=request_approval if approval_handler is not None else None,
-        approval_tools=frozenset({"run_command", "run_commands", "run_tests", "configure_environment", "provision_environment"}),
+        approval_tools=frozenset({"run_command", "run_tests"}),
         role_model_refs=override_refs,
     )
 

@@ -251,10 +251,6 @@ class DockerWorkspaceTools(WorkspaceTools):
             path = PurePosixPath("/workspace") / repo_path(cwd, allow_root=True) / path
         return str(path)
 
-    async def provision_environment(self, **kwargs):
-        return {"status": "blocked", "summary": "Benchmark image is prebuilt and offline; use configure_environment to verify its runtime.",
-                "python_candidates": self.python_candidates()}
-
     def select_coder_patch(self, patch, *, git_cwds=()):
         # Container root is the repo root; no nested host Git path normalization.
         return super().select_coder_patch(patch, git_cwds=())

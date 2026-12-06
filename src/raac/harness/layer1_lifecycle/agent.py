@@ -212,43 +212,14 @@ class AgentRunner:
                 observation={"ok": False, "error_kind": type(exc).__name__},
             )
             raise
-        if name in {"read_files", "run_commands"}:
-            batch = observation.get("result", {})
-            children = batch.get("results", [])
-            for item in children:
-                self._remember(
-                    context,
-                    "tool",
-                    tool="read_file" if name == "read_files" else "run_command",
-                    tool_call_id=item.get("tool_call_id"),
-                    arguments=item.get("request"),
-                    observation=item.get("observation"),
-                )
-            if not children or batch.get("skipped"):
-                self._remember(
-                    context,
-                    "tool",
-                    tool=name,
-                    arguments=arguments,
-                    observation={
-                        "ok": observation.get("ok"),
-                        "error_kind": observation.get("error_kind"),
-                        "result": {
-                            key: batch[key]
-                            for key in ("status", "stop_reason", "skipped")
-                            if key in batch
-                        },
-                    },
-                )
-        else:
-            self._remember(
-                context,
-                "tool",
-                tool=name,
-                tool_call_id=kwargs.get("tool_call_id"),
-                arguments=arguments,
-                observation=observation,
-            )
+        self._remember(
+            context,
+            "tool",
+            tool=name,
+            tool_call_id=kwargs.get("tool_call_id"),
+            arguments=arguments,
+            observation=observation,
+        )
         return observation
 
     def _file_matches(self, path, digest):
@@ -293,7 +264,7 @@ class AgentRunner:
             "topology": request.get("topology"),
             "topology_version": request.get("topology_version"),
             "agent_call_id": uuid.uuid4().hex,
-            "unlimited_timeout": role.spec.id == "environment",
+            "unlimited_timeout": False,
         }
         try:
             listing = self.tools.workspace.list_files(limit=200)
@@ -335,14 +306,10 @@ class AgentRunner:
                 "never edits baseline tests or implementation. All roles may read existing tests. "
                 "Coder candidate excludes Tester development tests. This benchmark contract overrides local demo test-edit guidance."
             )
-        if name == "Environment":
-            request["execution_environment"]["python_candidates"] = (
-                self.tools.workspace.python_candidates()
-            )
         artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
         # Tester có previous_test_round (test đã sinh + ca fail): không gửi lặp transcript vòng trước.
         summarized = name == "Tester" and artifacts.get("previous_test_round")
-        if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
+        if name != "Hub" and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
                 request["previous_attempt"] = previous
@@ -1028,27 +995,6 @@ class AgentRunner:
                         }
                         for path in sorted(self.tools.workspace.coder_paths)
                     ],
-                },
-            )
-        if name == "Environment":
-            environment = self.tools.workspace.environment
-            verified = environment.ready and environment.revision > environment_revision
-            if output["status"] == "ready" and not verified:
-                output = {
-                    "status": "blocked",
-                    "summary": "No successful environment verification in this role invocation",
-                    "blocking_issues": [
-                        "Call configure_environment successfully before reporting ready."
-                    ],
-                }
-            return RoleHandoff(
-                output,
-                {
-                    "verified": verified,
-                    "configuration": deepcopy(environment.configuration),
-                    "verification": deepcopy(environment.verification),
-                    "smoke_report": deepcopy(environment.smoke_report),
-                    "observation_ref": getattr(environment, "observation_ref", None),
                 },
             )
         if name == "Tester":

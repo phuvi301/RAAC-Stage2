@@ -178,23 +178,20 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(encoded_size(response), 6500)
         self.assertEqual(response["result"]["next_offset"], 10)
 
-    async def test_environment_collection_text_can_be_read_exactly_from_its_ref(self):
-        verification = [{"exit_code": 0, "stdout": "selected-python"},
-                        {"exit_code": 0, "stdout": "collection node\n" * 10000}]
-        manager = SimpleNamespace(configure=AsyncMock(return_value={
-            "ready": True, "status": "completed", "verification": verification}))
-        self.workspace.environment = manager
-        observed = await self.tools.execute(self.registry.get("Environment"), "configure_environment", {
-            "python_executable": "selected-python", "test_command": ["python", "-m", "pytest"],
-            "check_command": ["python", "--version"]}, context=self.context)
+    async def test_command_stdout_can_be_read_exactly_from_its_ref(self):
+        long_stdout = "collection node\n" * 10000
+        self.workspace.run_command = AsyncMock(return_value={
+            "status": "completed", "exit_code": 0, "stdout": long_stdout, "stderr": "",
+            "command": ["python", "-m", "pytest", "--collect-only"], "cwd": "."})
+        observed = await self.tools.execute(self.registry.get("Coder"), "run_command", {
+            "command": ["python", "-m", "pytest", "--collect-only"]}, context=self.context)
         reference = observed["result"]["observation_ref"]
-        self.assertEqual(manager.observation_ref, reference)
         page = await self.tools.execute(self.coder_with_ref, "read_tool_result", {
-            "observation_ref": reference, "path": ["verification", 1, "stdout"], "offset": 20, "limit": 100},
+            "observation_ref": reference, "path": ["stdout"], "offset": 20, "limit": 100},
             context=self.context)
-        self.assertEqual(page["result"]["value"], verification[1]["stdout"][20:120])
+        self.assertEqual(page["result"]["value"], long_stdout[20:120])
         self.assertEqual(page["result"]["total"], 160000)
-        manager.configure.assert_awaited_once()
+        self.workspace.run_command.assert_awaited_once()
 
     async def test_runtime_ref_and_full_results_survive_chain_report_conversion(self):
         from raac.collaboration.levels.l3_collaboration.chain_state import execution_report

@@ -178,7 +178,7 @@ max_llm_calls: 6
     def test_core_roles_permissions_and_prompt_provenance(self):
         from raac.registry import RoleGroup
         registry = load_registry(PROJECT / "registry")
-        self.assertEqual(len(registry.roles_in_group(RoleGroup.CORE)), 9)  # five core roles, Security Reviewer, Environment, Hub and Router
+        self.assertEqual(len(registry.roles_in_group(RoleGroup.CORE)), 8)  # five core roles, Security Reviewer, Hub and Router
         self.assertEqual(registry.get("Coder").spec.id, "coder")
         self.assertEqual(registry.get("Router").spec.id, "router")
         self.assertNotIn("edit_file", registry.get("Reviewer").spec.tools)

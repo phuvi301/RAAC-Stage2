@@ -249,11 +249,6 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coders[0]["incoming_message"]["from"], "Planner")
         self.assertEqual(coders[1]["incoming_message"]["from"], "Tester")
         self.assertEqual(coders[1]["artifacts"]["test_report"]["failed"], 1)
-        for role, request in agents.calls:
-            if role in {"Analyst", "Planner", "Coder", "Tester"}:
-                self.assertEqual(request["environment_report"], output["environment_report"])
-            if role == "Environment":
-                self.assertIsNone(request["environment_report"])
         self.assertEqual([role for role, _ in agents.calls].count("Environment"), 0)
         self.assertEqual(output["rounds_completed"], 2)
         self.assertEqual(output["result"]["verdict"], "PASS")

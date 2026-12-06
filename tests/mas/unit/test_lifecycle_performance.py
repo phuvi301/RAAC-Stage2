@@ -84,7 +84,7 @@ async def test_baseline_redaction_cache_tracks_secrets_and_changed_baseline(tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["edit_file", "run_command", "run_tests", "configure_environment", "provision_environment"])
+@pytest.mark.parametrize("name", ["edit_file", "run_command", "run_tests"])
 @pytest.mark.parametrize("failed", [None, RuntimeError, asyncio.CancelledError])
 async def test_mutating_tool_invalidates_cache_even_when_it_fails(tmp_path, monkeypatch, name, failed):
     runner, client, _ = make_runner(tmp_path, [])

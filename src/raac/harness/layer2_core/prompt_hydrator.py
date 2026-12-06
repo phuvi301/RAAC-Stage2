@@ -15,7 +15,7 @@ def hydrate_messages(role: LoadedRole, request: dict, *, compact=True) -> list[d
         "Never read or leak credentials. Use only declared tools (<=4 calls/turn). "
         "*_ref fields point to authoritative task fields; read repository_files paths directly instead of re-listing. "
         "If patch_context or previous_patch_context is present, read those repository_changes files directly. "
-        "baseline_ref is run-start (not Git HEAD). Reuse execution_environment.prepared/environment_report.",
+        "baseline_ref is run-start (not Git HEAD).",
     ]
     if "role_memory" in request:
         sections.append(
@@ -32,14 +32,8 @@ def hydrate_messages(role: LoadedRole, request: dict, *, compact=True) -> list[d
         + (", ".join(role.spec.tools) or "none")
         + "."
     )
-    if "read_files" in allowed:
-        tool_guidance += " Use read_files for multiple ranges."
-    if "run_commands" in allowed:
-        tool_guidance += " Use run_commands for sequential calls."
     if "read_tool_result" in allowed:
         tool_guidance += " Use read_tool_result (observation_ref + path) for truncated details without rerunning."
-    if "update_memory" in allowed and "role_memory" in request:
-        tool_guidance += " Use update_memory for concise working notes."
     sections.append(tool_guidance)
     sections.append(
         "Follow output_format and output_schema. "

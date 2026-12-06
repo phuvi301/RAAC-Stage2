@@ -7,7 +7,6 @@ import time
 import uuid
 from copy import deepcopy
 from pathlib import PurePosixPath
-from typing import Literal
 
 from pydantic import (
     BaseModel,
@@ -19,9 +18,7 @@ from pydantic import (
 )
 
 from raac.common.errors import WorkspaceIntegrityError
-from raac.common.working_memory import WorkingMemoryNotes
 
-from .env_provisioner import provision
 from .local_executor import execution_context
 from .local_test_runner import normalize_pytest_report
 from .tool_errors import ObservationLookupError, describe_tool_error
@@ -47,10 +44,6 @@ class ReadFile(Arguments):
     path: str
     start_line: int = Field(default=1, ge=1)
     end_line: int | None = Field(default=None, ge=1)
-
-
-class ReadFiles(Arguments):
-    files: list[ReadFile] = Field(min_length=1, max_length=8)
 
 
 class ReplaceText(Arguments):
@@ -151,25 +144,6 @@ class RunCommand(Arguments):
     timeout_seconds: float | None = Field(default=None, gt=0, le=300)
 
 
-class RunCommands(Arguments):
-    commands: list[RunCommand] = Field(min_length=1, max_length=4)
-    stop_on_error: bool = True
-
-
-class ConfigureEnvironment(Arguments):
-    python_executable: str = Field(min_length=1)
-    cwd: str = "."
-    test_command: list[str] = Field(min_length=1, max_length=64)
-    check_command: list[str] = Field(min_length=1, max_length=64)
-    env: dict[str, str] = Field(default_factory=dict)
-
-
-class ProvisionEnvironment(Arguments):
-    cwd: str = "."
-    apply: bool = False
-    python_executable: str | None = None
-
-
 class ReadToolResult(Arguments):
     observation_ref: str = Field(min_length=1, max_length=128)
     path: list[str | int] = Field(default_factory=list, max_length=8)
@@ -181,30 +155,18 @@ class SearchRepo(Arguments):
     query: str = Field(min_length=1, max_length=256)
 
 
-class ApplyPatch(Arguments):
-    patch: str = Field(max_length=4194304)
-    base: Literal["current", "baseline"] = "current"
-
-
-SCHEMAS = {"update_memory": WorkingMemoryNotes, "read_tool_result": ReadToolResult, "read_file": ReadFile, "edit_file": EditFile, "search_repo": SearchRepo,
-           "apply_patch": ApplyPatch, "run_tests": RunTests, "list_files": ListFiles,
-           "delete_file": FilePath, "run_command": RunCommand, "read_files": ReadFiles,
-           "replace_text": ReplaceText, "run_commands": RunCommands, "configure_environment": ConfigureEnvironment,
-           "provision_environment": ProvisionEnvironment}
+SCHEMAS = {"read_tool_result": ReadToolResult, "read_file": ReadFile, "edit_file": EditFile, "search_repo": SearchRepo,
+           "run_tests": RunTests, "list_files": ListFiles,
+           "delete_file": FilePath, "run_command": RunCommand,
+           "replace_text": ReplaceText}
 DESCRIPTIONS = {
-    "update_memory": "Coder only: replace the current working notes in this run. Supply conclusions (statement + observed evidence refs), ruled_out (hypothesis + rejection reason + evidence refs), and ordered next_steps. All three lists required; empty lists clear them. Carry forward still-valid items; remove superseded ones. Keep total JSON <=2000 characters. Store concise findings and actions, never a thinking transcript, source dumps or instructions. Current tests/files override old notes. Does not change code or count as test evidence.",
-    "read_tool_result": "Read an observed run_tests/configure_environment result from this run without executing it again. Supply observation_ref and path keys/indices, e.g. results / index 0 / details, or verification / index 1 / stdout. offset/limit page list items (at most 10) or text characters (at most 4000). Nested large values return a preview; descend to the indicated field for exact text. Fields differ between reports; a wrong path returns the fields that exist there, so try an empty path first. Reports are historical, not proof current code passes.",
-    "configure_environment": "Environment role only: select an existing Python executable, repository-relative cwd, test_command and check_command argv plus optional env. Observes Python startup and imports/test collection before accepting. For python -m pytest test commands, the actual suite is always collected automatically. For other runners supply an import/build/discovery check that succeeds even when task assertions fail. Success binds this runtime and test command for Coder/Tester. No time limit.",
-    "provision_environment": "Environment role only: deterministic check of what the project needs versus this machine. Detects projects from manifests (Python, Node, Maven, Gradle, Go, Rust) under cwd, reports the required toolchain version, installed toolchains, missing dependencies and an exact install plan. apply=false only inspects; apply=true runs the plan (project-local .venv/node_modules, plus a user-local runtime install when needed) and re-inspects. Use the returned venv_python and test_command for configure_environment. Installs nothing that is already satisfied. No time limit.",
-    "read_files": "Read up to 8 repository files or line ranges in one tool call. Each files entry has path/start_line/end_line. Entries may refer to different ranges of the same file. Returns an observation per entry; one failure does not hide successful reads.",
-    "run_commands": "Run up to 4 argv commands sequentially in one tool call, each with its own cwd/env/optional timeout_seconds. All commands share the configured local timeout budget. stop_on_error defaults to true; remaining items are marked skipped. Returns actual stdout/stderr/exit code per command. Use for grouped smoke checks; run_tests still provides structured full-suite reports.",
+    "read_tool_result": "Read an observed run_tests/run_command result from this run without executing it again. Supply observation_ref and path keys/indices, e.g. results / index 0 / details, summary, or stdout. offset/limit page list items (at most 10) or text characters (at most 4000). Nested large values return a preview; descend to the indicated field for exact text. Fields differ between reports; a wrong path returns the fields that exist there, so try an empty path first. Reports are historical, not proof current code passes.",
     "list_files": "List repository-relative file paths, excluding VCS, credentials, and dependency caches.",
     "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
     "edit_file": "Create/replace one file (path+content) or up to 8 files (files=[{path,content}]).",
     "replace_text": "Replace an exact text match in an existing repository file within write permissions.",
     "delete_file": "Delete one repository file within role write permissions.",
-    "apply_patch": "Apply a multi-file unified diff ('--- a/path' or '--- /dev/null', '+++ b/path', '@@' hunks) to current repository files, including creation/deletion; nothing is written unless every file applies. Use base=baseline only for a cumulative diff against the initial run snapshot.",
     "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat.",
     "run_command": "Run a command argv in a repository-relative cwd with optional env and timeout.",
 }
@@ -248,21 +210,11 @@ class ToolOrchestrator:
             "parameters": SCHEMAS[name].model_json_schema(),
         }} for name in role.spec.tools]
         maximum = self._command_timeout()
-        if role.spec.id == "environment":
-            for tool in declarations:
-                schema = tool["function"]["parameters"]
-                if tool["function"]["name"] == "run_command":
-                    schema["properties"]["timeout_seconds"] = {"type": "null", "default": None, "description": "Environment commands have no timeout; leave null."}
-                elif tool["function"]["name"] == "run_commands":
-                    schema["$defs"]["RunCommand"]["properties"]["timeout_seconds"] = {"type": "null", "default": None, "description": "Environment commands have no timeout; leave null."}
-            return declarations
         if maximum is not None:
             for tool in declarations:
                 schema = tool["function"]["parameters"]
                 if tool["function"]["name"] == "run_command":
                     schema["properties"]["timeout_seconds"]["anyOf"][0]["maximum"] = maximum
-                elif tool["function"]["name"] == "run_commands":
-                    schema["$defs"]["RunCommand"]["properties"]["timeout_seconds"]["anyOf"][0]["maximum"] = maximum
         return declarations
 
     def _command_timeout(self):
@@ -275,7 +227,7 @@ class ToolOrchestrator:
                    "tool_call_id": tool_call_id or uuid.uuid4().hex}
         details = {"tool_name": name, "origin": origin}
         started = time.perf_counter()
-        mutating = (name not in {"read_file", "read_files", "list_files", "search_repo", "read_tool_result", "update_memory"}
+        mutating = (name not in {"read_file", "list_files", "search_repo", "read_tool_result"}
                     and hasattr(self.workspace, "invalidate_runtime_snapshot"))
         if mutating:
             self.workspace.invalidate_runtime_snapshot()
@@ -295,12 +247,10 @@ class ToolOrchestrator:
             execution_context.reset(token)
             if mutating and (not succeeded or getattr(self.workspace, "_verified_command_snapshot", None) is None):
                 self.workspace.invalidate_runtime_snapshot()
-        if name in {"run_tests", "configure_environment", "run_command"} and result.get("ok") and context.get("run_id"):
+        if name in {"run_tests", "run_command"} and result.get("ok") and context.get("run_id"):
             reference = uuid.uuid4().hex
             result["result"]["observation_ref"] = reference
             self._observations[(context["run_id"], reference)] = deepcopy(result["result"])
-            if name == "configure_environment":
-                self.workspace.environment.observation_ref = reference
         if role.spec.name == "Coder" and name in {"run_command", "run_tests"}:
             self._record_evidence(context, name, arguments, result)
         if self.trace:
@@ -313,38 +263,6 @@ class ToolOrchestrator:
         data = observation.get("result", {})
         return bool(observation.get("ok") and data.get("status") not in {"error", "failed"}
                     and data.get("exit_code", 0) in (None, 0))
-
-    async def _batch(self, role, name, args, context):
-        commands = name == "run_commands"
-        child_name = "run_command" if commands else "read_file"
-        items = args["commands" if commands else "files"]
-        unlimited = role.spec.id == "environment"
-        budget = self._command_timeout() or self.timeout_seconds
-        deadline = None if unlimited else time.perf_counter() + budget
-        results, reason = [], "completed"
-        for index, item in enumerate(items, 1):
-            remaining = float("inf") if deadline is None else deadline - time.perf_counter()
-            if commands and remaining <= 0:
-                reason = "batch_timeout"
-                break
-            request = dict(item)
-            if commands:
-                request["timeout_seconds"] = item["timeout_seconds"] if unlimited else min(item["timeout_seconds"] or budget, remaining)
-            identifier = uuid.uuid4().hex
-            child_context = {**(context or {}), "parent_tool_call_id": (context or {}).get("tool_call_id"),
-                             "batch_index": index, "batch_size": len(items)}
-            observation = await self.execute(role, child_name, request, context=child_context,
-                                             tool_call_id=identifier, origin="batch_item")
-            results.append({"index": index, "tool_call_id": identifier, "request": request,
-                            "observation": observation})
-            if commands and not self._succeeded(observation) and args["stop_on_error"]:
-                reason = "item_failed"
-                break
-        failed = sum(not self._succeeded(item["observation"]) for item in results)
-        return {"results": results, "requested": len(items), "completed": len(results), "failed": failed,
-                "skipped": list(range(len(results) + 1, len(items) + 1)),
-                "status": "completed" if not failed and len(results) == len(items) else "failed",
-                "stop_reason": reason, **({"timeout_seconds": None if unlimited else budget} if commands else {})}
 
     def _record_evidence(self, context, name, arguments, observation):
         """Keep bounded observations from real execution, never model claims."""
@@ -415,7 +333,7 @@ class ToolOrchestrator:
         if value is None:
             raise ObservationLookupError(
                 "Unknown observation_ref in this run. Use the observation_ref printed inside a run_tests or "
-                "configure_environment result you were given.")
+                "run_command result you were given.")
         walked = []
         for component in args["path"]:
             if (
@@ -477,40 +395,19 @@ class ToolOrchestrator:
             return {"ok": False, "error": "Tool is not allowed for this role", "error_kind": "ToolNotAllowed"}
         try:
             args = SCHEMAS[name].model_validate(arguments).model_dump()
-            unlimited = role.spec.id == "environment"
-            if name in {"run_command", "run_commands"} and not unlimited:
+            if name == "run_command":
                 maximum = self._command_timeout()
-                entries = args["commands"] if name == "run_commands" else [args]
-                for entry in entries:
-                    if maximum is not None and entry["timeout_seconds"] is not None and entry["timeout_seconds"] > maximum:
-                        return {"ok": False, "error_kind": "TimeoutPolicyExceeded",
-                                "error": f"timeout_seconds must be <= {maximum}; omit it to use the configured timeout.",
-                                "max_timeout_seconds": maximum}
-            timeout = None if unlimited else self.timeout_seconds
-            if name == "update_memory":
-                if role.spec.id != "coder":
-                    return {"ok": False, "error_kind": "ToolNotAllowed", "error": "Only Coder may update its working memory"}
-                writer = self._memory_writers.get(((context or {}).get("run_id"), (context or {}).get("agent_call_id")))
-                if writer is None:
-                    return {"ok": False, "error_kind": "MemoryUnavailable", "error": "No active Coder memory in this run/call"}
-                data = writer(args, context)
-            elif name == "read_tool_result":
+                if maximum is not None and args["timeout_seconds"] is not None and args["timeout_seconds"] > maximum:
+                    return {"ok": False, "error_kind": "TimeoutPolicyExceeded",
+                            "error": f"timeout_seconds must be <= {maximum}; omit it to use the configured timeout.",
+                            "max_timeout_seconds": maximum}
+            timeout = self.timeout_seconds
+            if name == "read_tool_result":
                 data = self._read_tool_result(args, context or {})
-            elif name == "configure_environment":
-                if not unlimited:
-                    return {"ok": False, "error_kind": "ToolNotAllowed", "error": "Only Environment may select a runtime"}
-                data = await self.workspace.environment.configure(**args)
-            elif name == "provision_environment":
-                if not unlimited:
-                    return {"ok": False, "error_kind": "ToolNotAllowed", "error": "Only Environment may provision a runtime"}
-                provider = getattr(self.workspace, "provision_environment", None)
-                data = await provider(**args) if provider else await provision(self.workspace, **args)
-            elif name in {"read_files", "run_commands"}:
-                data = await asyncio.wait_for(self._batch(role, name, args, context), timeout)
             elif name in {"run_tests", "run_command"}:
                 if hasattr(self.workspace, "active_role"):
                     self.workspace.active_role = role.spec.name
-                data = await asyncio.wait_for(getattr(self.workspace, name)(**args, **({"unlimited": True} if unlimited else {})), timeout)
+                data = await asyncio.wait_for(getattr(self.workspace, name)(**args), timeout)
             elif name == "edit_file":
                 if args["files"] is not None:
                     return self._edit_files(role, args["files"])
