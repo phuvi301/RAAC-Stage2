@@ -372,7 +372,10 @@ class BaseModelClient:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         self.trace_event(context, "llm_request", request=payload)
-        for attempt in range(tier.max_retries + 1):
+        attempt = 0
+        http_retries = 0
+        invalid_stream_retries = 0
+        while True:
             self._require_complete_usage(context)
             self._runtime.usage.record_attempt(context)
             started = time.perf_counter()
@@ -415,18 +418,39 @@ class BaseModelClient:
                 )
                 raise
             except StreamFormatError as exc:
-                self._runtime.usage.add(context, None, count_call=False)
+                usage_complete = self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]
+                retry_scheduled = usage_complete and invalid_stream_retries < tier.invalid_stream_max_retries
+                delay = tier.invalid_stream_retry_delay_seconds if retry_scheduled else None
+                blocked_reason = (
+                    None
+                    if retry_scheduled
+                    else ("usage_unavailable" if not usage_complete else "max_retries_exceeded")
+                )
                 self._log(
                     context,
                     event="llm_call",
                     attempt=attempt + 1,
+                    requested_model=settings.model,
+                    status=200,
+                    latency_ms=round((time.perf_counter() - started) * 1000, 3),
                     usage=None,
                     error="InvalidStream",
                     response_error=exc.code,
-                    retry_scheduled=False,
-                    retry_blocked_reason="usage_unavailable",
+                    retry_scheduled=retry_scheduled,
+                    retry_delay_seconds=delay,
+                    invalid_stream_retry=(
+                        invalid_stream_retries + 1 if retry_scheduled else invalid_stream_retries
+                    ),
+                    retry_blocked_reason=blocked_reason,
                 )
-                raise LLMError("Invalid or incomplete completion stream") from None
+                if retry_scheduled:
+                    invalid_stream_retries += 1
+                    attempt += 1
+                    await asyncio.sleep(tier.invalid_stream_retry_delay_seconds)
+                    continue
+                if not getattr(exc, "retryable", False):
+                    self._runtime.usage.add(context, None, count_call=False)
+                raise LLMError(f"Invalid or incomplete completion stream ({exc.code})") from None
             except httpx.HTTPError as exc:
                 if isinstance(exc, httpx.HTTPStatusError):
                     response = exc.response
@@ -435,7 +459,7 @@ class BaseModelClient:
                     self._runtime.usage.add(context, None, count_call=False)
                 usage_complete = self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]
                 retryable = status is None or status in (408, 429) or status >= 500
-                retry_scheduled = usage_complete and retryable and attempt < tier.max_retries
+                retry_scheduled = usage_complete and retryable and http_retries < tier.max_retries
                 self._log(
                     context,
                     event="llm_call",
@@ -450,7 +474,9 @@ class BaseModelClient:
                 )
                 self._require_complete_usage(context)
                 if retry_scheduled:
-                    await asyncio.sleep(tier.backoff_seconds * 2**attempt)
+                    await asyncio.sleep(tier.backoff_seconds * 2**http_retries)
+                    http_retries += 1
+                    attempt += 1
                     continue
                 raise LLMError(
                     f"{self.provider.provider_name} call failed (HTTP {status or 'connection'})"
@@ -563,5 +589,6 @@ class BaseModelClient:
                 finish_reason=data["choices"][0].get("finish_reason"),
                 served_model=data.get("model"),
             )
+            self._runtime.upstream_errors.pop(context["run_id"], None)
             return Completion(message, data.get("model", settings.model), usage, context["llm_call_id"])
         raise LLMError("Retry limit reached")

@@ -90,11 +90,6 @@ def _features_note(item: dict) -> str:
     return f" _({', '.join(item['feature_ids'])})_" if item.get("feature_ids") else " _(toàn hệ thống)_"
 
 
-def _source(item: dict) -> str:
-    source = item.get("source") or {}
-    return f" _(căn cứ {source['ref']}: “{source['quote']}”)_" if source.get("ref") else ""
-
-
 def render_ba_spec(data: dict) -> str:
     """ba_spec.json -> ba_spec.md để người dùng đọc, góp ý, duyệt (nguồn sự thật vẫn là json)."""
     overview = data["overview"]
@@ -102,38 +97,60 @@ def render_ba_spec(data: dict) -> str:
              f"- **Mục tiêu:** {overview['product_goal']}"]
     if overview.get("target_users"):
         lines.append(f"- **Người dùng:** {', '.join(overview['target_users'])}")
+    if overview.get("platforms"):
+        lines.append(f"- **Nền tảng:** {', '.join(overview['platforms'])}")
     if overview.get("scope"):
         lines.append(f"- **Phạm vi bản đầu:** {overview['scope']}")
     lines += ["", "## Chức năng"]
     for feature in data["features"]:
         lines += ["", f"### {feature['id']} · {feature['name']} — ưu tiên "
                       f"{PRIORITY.get(feature['priority'], feature['priority'])}", "", feature["description"]]
+        if feature.get("why_priority"):
+            lines.append(f"- **Vì sao ưu tiên này:** {feature['why_priority']}")
+        if feature.get("independent_test"):
+            lines.append(f"- **Kiểm độc lập:** {feature['independent_test']}")
+        if feature.get("sources"):
+            lines.append(f"- **Căn cứ:** {', '.join(feature['sources'])}")
         for fr in [fr for fr in data["functional_requirements"] if fr["feature_id"] == feature["id"]]:
-            lines += ["", f"**{fr['id']}** ({PRIORITY.get(fr['priority'], fr['priority'])}): {fr['description']}"
-                          + _source(fr)]
+            lines += ["", f"**{fr['id']}** ({PRIORITY.get(fr['priority'], fr['priority'])}): {fr['description']}"]
             lines += [f"- {ac['id']}: **Cho** {ac['given']}, **khi** {ac['when']}, **thì** {ac['then']}"
                       + (" _(kiểm thủ công)_" if ac.get("verification") == "manual" else "")
                       for ac in fr["acceptance_criteria"]]
+    if data.get("user_flows"):
+        lines += ["", "## User flow"]
+        for flow in data["user_flows"]:
+            lines += ["", f"**{flow['id']} · {flow['name']}** — {flow['actor']} ({', '.join(flow['feature_ids'])})",
+                      *[f"{number}. {step}" for number, step in enumerate(flow["steps"], start=1)]]
+    if data.get("success_criteria"):
+        lines += ["", "## Tiêu chí thành công", ""]
+        for sc in data["success_criteria"]:
+            lines.append(f"- **{sc['id']}**: {sc['outcome']}")
+            lines.append(f"  - _Đo bằng:_ {sc['metric']}")
+    if data.get("key_entities"):
+        lines += ["", "## Thực thể chính", ""]
+        for entity in data["key_entities"]:
+            detail = "; ".join(part for part in (", ".join(entity.get("attributes", [])),
+                                                 ", ".join(entity.get("relations", []))) if part)
+            lines.append(f"- **{entity.get('id', '')} · {entity['name']}**: {entity['description']}"
+                         + (f" ({detail})" if detail else ""))
     nfrs = data.get("non_functional_requirements", [])
     if nfrs:
         lines += ["", "## Yêu cầu phi chức năng", ""]
         for n in nfrs:
             scope = ", ".join(n.get("feature_ids", [])) or "toàn hệ thống"
-            lines.append(f"- **{n['id']}** (`{n['category']}` · {scope}): {n['requirement']}{_source(n)}")
+            manual = " _(kiểm thủ công)_" if n.get("verification") == "manual" else ""
+            lines.append(f"- **{n['id']}** (`{n['category']}` · {scope}): {n['requirement']}{manual}")
             lines.append(f"  - _Đo bằng:_ {n['metric']}")
     if data.get("external_integrations"):
         lines += ["", "## Tích hợp ngoài", ""]
         for i in data["external_integrations"]:
             scope = ", ".join(i.get("feature_ids", [])) or "toàn hệ thống"
-            lines.append(f"- **{i['id']} · {i['name']}** ({scope}): {i['purpose']}{_source(i)}")
+            lines.append(f"- **{i['id']} · {i['name']}** ({scope}): {i['purpose']}")
             if i.get("failure_behavior"):
                 lines.append(f"  - _Khi lỗi:_ {i['failure_behavior']}")
-    if data.get("out_of_scope"):
-        lines += ["", "## Ngoài phạm vi", "", *[f"- {item}" for item in data["out_of_scope"]]]
-    if data.get("assumptions"):
-        lines += ["", "## Giả định (không phải yêu cầu)", ""]
-        lines += [f"- {item['text']}" + (f" _(từ {item['clarification_id']})_" if item.get("clarification_id") else "")
-                  + _features_note(item) for item in data["assumptions"]]
+    for title, key in (("Ràng buộc", "constraints"), ("Ngoài phạm vi", "out_of_scope")):
+        if data.get(key):
+            lines += ["", f"## {title}", "", *[f"- {item}" for item in data[key]]]
     if data.get("open_questions"):
         lines += ["", "## Câu hỏi mở", ""]
         lines += [f"- {item['id']}: {item['text']}{_features_note(item)}" if isinstance(item, dict) else f"- {item}"
@@ -305,8 +322,24 @@ def render_solution_architecture(data: dict) -> str:
                 lines.append(f"- **Ra:** {contract['response_or_output']}")
             lines += _ids_line("Lỗi", contract.get("error_cases", []))
             lines += _ids_line("Yêu cầu", contract.get("fr_ids", []))
+    integrations = data.get("external_integrations") or []
+    lines += ["", "## 7. Tích hợp nhà cung cấp bên ngoài", ""]
+    if integrations:
+        for spec in integrations:
+            lines += [f"### {spec['integration_id']} · {spec['provider']} (`{spec['module_id']}`)", "",
+                      f"- **Giao thức / SDK:** {spec['protocol_or_sdk']}",
+                      f"- **Xác thực:** {spec['auth_method']}",
+                      f"- **Hợp đồng gửi/nhận:** {spec['request_response_contract']}",
+                      f"- **Xử lý lỗi:** {spec['error_handling']}"]
+            if spec.get("env_vars"):
+                lines.append(f"- **Biến môi trường:** {', '.join(f'`{name}`' for name in spec['env_vars'])}")
+            lines += [f"- **Chiến lược kiểm thử:** {spec['test_strategy']}", ""]
+        if lines and lines[-1] == "":
+            lines.pop()
+    else:
+        lines.append("_Không có tích hợp bên ngoài._")
     security = data.get("security_architecture") or {}
-    lines += ["", "## 7. Kiến trúc bảo mật", ""]
+    lines += ["", "## 8. Kiến trúc bảo mật", ""]
     shown = False
     for label, key in (("Xác thực", "auth_strategy"), ("Phân quyền", "authorization_model")):
         if security.get(key):
@@ -320,7 +353,7 @@ def render_solution_architecture(data: dict) -> str:
     if not shown and not security.get("nfr_ids"):
         lines.append("_Không có yêu cầu bảo mật riêng._")
     runtime = data["runtime_contract"]
-    lines += ["", "## 8. Runtime và kiểm thử", "",
+    lines += ["", "## 9. Runtime và kiểm thử", "",
               f"- **Runtime:** {', '.join(f'{name} {version}' for name, version in runtime['runtime_versions'].items())}",
               f"- **Trình quản lý gói:** {runtime['package_manager']}",
               f"- **Cài đặt:** `{runtime['install_command']}`"]
@@ -331,11 +364,11 @@ def render_solution_architecture(data: dict) -> str:
     lines += [f"- **Test:** `{runtime['test_command']}` ({runtime['test_framework']})"]
     if runtime.get("env_vars"):
         lines += ["- **Biến môi trường:**", *[f"  - `{name}`: {text}" for name, text in runtime["env_vars"].items()]]
-    lines += ["", "## 9. Ràng buộc toàn cục (tầng thực thi không được phá vỡ)", "",
+    lines += ["", "## 10. Ràng buộc toàn cục (tầng thực thi không được phá vỡ)", "",
               "| ID | Loại | Ràng buộc | Căn cứ |", "|---|---|---|---|"]
     lines += [f"| {item['id']} | {item['category']} | {_cell(item['rule'])} | {item.get('basis', '')} |"
               for item in data["global_constraints"]]
-    lines += ["", "## 10. Quyết định kiến trúc"]
+    lines += ["", "## 11. Quyết định kiến trúc"]
     for decision in data["decisions"]:
         lines += ["", f"**{decision['id']} · {decision['topic']}**: {decision['decision']}",
                   f"- Lý do: {decision['rationale']}"]
@@ -372,6 +405,10 @@ def render_tasks(data: dict) -> str:
             lines += _ids_line(label, task.get(key, []))
         lines.append(f"- **Vùng đường dẫn:** {', '.join(f'`{path}`' for path in task['target_paths'])}")
         lines.append(f"- **Phạm vi kiểm thử:** {task['verification_scope']}")
+        for name, path in task.get("env_examples", {}).items():
+            lines.append(f"- Kiểm tra biến `{name}` trong file cấu hình mẫu `{path}`.")
+        for component, path in task.get("startup_guides", {}).items():
+            lines.append(f"- Chạy thử {component} từ môi trường sạch theo `{path}` và ghi nhận kết quả.")
         if task.get("integration_notes"):
             lines.append(f"- **Tích hợp:** {task['integration_notes']}")
         if task.get("open_assumptions"):

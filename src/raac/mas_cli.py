@@ -127,6 +127,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                      if local else WorkspaceTools(Path(args.project_dir).resolve(), executor))
         if local and getattr(args, "test_spec", None):
             workspace.test_spec = deepcopy(args.test_spec)  # `run_tests {}` chạy lệnh test của hợp đồng
+            workspace.contract_test_spec = deepcopy(args.test_spec)
     except FileNotFoundError:
         raise DemoError("Missing project input: --project-dir must contain a repo/ directory "
                         "and requirement/user_chat.txt. No previous result was loaded.") from None
@@ -215,15 +216,39 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         observer.ready(output_dir / "llm.jsonl")
 
         if selected_level == "L3":
-            graph = build_collaboration_graph(decision, ChainNodes(runner, budget_guard=runner.budget_guard))
+            resume_cfg = getattr(args, "resume_from", None) or None
+            entry_node = resume_cfg.get("entry_node") if isinstance(resume_cfg, dict) else None
+            graph = build_collaboration_graph(
+                decision, ChainNodes(runner, budget_guard=runner.budget_guard), entry_node=entry_node,
+            )
             initial_state = initial_chain_state(work, limits, decision.topology, decision.hub_mode or "rules")
-            initial_state["events"] = [{"node": "coordinator", "event": "topology_selected",
-                                        "round": 0, "topology": decision.topology,
-                                        "topology_version": decision.topology_version, "level": "L3",
-                                        "run_id": run_id, "task_id": work.task_id,
-                                        "work_id": work.work_id, "scope": work.scope,
-                                        "decision": decision.model_dump()}]
-            state = await graph.ainvoke(initial_state, {"recursion_limit": 6 * limits.max_rounds + 16})
+            events = [{"node": "coordinator", "event": "topology_selected",
+                       "round": 0, "topology": decision.topology,
+                       "topology_version": decision.topology_version, "level": "L3",
+                       "run_id": run_id, "task_id": work.task_id,
+                       "work_id": work.work_id, "scope": work.scope,
+                       "decision": decision.model_dump()}]
+            if isinstance(resume_cfg, dict) and entry_node:
+                seed_state = dict(resume_cfg.get("state") or {})
+                if entry_node in {"tester", "reviewer"} and not seed_state.get("patch_hash"):
+                    seed_patch = str(seed_state.get("patch") or "")
+                    seed_state["patch"] = seed_patch
+                    seed_state["patch_hash"] = hashlib.sha256(
+                        (work.baseline_ref + "\0" + seed_patch).encode("utf-8")
+                    ).hexdigest()
+                initial_state.update(seed_state)
+                initial_state["next_node"] = entry_node
+                events.append({
+                    "node": "coordinator", "event": "resumed_from_node",
+                    "round": initial_state.get("round_number", 0),
+                    "topology": decision.topology, "topology_version": decision.topology_version,
+                    "level": "L3", "run_id": run_id, "task_id": work.task_id,
+                    "work_id": work.work_id, "scope": work.scope,
+                    "source_run_id": resume_cfg.get("source_run_id"),
+                    "entry_node": entry_node,
+                })
+            initial_state["events"] = events
+            state = await graph.ainvoke(initial_state, {"recursion_limit": decision.graph_recursion_limit()})
         else:
             from raac.collaboration import Engine
             from raac.collaboration.levels.l1_fixed import L1Fixed
@@ -258,7 +283,9 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                            stop_reason=record["stop_reason"], error=record["error"], usage=record["usage"])
         if local:
             record["workspace"] = str(workspace.root)
-            record["diff"] = workspace.current_patch()
+            current_diff = workspace.current_patch()
+            prior_diff = (getattr(args, "resume_from", None) or {}).get("prior_diff") or ""
+            record["diff"] = current_diff or prior_diff
         record["trace"] = {"content_enabled": client.trace_content, "file": "llm.jsonl",
                            "event_count": client.trace.sequence, "version": "1"}
         (output_dir / "result.json").write_text(
@@ -296,14 +323,16 @@ async def terminal_approval(request):
 async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
                     max_review_rounds=None, max_dispatches=None, test_spec=None, context_enabled=None,
-                    role_models=None, acceptance_criteria=None, task_artifact=None, requirement_profile=None):
+                    role_models=None, acceptance_criteria=None, task_artifact=None, requirement_profile=None,
+                    resume_from=None):
     """Run one local request. No handler means process execution is denied.
 
     test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay.
     context_enabled: ghi đè `context.enabled` của configs/harness.yaml.
     role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
     acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any.
-    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor."""
+    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor.
+    resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
@@ -314,7 +343,8 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                            max_dispatches=max_dispatches, stream=stream, test_spec=test_spec,
                            context_enabled=context_enabled, role_models=role_models,
                            acceptance_criteria=list(acceptance_criteria or []),
-                           task_artifact=task_artifact, requirement_profile=requirement_profile)
+                           task_artifact=task_artifact, requirement_profile=requirement_profile,
+                           resume_from=resume_from)
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 

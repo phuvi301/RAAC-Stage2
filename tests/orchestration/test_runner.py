@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -109,6 +110,8 @@ def test_pipeline_requires_macro_approved(tmp_path: Path):
 
 def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tmp_path: Path):
     _seed_approved_macro(tmp_path)
+    (tmp_path / ".env").write_text("TEST_SUITE_ZONE=Asia/Ho_Chi_Minh\n", encoding="utf-8")
+    seen_zones = []
     ra_calls, mas_calls = [], []
     profiles = {"T1": [1, 1, 1, 1], "T2": [3, 2, 4, 3]}
 
@@ -126,6 +129,8 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
                           "task_artifact": kwargs.get("task_artifact"),
                           "requirement_profile": kwargs.get("requirement_profile")})
         idx = len(mas_calls)
+        seen_zones.append(os.environ["TEST_SUITE_ZONE"])
+        (workspace / ".env").write_text(f"TEST_SUITE_ZONE=next-task-{idx}\n", encoding="utf-8")
         (workspace / f"src_t{idx}.py").write_text("x=1\n", encoding="utf-8")
         return {
             "run_id": f"chain-{idx}", "status": "completed", "verdict": "PASS",
@@ -134,10 +139,12 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
         }
 
     async def fake_gate(workspace, runtime_contract, **kwargs):
+        assert kwargs["env"]["TEST_SUITE_ZONE"] == seen_zones[-1]
         return TaskGateResult(passed=True, command=["pytest", "-q"], exit_code=0, status="completed", summary="ok")
 
     result = asyncio.run(run_pipeline(tmp_path, run_ra=fake_ra, run_mas=fake_mas, run_gate=fake_gate))
     assert result["status"] == "completed"
+    assert seen_zones == ["Asia/Ho_Chi_Minh", "next-task-1"]
     assert ra_calls == ["T1", "T2"]
     assert mas_calls[0]["level"] == "L1"
     assert mas_calls[0]["criteria"] == []  # T1 không có AC

@@ -5,9 +5,33 @@ import re
 
 
 class StreamFormatError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, *, retryable=False):
         super().__init__(code)
         self.code = code
+        self.retryable = retryable
+
+
+# 9router đôi khi đã mở HTTP 200 SSE trước khi upstream báo lỗi tạm thời (502/503/529/429),
+# rồi chỉ gửi một banner "[Error] ..." mà không có usage.
+_TRANSIENT_UPSTREAM_BANNER_RE = re.compile(
+    r"\[Error\][ \t]+.*(?:"
+    r"upstream\s+service\s+temporarily\s+unavailable"
+    r"|temporarily\s+unavailable"
+    r"|service\s+unavailable"
+    r"|overloaded"
+    r"|too\s+many\s+requests"
+    r"|rate\s+limit"
+    r"|bad\s+gateway"
+    r"|gateway\s+timeout"
+    r"|\b(?:429|502|503|529)\b"
+    r")(?:[ \t]*\))?[.!]?",
+    re.IGNORECASE,
+)
+
+
+def is_transient_upstream_banner(text: str) -> bool:
+    stripped = (text or "").strip()
+    return len(stripped) <= 300 and _TRANSIENT_UPSTREAM_BANNER_RE.fullmatch(stripped) is not None
 
 
 class PublicText:
@@ -157,6 +181,11 @@ async def assemble(response, publish):
     terminal_usage = isinstance(usage, dict) and all(
         type(usage.get(name)) is int and usage[name] >= 0
         for name in ('prompt_tokens', 'completion_tokens'))
+    # Error banners may end with a stop frame or a [DONE] line without its blank separator.
+    if (not calls and finish in (None, 'stop') and usage is None
+            and (not lines or lines == ['[DONE]'])
+            and is_transient_upstream_banner(message['content'])):
+        raise StreamFormatError('upstream_temporarily_unavailable', retryable=True)
     if (not done and not terminal_usage) or finish is None or lines or sorted(calls) != list(range(len(calls))):
         raise StreamFormatError('incomplete_stream')
     if calls:

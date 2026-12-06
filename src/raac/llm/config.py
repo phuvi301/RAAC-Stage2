@@ -103,6 +103,8 @@ class ModelTierConfig(BaseModel):
     timeout_seconds: float | None = Field(default=None, gt=0)
     max_retries: int | None = Field(default=None, ge=0, le=5)
     backoff_seconds: float | None = Field(default=None, ge=0, le=10)
+    invalid_stream_max_retries: int | None = Field(default=None, ge=0, le=10)
+    invalid_stream_retry_delay_seconds: float | None = Field(default=None, ge=0, le=300)
     profiles: dict[ProfileRef, ModelProfile] = Field(default_factory=dict)
     api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
 
@@ -144,6 +146,8 @@ class EffectiveTierConfig(BaseModel):
     timeout_seconds: float = Field(gt=0)
     max_retries: int = Field(ge=0, le=5)
     backoff_seconds: float = Field(ge=0, le=10)
+    invalid_stream_max_retries: int = Field(default=3, ge=0, le=10)
+    invalid_stream_retry_delay_seconds: float = Field(default=15.0, ge=0, le=300)
     profiles: dict[ProfileRef, ModelProfile] = Field(default_factory=dict)
     api_key: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
     fallback_to_reasoning: bool = False
@@ -172,6 +176,8 @@ class LLMConfig(BaseModel):
     timeout_seconds: float = Field(default=60.0, gt=0)
     max_retries: int = Field(default=2, ge=0, le=5)
     backoff_seconds: float = Field(default=0.5, ge=0, le=10)
+    invalid_stream_max_retries: int = Field(default=3, ge=0, le=10)
+    invalid_stream_retry_delay_seconds: float = Field(default=15.0, ge=0, le=300)
     profiles: dict[ProfileRef, ModelProfile] = Field(default_factory=dict)
     api_key: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
     reasoning: ModelTierConfig | None = None
@@ -209,6 +215,16 @@ class LLMConfig(BaseModel):
             timeout_seconds=r.timeout_seconds if r and r.timeout_seconds is not None else self.timeout_seconds,
             max_retries=r.max_retries if r and r.max_retries is not None else self.max_retries,
             backoff_seconds=r.backoff_seconds if r and r.backoff_seconds is not None else self.backoff_seconds,
+            invalid_stream_max_retries=(
+                r.invalid_stream_max_retries
+                if r and r.invalid_stream_max_retries is not None
+                else self.invalid_stream_max_retries
+            ),
+            invalid_stream_retry_delay_seconds=(
+                r.invalid_stream_retry_delay_seconds
+                if r and r.invalid_stream_retry_delay_seconds is not None
+                else self.invalid_stream_retry_delay_seconds
+            ),
             profiles={**self.profiles, **(r.profiles if r else {})},
             api_key=(r.api_key if r and r.api_key is not None and r.api_key.get_secret_value() else self.api_key),
             fallback_to_reasoning=False,
@@ -233,6 +249,16 @@ class LLMConfig(BaseModel):
                 timeout_seconds=d.timeout_seconds if d and d.timeout_seconds is not None else reasoning.timeout_seconds,
                 max_retries=d.max_retries if d and d.max_retries is not None else reasoning.max_retries,
                 backoff_seconds=d.backoff_seconds if d and d.backoff_seconds is not None else reasoning.backoff_seconds,
+                invalid_stream_max_retries=(
+                    d.invalid_stream_max_retries
+                    if d and d.invalid_stream_max_retries is not None
+                    else reasoning.invalid_stream_max_retries
+                ),
+                invalid_stream_retry_delay_seconds=(
+                    d.invalid_stream_retry_delay_seconds
+                    if d and d.invalid_stream_retry_delay_seconds is not None
+                    else reasoning.invalid_stream_retry_delay_seconds
+                ),
                 profiles={**reasoning.profiles, **(d.profiles if d else {})},
                 api_key=reasoning.api_key,
                 fallback_to_reasoning=True,
@@ -251,6 +277,16 @@ class LLMConfig(BaseModel):
             timeout_seconds=d.timeout_seconds if d.timeout_seconds is not None else reasoning.timeout_seconds,
             max_retries=d.max_retries if d.max_retries is not None else reasoning.max_retries,
             backoff_seconds=d.backoff_seconds if d.backoff_seconds is not None else reasoning.backoff_seconds,
+            invalid_stream_max_retries=(
+                d.invalid_stream_max_retries
+                if d.invalid_stream_max_retries is not None
+                else reasoning.invalid_stream_max_retries
+            ),
+            invalid_stream_retry_delay_seconds=(
+                d.invalid_stream_retry_delay_seconds
+                if d.invalid_stream_retry_delay_seconds is not None
+                else reasoning.invalid_stream_retry_delay_seconds
+            ),
             profiles={**reasoning.profiles, **d.profiles},
             api_key=api_key,
             fallback_to_reasoning=False,

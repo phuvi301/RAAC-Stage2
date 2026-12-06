@@ -157,7 +157,12 @@ def test_tasks_detail_and_mas_run(server, tmp_path):
     tasks = client.get("/api/tasks").json()
     assert [t["id"] for t in tasks["tasks"]] == ["T1", "T2", "T3", "T4"] and tasks["test_command"] == "python -m pytest -q"
     detail = client.get("/api/task", params={"id": "T2"}).json()
-    assert detail["requirement"].startswith("# Task T2:") and not detail["requirement_sent"] and "context_slice" not in detail["task"]
+    assert (
+        detail["requirement"].startswith("## Immutable Global Contract (READ-ONLY)")
+        and "# Task T2:" in detail["requirement"]
+        and not detail["requirement_sent"]
+        and "context_slice" not in detail["task"]
+    )
     assert client.get("/api/task", params={"id": "T9"}).status_code == 404
     assert "Level phải là" in client.post("/api/micro/run", json={"task": "T1", "level": "L9"}).json()["error"]
 
@@ -242,6 +247,32 @@ def test_run_all_from_the_web(server, tmp_path):
     client.post("/api/micro/run", json={"level": "auto", "gate": False})  # cả chuỗi qua RAAC v1 controller
     job = wait_job(client)
     assert job["status"] == "done" and job["result"]["tasks"] == ["T1", "T2", "T3", "T4"] and mas.calls == ["L1"] * 4
+
+
+def test_run_all_preserves_passed_task_after_config_change(server, tmp_path):
+    from raac.orchestration.store import OrchestrationArtifacts
+
+    workspace = plan_workspace(tmp_path)
+    mas = FakeMas()
+    client = server(WebState(workspace, mas=mas, run_ra=fake_ra))
+    options = {"level": "L3", "gate": False}
+    assert client.post("/api/micro/run", json={"task": "T1", **options}).status_code == 200
+    assert wait_job(client)["status"] == "done"
+
+    store = OrchestrationArtifacts(workspace)
+    saved = store.load_state()
+    first_task = saved.tasks["T1"]
+    saved.provenance["configs"]["configs/llm.yaml"]["sha256"] = "0" * 64
+    store.save_state(saved)
+
+    assert client.post("/api/micro/run", json=options).status_code == 200
+    job = wait_job(client)
+    assert job["status"] == "done", job["error"]
+    assert job["result"]["tasks"] == ["T1", "T2", "T3", "T4"]
+    assert mas.calls == ["L3"] * 4
+    state = store.load_state()
+    assert state.tasks["T1"] == first_task
+    assert state.provenance == saved.provenance
 
 
 def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatch):
@@ -363,11 +394,16 @@ def test_models_api_persists_per_component_overrides_and_forwards_to_macro_ra_an
     wait_job(client)
     assert seen_runtime[-1] == ("analyze", "ds/deepseek-v4.1-flash")
 
-    # 6. Orchestration/MAS receives default model, ra_model, and per-role role_models
+    # 6a. Forced level L3 skips RA (saves tokens) while forwarding default model and per-role role_models
     assert client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False}).status_code == 200
     assert wait_job(client)["status"] == "done"
-    assert seen_ra[-1] == ("T1", "ds/deepseek-v4.1-flash")
+    assert seen_ra == []
     assert seen_mas[-1] == ("ds/deepseek-v4-pro", {"coder": "cx/gpt-6-astra", "reviewer": "cc/claude-opus-5-5"})
+
+    # 6b. Auto level invokes RA with its requirement_analyzer override
+    assert client.post("/api/micro/run", json={"task": "T1", "level": "auto", "topology": "chain", "gate": False}).status_code == 200
+    assert wait_job(client)["status"] == "done"
+    assert seen_ra[-1] == ("T1", "ds/deepseek-v4.1-flash")
 
     # 7. Reloading state from same workspace restores overrides; reset clears file
     reloaded = WebState(ws)
@@ -398,6 +434,360 @@ def test_mas_context_endpoint_returns_live_turns_and_validates_params(server, tm
     body = resp.json()
     assert body["turn_count"] == 1 and body["turns"][0]["prompt_tokens"] == 50
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
+
+
+def test_mas_context_returns_diff_response_tool_schemas_and_raw_payload(server, tmp_path, monkeypatch):
+    from raac.webui import server as srv_mod
+    from raac.webui.mas_live import MAX_MSG_DISPLAY_CHARS
+
+    monkeypatch.setattr(srv_mod, "RESULTS", tmp_path)
+    run_dir = tmp_path / "chain-ctxfull"
+    run_dir.mkdir()
+    big_text = "A" * (MAX_MSG_DISPLAY_CHARS + 500)
+    tool_def = {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+        },
+    }
+    (run_dir / "llm.jsonl").write_text("\n".join([
+        json.dumps({
+            "event": "llm_request", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1,
+            "request": {
+                "model": "m1", "temperature": 0.0, "max_tokens": 4096, "tool_choice": "auto",
+                "tools": [tool_def],
+                "messages": [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}],
+            },
+        }),
+        json.dumps({
+            "event": "llm_call", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1, "status": 200,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cached_tokens": 0},
+        }),
+        json.dumps({
+            "event": "llm_response", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1, "finish_reason": "tool_calls", "served_model": "m1-served",
+            "message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"app.py\"}"}}],
+            },
+        }),
+        json.dumps({
+            "event": "llm_request", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2,
+            "request": {
+                "model": "m1", "temperature": 0.0, "max_tokens": 4096, "tool_choice": "auto",
+                "tools": [tool_def],
+                "messages": [
+                    {"role": "system", "content": "SYS"},
+                    {"role": "user", "content": "TASK"},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"app.py\"}"}}]},
+                    {"role": "tool", "tool_call_id": "tc1", "content": big_text},
+                ],
+            },
+        }),
+        json.dumps({
+            "event": "llm_call", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2, "status": 200,
+            "usage": {"prompt_tokens": 240, "completion_tokens": 35, "cached_tokens": 80},
+        }),
+        json.dumps({
+            "event": "llm_response", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2, "finish_reason": "stop", "served_model": "m1-served",
+            "message": {"role": "assistant", "content": "{\"summary\":\"done\"}"},
+        }),
+    ]) + "\n", encoding="utf-8")
+
+    client = server(WebState(None))
+    resp = client.get("/api/mas_context", params={"run_id": "chain-ctxfull", "agent": "coder"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["turn_count"] == 2 and body["selected_index"] == 1
+    assert body["turns"][1]["cached_tokens"] == 80
+    assert body["request_meta"]["tool_choice"] == "auto"
+    assert len(body["tool_schemas"]) == 1 and body["tool_schemas"][0]["name"] == "read_file"
+    assert body["response"]["finish_reason"] == "stop" and body["response"]["content"] == "{\"summary\":\"done\"}"
+    assert body["diff_summary"]["has_prev"] is True
+    assert body["diff_summary"]["prefix_unchanged"] == 2
+    assert body["diff_summary"]["added_count"] == 2
+    assert body["diff_summary"]["prefix_broken"] is False
+    assert [m["diff_status"] for m in body["messages"]] == ["same", "same", "added", "added"]
+    assert body["messages"][3]["truncated"] is True
+
+    full_body = client.get("/api/mas_context", params={"run_id": "chain-ctxfull", "agent": "coder", "full": "1"}).json()
+    assert full_body["messages"][3]["truncated"] is False
+    assert full_body["messages"][3]["content"] == big_text
+
+    raw_resp = client.get("/api/mas_context_raw", params={"run_id": "chain-ctxfull", "agent": "coder", "turn": "0"})
+    assert raw_resp.status_code == 200
+    raw = raw_resp.json()
+    assert raw["selected_index"] == 0
+    assert raw["request"]["tools"][0]["function"]["name"] == "read_file"
+    assert raw["response"]["finish_reason"] == "tool_calls"
+    assert raw["response"]["message"]["tool_calls"][0]["id"] == "tc1"
+
+
+def test_stop_job_cancels_running_job_and_records_run_id(server, tmp_path):
+    ws = plan_workspace(tmp_path)
+    started = threading.Event()
+
+    class BlockingMas:
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", run_handler=None, **_kwargs):
+            if run_handler:
+                run_handler({"run_id": "chain-stopped-1", "level": level, "topology": topology})
+            started.set()
+            if approval_handler:
+                await approval_handler({
+                    "invocation_id": "i1", "revision": 1, "operation_id": "o1", "arguments_hash": "h1",
+                    "role": "Tester", "tool": "run_tests", "arguments": {"command": "pytest"},
+                })
+            await asyncio.sleep(30)
+            return {"run_id": "chain-stopped-1", "status": "completed", "verdict": "PASS"}
+
+    client = server(WebState(ws, mas=BlockingMas(), run_ra=fake_ra))
+    # Idle -> 400
+    assert client.post("/api/job/stop", json={}).status_code == 400
+
+    assert client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain",
+                                               "approve": "ask", "gate": False}).status_code == 200
+    assert started.wait(timeout=5)
+    # Wait until approval is pending or job is clearly running inside MAS
+    for _ in range(50):
+        j = client.get("/api/job").json()
+        if j and j.get("approvals"):
+            break
+        time.sleep(0.02)
+
+    stop_resp = client.post("/api/job/stop", json={})
+    assert stop_resp.status_code == 200 and stop_resp.json()["cancel_requested"] is True
+    job = wait_job(client)
+    assert job["status"] == "cancelled"
+
+    tasks = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
+    assert tasks["T1"]["micro"]["status"] == "failed"
+    assert tasks["T1"]["micro"]["run_id"] == "chain-stopped-1"
+
+
+def test_mas_live_resume_metadata_and_resume_role_endpoint(server, tmp_path, monkeypatch):
+    from raac.orchestration.store import OrchestrationArtifacts, TaskAttempt, TaskRecord
+    from raac.webui import server as srv_mod
+
+    ws = plan_workspace(tmp_path / "ws")
+    results_dir = tmp_path / "results"
+    run_dir = results_dir / "chain-stopped-l3"
+    run_dir.mkdir(parents=True)
+    # Simulate an L3 run stopped mid-Tester (only llm.jsonl, NO result.json)
+    (run_dir / "llm.jsonl").write_text("\n".join([
+        json.dumps({"event": "run_started", "level": "L3", "decision": {"topology": "chain"}}),
+        json.dumps({"event": "agent_completed", "agent_id": "analyst", "output": {
+            "summary": "s", "acceptance_criteria": ["ac1"]}}),
+        json.dumps({"event": "agent_completed", "agent_id": "planner", "output": {
+            "summary": "p", "steps": ["step1"]}}),
+        json.dumps({"event": "agent_completed", "agent_id": "coder", "output": {
+            "summary": "c", "patch": "diff --git a/a.py b/a.py\n+ok\n", "evidence": ["e1"]}}),
+        json.dumps({"event": "agent_started", "agent_id": "tester"}),
+        json.dumps({"event": "run_cancelled", "stop_reason": "cancelled"}),
+    ]) + "\n", encoding="utf-8")
+    monkeypatch.setattr(srv_mod, "RESULTS", results_dir)
+
+    # Seed state.json linking T1 to chain-stopped-l3
+    from raac.orchestration import runner as orch_runner
+    _, _, _, _, store, state_obj = orch_runner._prepare(
+        ws, config=None, config_path=None, force_level=None, project=orch_runner.PROJECT, enforce_provenance=False,
+    )
+    state_obj.tasks["T1"].status = "failed"
+    state_obj.tasks["T1"].mas_run_id = "chain-stopped-l3"
+    state_obj.tasks["T1"].attempts.append(TaskAttempt(
+        attempt=1, started_at="2026-12-01T00:00:00Z", finished_at="2026-12-01T00:01:00Z",
+        profile=[2, 2, 2, 2], decision={"level": "L3", "topology": "chain", "profile": [2, 2, 2, 2]},
+        mas_run_id="chain-stopped-l3", mas_status="cancelled", error="cancelled",
+    ))
+    store.save_state(state_obj)
+
+    captured = []
+
+    class ResumeInspectMas(FakeMas):
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", resume_from=None, **kwargs):
+            captured.append((level, topology, resume_from))
+            return {"run_id": "chain-resumed-1", "status": "completed", "verdict": "PASS",
+                    "diff": "+++ b/a.py\n", "usage": {"prompt_tokens": 12, "completion_tokens": 3}}
+
+    client = server(WebState(ws, mas=ResumeInspectMas(), run_ra=fake_ra))
+
+    live = client.get("/api/mas_live", params={"run_id": "chain-stopped-l3"})
+    assert live.status_code == 200
+    snap = live.json()
+    assert snap["task_id"] == "T1"
+    assert snap["resumable_roles"] == ["analyst", "planner", "coder", "tester"]
+    assert snap["recommended_resume"] == "tester"
+
+    # Missing prerequisite (reviewer needs tester report) -> immediate 400
+    bad = client.post("/api/orch/resume_role", json={
+        "task": "T1", "run_id": "chain-stopped-l3", "role": "reviewer", "gate": False,
+    })
+    assert bad.status_code == 400 and "Tester" in bad.json()["error"]
+
+    # Valid resume from tester with user note
+    ok = client.post("/api/orch/resume_role", json={
+        "task": "T1", "run_id": "chain-stopped-l3", "role": "tester",
+        "gate": False, "note": "Chỉ chạy unit test",
+    })
+    assert ok.status_code == 200
+    job = wait_job(client)
+    assert job["status"] == "done" and job["result"]["status"] == "passed"
+    assert len(captured) == 1
+    lvl, topo, rf = captured[0]
+    assert lvl == "L3" and topo == "chain"
+    assert rf["entry_node"] == "tester" and rf["source_run_id"] == "chain-stopped-l3"
+    assert rf["state"]["spec"]["summary"] == "s"
+    assert rf["state"]["plan"]["summary"] == "p"
+    assert rf["state"]["hub_note"] == "Chỉ chạy unit test"
+    tasks = {t["id"]: t for t in client.get("/api/tasks").json()["tasks"]}
+    assert tasks["T1"]["micro"]["status"] == "passed" and tasks["T1"]["micro"]["run_id"] == "chain-resumed-1"
+
+
+def test_env_missing_structured_error_contract_and_custom_keys(server, tmp_path, monkeypatch):
+    for key in ("APP_SECRET", "ESMS_API_KEY", "EXTRA_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    ws = plan_workspace(tmp_path)
+    # Add contract env_vars descriptions to tasks.json
+    tasks_path = ws / ".raac/pre_executor/tasks.json"
+    tasks_data = json.loads(tasks_path.read_text(encoding="utf-8"))
+    tasks_data["global_runtime_contract"]["env_vars"] = {
+        "APP_SECRET": "Bí mật ký HMAC phía máy chủ.",
+        "ESMS_API_KEY": "Khóa API eSMS.vn.",
+        "JAVA_HOME": "Thư mục JDK",
+    }
+    tasks_path.write_text(json.dumps(tasks_data), encoding="utf-8")
+    from raac.pre_executor import gate as pe_gate
+    pe_gate.approve(Artifacts(ws), "project_manager")
+    (ws / "backend/src/main/resources").mkdir(parents=True)
+    (ws / "backend/src/main/resources/application.yml").write_text("secret: ${APP_SECRET}\n", encoding="utf-8")
+
+    client = server(WebState(ws, mas=FakeMas(), run_ra=fake_ra))
+
+    ov = client.get("/api/overview").json()
+    assert ov["env"]["missing_count"] == 1 and ov["env"]["missing"] == ["APP_SECRET"]
+    assert ov["env"]["contract_count"] == 2  # JAVA_HOME excluded
+
+    # Starting MAS returns structured code=missing_env so the frontend can immediately open the Env modal
+    blocked = client.post("/api/micro/run", json={"task": "T1", "level": "L1", "gate": False})
+    assert blocked.status_code == 400
+    payload = blocked.json()
+    assert payload["code"] == "missing_env"
+    assert payload["missing"] == ["APP_SECRET"]
+    assert payload["env"]["descriptions"]["APP_SECRET"] == "Bí mật ký HMAC phía máy chủ."
+
+    # Reject invalid env key name
+    bad = client.post("/api/env", json={"values": {"123BAD": "x"}})
+    assert bad.status_code == 400
+
+    # Save required + contract + custom key -> no secret values ever returned in API
+    saved = client.post("/api/env", json={"values": {
+        "APP_SECRET": "sec-abc-999",
+        "ESMS_API_KEY": "esms-xyz-888",
+        "EXTRA_KEY": "val-777",
+    }})
+    assert saved.status_code == 200
+    body = saved.json()
+    assert body["missing"] == []
+    assert body["provided"]["APP_SECRET"] == ".env"
+    assert body["contract_provided"]["ESMS_API_KEY"] == ".env"
+    assert body["custom_keys"] == ["EXTRA_KEY"]
+    assert "sec-abc-999" not in saved.text and "esms-xyz-888" not in saved.text and "val-777" not in saved.text
+
+    # Delete custom key
+    after_del = client.post("/api/env", json={"delete": ["EXTRA_KEY"]}).json()
+    assert after_del["custom_keys"] == []
+    assert after_del["provided"]["APP_SECRET"] == ".env"
+
+
+def test_mid_pipeline_env_request_pauses_job_and_resumes_after_web_submit(server, tmp_path, monkeypatch):
+    import os
+
+    for key in ("APP_SECRET", "ESMS_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    ws = plan_workspace(tmp_path)
+    observed = []
+
+    class MidEnvMas:
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", **_kwargs):
+            cfg_file = workspace / "backend/src/main/resources/application.yml"
+            if not cfg_file.exists():
+                cfg_file.parent.mkdir(parents=True, exist_ok=True)
+                cfg_file.write_text("app:\n  secret: ${APP_SECRET}\n  esms: ${ESMS_API_KEY}\n", encoding="utf-8")
+            else:
+                observed.append((os.environ.get("APP_SECRET"), os.environ.get("ESMS_API_KEY")))
+            return {"run_id": "chain-mid", "status": "completed", "verdict": "PASS",
+                    "diff": "+++ b/a.py\n", "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    client = server(WebState(ws, mas=MidEnvMas(), run_ra=fake_ra))
+    resp = client.post("/api/micro/run", json={"level": "L1", "gate": False, "approve": "all"})
+    assert resp.status_code == 200
+
+    # Wait for pipeline to pause before T2 waiting for APP_SECRET & ESMS_API_KEY
+    env_req = None
+    for _ in range(100):
+        j = client.get("/api/job").json()
+        if j and j.get("env_requests"):
+            env_req = j["env_requests"][0]
+            break
+        time.sleep(0.05)
+    assert env_req is not None
+    assert env_req["request"]["task_id"] == "T2"
+    assert env_req["request"]["missing"] == ["APP_SECRET", "ESMS_API_KEY"]
+
+    # Partial submission keeps the job paused and reports the remaining missing key
+    partial = client.post("/api/env/submit", json={"id": env_req["id"], "values": {"APP_SECRET": "top-secret-1"}})
+    assert partial.status_code == 400 and "ESMS_API_KEY" in partial.json()["error"]
+    still = client.get("/api/job").json()
+    assert still["status"] == "running" and still["env_requests"][0]["request"]["missing"] == ["ESMS_API_KEY"]
+
+    # Submitting the remaining key resumes the pipeline and never leaks secrets into job logs
+    complete = client.post("/api/env/submit", json={"id": env_req["id"], "values": {"ESMS_API_KEY": "top-secret-2"}})
+    assert complete.status_code == 200 and complete.json()["ok"] is True
+    job = wait_job(client)
+    assert job["status"] == "done" and job["result"]["status"] == "completed"
+    assert job["result"]["tasks"] == ["T1", "T2", "T3", "T4"]
+    assert observed == [("top-secret-1", "top-secret-2")] * 3
+    assert "top-secret-1" not in "\n".join(job["lines"]) and "top-secret-2" not in "\n".join(job["lines"])
+
+
+def test_mid_pipeline_env_request_cancel_stops_cleanly(server, tmp_path, monkeypatch):
+    monkeypatch.delenv("APP_SECRET", raising=False)
+    ws = plan_workspace(tmp_path)
+
+    class MidEnvMas:
+        async def __call__(self, workspace, requirement, topology="chain", approval_handler=None, *,
+                           level="L3", **_kwargs):
+            cfg_file = workspace / "backend/src/main/resources/application.yml"
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_file.write_text("app:\n  secret: ${APP_SECRET}\n", encoding="utf-8")
+            return {"run_id": "chain-mid-cancel", "status": "completed", "verdict": "PASS",
+                    "diff": "+++ b/a.py\n", "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    client = server(WebState(ws, mas=MidEnvMas(), run_ra=fake_ra))
+    assert client.post("/api/micro/run", json={"level": "L1", "gate": False, "approve": "all"}).status_code == 200
+
+    req_id = None
+    for _ in range(100):
+        j = client.get("/api/job").json()
+        if j and j.get("env_requests"):
+            req_id = j["env_requests"][0]["id"]
+            break
+        time.sleep(0.05)
+    assert req_id is not None
+
+    cancel_resp = client.post("/api/env/submit", json={"id": req_id, "cancel": True})
+    assert cancel_resp.status_code == 200 and cancel_resp.json()["cancelled"] is True
+    job = wait_job(client)
+    assert job["status"] == "failed" and "APP_SECRET" in (job["error"] or "")
 
 
 @pytest.mark.asyncio

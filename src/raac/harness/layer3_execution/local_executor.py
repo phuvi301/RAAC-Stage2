@@ -36,6 +36,43 @@ class OutputLimitError(RuntimeError):
     pass
 
 
+class _GateOutput:
+    """Drain a gate stream while retaining bounded head/tail and a diagnostic line."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.count = 0
+        self.partial = b""
+        self.diagnostic = ""
+        self.priority = 0
+
+    def append(self, chunk):
+        self.count += len(chunk)
+        split = min(len(chunk), self.limit - len(self.head))
+        self.head.extend(chunk[:split])
+        self.tail.extend(chunk[split:])
+        del self.tail[:max(0, len(self.tail) - self.limit)]
+        lines = (self.partial + chunk).split(b"\n")
+        self.partial = lines.pop()[-4096:]
+        for line in lines:
+            self.inspect(line)
+
+    def inspect(self, line):
+        for priority, marker in ((3, b"FATAL:"), (2, b"Caused by:"), (1, b"[ERROR]")):
+            offset = line.find(marker)
+            if offset >= 0 and priority > self.priority:
+                self.priority = priority
+                self.diagnostic = line[offset:offset + 500].decode("utf-8", "replace").strip()
+                break
+
+    def text(self):
+        self.inspect(self.partial)
+        marker = b"\n[... output truncated ...]\n" if self.count > len(self.head) + len(self.tail) else b""
+        return (self.head + marker + self.tail).decode("utf-8", "replace")
+
+
 class LocalExecutor:
     def __init__(self, policy: LocalExecutionPolicy):
         self.policy = policy
@@ -104,7 +141,8 @@ class LocalExecutor:
             transport.close()
             await asyncio.sleep(0)
 
-    async def run_command(self, root: Path, *, command, cwd=".", env=None, timeout_seconds=None, unlimited=False):
+    async def run_command(self, root: Path, *, command, cwd=".", env=None, timeout_seconds=None, unlimited=False,
+                          capture_gate_output=False):
         root = Path(root).resolve()
         relative = repo_path(cwd, allow_root=True)
         directory = (root / relative).resolve()
@@ -132,6 +170,7 @@ class LocalExecutor:
             return {**result, "error_kind": type(error).__name__,
                     "summary": "Cannot start command on laptop: " + str(error)}
         outputs = {"stdout": bytearray(), "stderr": bytearray()}
+        gate_streams = {key: _GateOutput(self.policy.max_output_bytes // 4) for key in outputs} if capture_gate_output else {}
 
         async def read(stream, name):
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -163,6 +202,9 @@ class LocalExecutor:
 
             try:
                 while chunk := await stream.read(8192):
+                    if gate_streams:
+                        gate_streams[name].append(chunk)
+                        continue
                     remaining = self.policy.max_output_bytes - sum(map(len, outputs.values()))
                     accepted = chunk[:max(0, remaining)]
                     outputs[name].extend(accepted)
@@ -196,6 +238,11 @@ class LocalExecutor:
                 await asyncio.gather(combined, return_exceptions=True)
                 await self._close_transport(process)
         result.update({name: data.decode("utf-8", errors="replace") for name, data in outputs.items()})
+        if gate_streams:
+            result.update({name: stream.text() for name, stream in gate_streams.items()})
+            if process.returncode and result["status"] == "completed":
+                cause = max(gate_streams.values(), key=lambda stream: stream.priority).diagnostic
+                result["summary"] = cause or f"Command exited with code {process.returncode}"
         result["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
         return result
 

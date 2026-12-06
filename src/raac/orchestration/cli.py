@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--workspace", required=True)
     run_cmd.add_argument("--model", help="model ghi đè cho RA và Micro")
     run_cmd.add_argument("--force-level", choices=["L1", "L2", "L3"], help="ép level chạy đối chứng")
+    run_cmd.add_argument("--always-run-ra", action="store_true",
+                         help="vẫn chạy Requirement Analyzer dù đang dùng --force-level (phục vụ benchmark thu thập profile)")
     run_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"], help="topology khi chạy L3")
     run_cmd.add_argument("--hub", choices=["rules", "llm"], help="chế độ Hub khi chạy L3 star")
     run_cmd.add_argument("--auto-approve", action="store_true", help="tự duyệt tool/gate (benchmark/unattended)")
@@ -62,6 +64,8 @@ def _print_event(event: dict) -> None:
     tid = event.get("task_id", "")
     if kind == "task_ra_started":
         print(f"[{tid}] Đang chấm Requirement Profile (C, T, S, A)...", flush=True)
+    elif kind == "task_ra_skipped":
+        print(f"[{tid}] Bỏ qua Requirement Analyzer (đang ép {event.get('force_level')}).", flush=True)
     elif kind == "task_decided":
         dec = event["decision"]
         topo = f" ({dec['topology']})" if dec.get("topology") else ""
@@ -72,6 +76,14 @@ def _print_event(event: dict) -> None:
         print(f"[{tid}] Đang chạy Task Gate...", flush=True)
     elif kind == "task_passed":
         print(f"[{tid}] PASS (run_id={event.get('mas_run_id')})", flush=True)
+    elif kind == "task_prerequisite_created":
+        print(
+            f"[{tid}] Reviewer tạo task tiên quyết {event.get('prerequisite_task_id')} trước {tid}: "
+            f"{event.get('title')} ({', '.join(event.get('target_paths') or [])})",
+            flush=True,
+        )
+    elif kind == "task_prerequisite_rejected":
+        print(f"[{tid}] Bỏ qua đề xuất task tiên quyết: {event.get('reason')}", file=sys.stderr, flush=True)
     elif kind == "task_failed":
         print(f"[{tid}] FAIL: {event.get('error')}", file=sys.stderr, flush=True)
     elif kind == "task_skipped":
@@ -188,7 +200,11 @@ def main(argv=None, *, run_pipeline_fn=None, run_tui_fn=None, read=None) -> int:
         if not args.allow_missing_env:
             ask_missing_env(workspace, read=read)
         pipeline = run_pipeline_fn or runner.run_pipeline
-        extra = {"allow_missing_env": True} if args.allow_missing_env else {}
+        extra = {}
+        if args.allow_missing_env:
+            extra["allow_missing_env"] = True
+        if args.always_run_ra:
+            extra["always_run_ra"] = True
         result = asyncio.run(pipeline(
             workspace,
             **extra,

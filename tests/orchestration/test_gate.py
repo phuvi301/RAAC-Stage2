@@ -36,6 +36,19 @@ def test_run_task_gate_executes_real_passing_and_failing_commands(tmp_path: Path
     assert fail_res.exit_code == 1
 
 
+@pytest.mark.parametrize("code", [0, 7])
+def test_verbose_gate_preserves_exit_and_first_diagnostic(tmp_path, code):
+    (tmp_path / "verbose.py").write_text(
+        "import sys\nprint('begin')\nprint('x' * 180000)\n"
+        "print('FATAL: invalid timezone')\nprint('y' * 180000)\nprint('end')\n"
+        f"sys.exit({code})\n", encoding="utf-8")
+    gate = asyncio.run(run_task_gate(tmp_path, {"test_command": "python verbose.py"}, config=TaskGateConfig()))
+    assert gate.exit_code == code and gate.passed == (code == 0)
+    assert "begin" in gate.stdout_tail and "end" in gate.stdout_tail
+    if code:
+        assert "FATAL: invalid timezone" in gate.summary
+
+
 def test_run_task_gate_skips_when_disabled_and_fails_on_unsafe_or_denied(tmp_path: Path):
     skipped = asyncio.run(run_task_gate(
         tmp_path, {"test_command": ""}, config=TaskGateConfig(run_test_command=False),
