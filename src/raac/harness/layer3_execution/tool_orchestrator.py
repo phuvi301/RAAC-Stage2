@@ -22,7 +22,7 @@ from raac.common.errors import WorkspaceIntegrityError
 from .local_executor import execution_context
 from .local_test_runner import normalize_pytest_report
 from .tool_errors import ObservationLookupError, describe_tool_error
-from .tools.paths import repo_path
+from .tools.paths import repo_path, safe_report_path
 from .tools.workspace import EditConflictError
 
 
@@ -34,7 +34,10 @@ class Arguments(BaseModel):
     def relative_path(cls, value, info):
         if value is not None:
             try:
-                repo_path(value, allow_root=info.field_name == "cwd")
+                if info.field_name == "report_path":
+                    safe_report_path(value)
+                else:
+                    repo_path(value, allow_root=info.field_name == "cwd")
             except ValueError:
                 raise ValueError("Use a repository-relative path; cwd='.' means repository root (not /workspace)") from None
         return value
@@ -46,11 +49,57 @@ class ReadFile(Arguments):
     end_line: int | None = Field(default=None, ge=1)
 
 
-class ReplaceText(Arguments):
-    path: str
+class TextEdit(Arguments):
     old_text: str = Field(min_length=1, max_length=2097152)
     new_text: str = Field(max_length=2097152)
     expected_occurrences: int = Field(default=1, ge=1, le=100)
+
+
+class ReplaceText(Arguments):
+    path: str
+    old_text: str | None = Field(default=None, min_length=1, max_length=2097152)
+    new_text: str | None = Field(default=None, max_length=2097152)
+    expected_occurrences: int = Field(default=1, ge=1, le=100)
+    edits: list[TextEdit] | None = Field(default=None, min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_single_or_multi(self):
+        has_single = self.old_text is not None or self.new_text is not None
+        has_multi = self.edits is not None
+        if has_single and has_multi:
+            raise ValueError("Provide either old_text/new_text or edits, not both")
+        if has_multi:
+            return self
+        if self.old_text is None or self.new_text is None:
+            raise ValueError("Provide both old_text and new_text, or provide an edits list")
+        return self
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": "string"},
+                "new_text": {"type": "string"},
+                "expected_occurrences": {"type": "integer"},
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "old_text": {"type": "string"},
+                            "new_text": {"type": "string"},
+                            "expected_occurrences": {"type": "integer"},
+                        },
+                        "required": ["old_text", "new_text"],
+                        "type": "object",
+                    },
+                },
+            },
+            "required": ["path"],
+            "type": "object",
+        }
 
 
 class FilePath(Arguments):
@@ -120,6 +169,20 @@ class ListFiles(Arguments):
     path: str = "."
     recursive: bool = True
     limit: int = Field(default=200, ge=1, le=2000)
+    pattern: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string"},
+                "recursive": {"type": "boolean"},
+                "limit": {"type": "integer"},
+                "pattern": {"type": "string"},
+            },
+            "type": "object",
+        }
 
 
 class RunTests(Arguments):
@@ -132,9 +195,9 @@ class RunTests(Arguments):
         return values
 
     command: list[str] | None = Field(default=None, min_length=1, max_length=64)
-    cwd: str | None = Field(default=None, description="Repository-relative directory; '.' is repository root.")
+    cwd: str | None = Field(default=None, description="Repo-relative directory; '.' is root.")
     env: dict[str, str] | None = None
-    report_path: str | None = Field(default=None, description="Custom JUnit runner only: XML path relative to cwd. Pytest reports are managed outside the repository; omit this field.")
+    report_path: str | None = Field(default=None, description="Custom JUnit XML path relative to cwd; omit for pytest.")
 
 
 class RunCommand(Arguments):
@@ -161,11 +224,11 @@ SCHEMAS = {"read_tool_result": ReadToolResult, "read_file": ReadFile, "edit_file
            "replace_text": ReplaceText}
 DESCRIPTIONS = {
     "read_tool_result": "Read an observed run_tests/run_command result from this run without executing it again. Supply observation_ref and path keys/indices, e.g. results / index 0 / details, summary, or stdout. offset/limit page list items (at most 10) or text characters (at most 4000). Nested large values return a preview; descend to the indicated field for exact text. Fields differ between reports; a wrong path returns the fields that exist there, so try an empty path first. Reports are historical, not proof current code passes.",
-    "list_files": "List repository-relative file paths, excluding VCS, credentials, and dependency caches.",
+    "list_files": "List repo-relative paths (optional glob pattern); excludes VCS, credentials, and caches.",
     "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
     "edit_file": "Create/replace one file (path+content) or up to 8 files (files=[{path,content}]).",
-    "replace_text": "Replace an exact text match in an existing repository file within write permissions.",
+    "replace_text": "Replace exact text (old_text+new_text or atomic edits list) in an existing file.",
     "delete_file": "Delete one repository file within role write permissions.",
     "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat.",
     "run_command": "Run a command argv in a repository-relative cwd with optional env and timeout.",
@@ -423,9 +486,15 @@ class ToolOrchestrator:
             return {"ok": False, "error": "Invalid tool arguments", "error_kind": "ValidationError",
                     "validation_errors": exc.errors(include_input=False, include_context=False, include_url=False)}
         except EditConflictError as exc:
-            return {"ok": False, "error_kind": "EditConflict", "matches": exc.actual,
-                    "expected_occurrences": exc.expected,
-                    "error": "No file was written. Re-read the current region and provide an exact, unambiguous old_text."}
+            err = {
+                "ok": False, "error_kind": "EditConflict", "matches": exc.actual,
+                "expected_occurrences": exc.expected,
+                "error": "No file was written. Re-read the current region and provide an exact, unambiguous old_text.",
+            }
+            if exc.edit_index is not None:
+                err["edit_index"] = exc.edit_index
+                err["error"] = f"Conflict at edits[{exc.edit_index}]. No file was written. Re-read the current region and fix that edit."
+            return err
         except WorkspaceIntegrityError as exc:
             return {"ok": False, "error_kind": "WorkspaceIntegrityError", "path": exc.path,
                     "error": str(exc), "violation": "unauthorized_repository_mutation"}

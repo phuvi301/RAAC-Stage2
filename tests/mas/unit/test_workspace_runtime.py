@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -11,8 +12,9 @@ from raac.collaboration.levels.l3_collaboration import ChainLimits, ChainNodes, 
 from raac.common.errors import WorkspaceSnapshotError
 from raac.harness.layer1_lifecycle import AgentRunner
 from raac.harness.layer2_core.context_manager import RoleContextPolicy
+from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
-from raac.harness.layer3_execution.tools.paths import repo_path
+from raac.harness.layer3_execution.tools.paths import repo_path, test_path as is_test_path
 from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
 from raac.llm.client import LLMClient
 from raac.llm.config import LLMConfig
@@ -29,6 +31,8 @@ RUNTIME_FILES = (
     "xarray/.python-3.9.13/python.exe",
     "xarray/.python-3.8.10-installer.exe",
     "xarray/.python-3.9.13-installer.exe",
+    "xarray/node_modules.pre-t2/@esbuild/esbuild.exe",
+    "xarray/node_modules.backup/pkg/index.js",
 )
 
 
@@ -74,6 +78,7 @@ def test_runtime_excluded_before_and_after_environment_setup(project, relative):
 @pytest.mark.parametrize("relative", (
     "xarray/.python-tools/helper.py", "xarray/.venv_config/settings.py",
     "xarray/.venv39_notes.py", "xarray/python39/helper.py", "xarray/venv_helpers.py",
+    "xarray/node_modules.helpers/source.js",
 ))
 def test_similarly_named_source_is_preserved(project, relative):
     source = project / "repo" / relative
@@ -198,3 +203,175 @@ def test_preflight_errors_are_logged_without_calling_model_or_claiming_invalid_o
     failure = next(event for event in events if event["event"] == "agent_failed")
     assert failure["code"] == code and failure["stage"] == "workspace_preflight"
     assert not any(event["event"] == "llm_request" for event in events)
+
+
+def test_snapshot_skips_build_dirs_binary_artifacts_and_oversized_in_place_files(tmp_path):
+    ws_dir = tmp_path / "app"
+    ws_dir.mkdir()
+    (ws_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (ws_dir / "backend/target").mkdir(parents=True)
+    (ws_dir / "backend/target/app.jar").write_bytes(b"J" * (WorkspaceTools.max_file_bytes + 100))
+    (ws_dir / "uploads").mkdir()
+    (ws_dir / "uploads/demo.mp4").write_bytes(b"M" * (WorkspaceTools.max_file_bytes + 100))
+    (ws_dir / "data.sqlite").write_bytes(b"S" * (WorkspaceTools.max_file_bytes + 100))
+    # Even an oversized non-artifact text file in in_place mode is skipped safely instead of killing the run.
+    (ws_dir / "huge_lock.json").write_bytes(b"x" * (WorkspaceTools.max_file_bytes + 100))
+
+    ws = WorkspaceTools(ws_dir, None, requirement="Build demo app")
+    snap = ws._snapshot()
+    assert set(snap.keys()) == {"main.py"}
+    assert "huge_lock.json" in ws._skipped_large_files
+    assert "backend/target/app.jar" not in snap
+    assert "uploads/demo.mp4" not in snap
+    assert "data.sqlite" not in snap
+
+
+@pytest.mark.asyncio
+async def test_run_tests_allows_report_path_inside_excluded_target_dir(tmp_path):
+    ws_dir = tmp_path / "maven_app"
+    (ws_dir / "backend").mkdir(parents=True)
+    (ws_dir / "backend/pom.xml").write_text("<project/>", encoding="utf-8")
+
+    seen = []
+
+    class FakeExecutor:
+        async def run_tests(self, root, **spec):
+            seen.append(spec)
+            return {"status": "passed", "tests_run": 1, "failed": 0, "test_cases": ["ok"], "summary": "ok"}
+
+    ws = WorkspaceTools(ws_dir, FakeExecutor(), requirement="Maven task")
+    ws.contract_test_spec = {
+        "command": ["mvn", "-f", "backend/pom.xml", "test"],
+        "cwd": ".",
+        "env": {},
+        "report_path": "backend/target/surefire-reports",
+    }
+    res = await ws.run_tests()
+    assert res["status"] == "passed"
+    assert res["matches_contract"] is True
+    assert seen and seen[0]["report_path"] == "backend/target/surefire-reports"
+
+    # ToolOrchestrator schema validation also allows target/ report_path.
+    tools = ToolOrchestrator(ws)
+    tester = load_registry(ROOT / "registry").get("Tester")
+    orch_res = await tools.execute(tester, "run_tests", {
+        "command": ["mvn", "-f", "backend/pom.xml", "test"],
+        "cwd": ".",
+        "report_path": "backend/target/surefire-reports",
+    })
+    assert orch_res["ok"] is True and orch_res["result"]["status"] == "passed"
+
+
+def test_contract_only_exit_code_fallback_preserves_strict_default(tmp_path):
+    (tmp_path / "custom_ok.py").write_text("print('All checks green')\n", encoding="utf-8")
+    (tmp_path / "custom_zero.py").write_text("print('Ran 0 tests')\n", encoding="utf-8")
+    (tmp_path / "custom_fail.py").write_text("import sys; print('Assertion failed'); sys.exit(1)\n", encoding="utf-8")
+
+    executor = LocalExecutor(LocalExecutionPolicy(timeout_seconds=30.0))
+    ws = WorkspaceTools(tmp_path, executor, requirement="Test contract fallback")
+
+    strict_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd="."))
+    assert strict_res["status"] == "error" and strict_res["tests_run"] == 0
+
+    ws.contract_test_spec = {"command": [sys.executable, "custom_ok.py"], "cwd": ".", "env": {}, "report_path": None}
+    ws.test_spec = dict(ws.contract_test_spec)
+    ok_res = asyncio.run(ws.run_tests())
+    assert ok_res["status"] == "passed" and ok_res["report_mode"] == "exit_code_fallback"
+    assert ok_res["matches_contract"] is True
+
+    trial = asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd=".",
+                                     env={"JAVA_TOOL_OPTIONS": "-Duser.timezone=UTC"}))
+    assert trial["matches_contract"] is False and trial["status"] == "error"
+    verified = asyncio.run(ws.run_tests())
+    assert verified["matches_contract"] is True and verified["status"] == "passed"
+
+    ws.contract_test_spec = {"command": [sys.executable, "custom_zero.py"], "cwd": ".", "env": {}, "report_path": None}
+    ws.test_spec = dict(ws.contract_test_spec)
+    zero_res = asyncio.run(ws.run_tests())
+    assert zero_res["status"] == "error" and zero_res["tests_run"] == 0
+
+    ws.contract_test_spec = {"command": [sys.executable, "custom_fail.py"], "cwd": ".", "env": {}, "report_path": None}
+    ws.test_spec = dict(ws.contract_test_spec)
+    fail_res = asyncio.run(ws.run_tests())
+    assert fail_res["status"] == "failed" and fail_res["failed"] == 1
+    assert fail_res["report_mode"] == "exit_code_fallback"
+
+
+@pytest.mark.asyncio
+async def test_list_files_glob_pattern_and_replace_text_atomic_edits(tmp_path):
+    (tmp_path / "backend/service").mkdir(parents=True)
+    (tmp_path / "frontend/src").mkdir(parents=True)
+    (tmp_path / "backend/service/AuthService.java").write_text("class Auth {}\n", encoding="utf-8")
+    (tmp_path / "backend/App.java").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (tmp_path / "frontend/src/App.jsx").write_text("export default function App() {}\n", encoding="utf-8")
+
+    ws = WorkspaceTools(tmp_path, None, requirement="Test glob and multi-edit")
+    tools = ToolOrchestrator(ws)
+    coder = load_registry(ROOT / "registry").get("Coder")
+
+    java_files = await tools.execute(coder, "list_files", {"pattern": "*.java"})
+    assert java_files["ok"] is True
+    assert {f["path"] for f in java_files["result"]["files"]} == {
+        "backend/App.java", "backend/service/AuthService.java"
+    }
+    assert java_files["result"]["pattern"] == "*.java"
+
+    svc_files = await tools.execute(coder, "list_files", {"pattern": "backend/**/service/*.java"})
+    assert svc_files["ok"] is True
+    assert [f["path"] for f in svc_files["result"]["files"]] == ["backend/service/AuthService.java"]
+
+    bad_glob = await tools.execute(coder, "list_files", {"pattern": "../secret/*"})
+    assert bad_glob["ok"] is False
+
+    conflict = await tools.execute(coder, "replace_text", {
+        "path": "backend/App.java",
+        "edits": [
+            {"old_text": "a = 1", "new_text": "a = 10"},
+            {"old_text": "missing_line", "new_text": "nope"},
+        ],
+    })
+    assert conflict["ok"] is False and conflict["error_kind"] == "EditConflict" and conflict["edit_index"] == 1
+    assert (ws.root / "backend/App.java").read_text(encoding="utf-8") == "a = 1\nb = 2\nc = 3\n"
+
+    multi_ok = await tools.execute(coder, "replace_text", {
+        "path": "backend/App.java",
+        "edits": [
+            {"old_text": "a = 1", "new_text": "a = 10"},
+            {"old_text": "c = 3", "new_text": "c = 30"},
+        ],
+    })
+    assert multi_ok["ok"] is True
+    assert multi_ok["result"]["edits_applied"] == 2 and multi_ok["result"]["replacements"] == 2
+    assert (ws.root / "backend/App.java").read_text(encoding="utf-8") == "a = 10\nb = 2\nc = 30\n"
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("OrderService.Tests/CreateOrder.cs", True),
+        ("backend/src/OrderTests.cs", True),
+        ("backend/src/UserTest.java", True),
+        ("backend/spec/cart_spec.ts", True),
+        ("backend/auth/cart_spec.js", True),
+        ("frontend/src/Button.test.tsx", True),
+        ("backend/src/Contest.java", False),
+        ("backend/src/Inspect.py", False),
+        ("backend/src/OrderService.java", False),
+        ("backend/src/Test.java", False),
+    ],
+)
+def test_extended_test_path_conventions(path, expected):
+    assert is_test_path(path) is expected
+
+
+def test_windows_java_defaults_applied_for_maven_and_cmd(monkeypatch):
+    monkeypatch.setattr("raac.harness.layer3_execution.local_executor.sys.platform", "win32")
+    env = {}
+    LocalExecutor._apply_windows_java_defaults(env, ["cmd", "/c", "mvnw.cmd", "test"])
+    assert "-Duser.timezone=UTC" in env["JAVA_TOOL_OPTIONS"]
+    assert "-Dapi.version=1.44" in env["JAVA_TOOL_OPTIONS"]
+    assert env["DOCKER_API_VERSION"] == "1.44"
+
+    py_env = {}
+    LocalExecutor._apply_windows_java_defaults(py_env, ["python", "-m", "pytest"])
+    assert "JAVA_TOOL_OPTIONS" not in py_env
