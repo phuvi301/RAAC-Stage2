@@ -58,9 +58,49 @@ def approve(artifacts: Artifacts, flow: str) -> str:
     return digest
 
 
+DEFAULT_GITIGNORE = "\n".join([
+    "# Build & dependency outputs",
+    "target/",
+    "dist/",
+    "build/",
+    "node_modules/",
+    ".gradle/",
+    ".next/",
+    ".nuxt/",
+    ".vite/",
+    ".turbo/",
+    "coverage/",
+    ".venv/",
+    "venv/",
+    "__pycache__/",
+    "*.pyc",
+    "# Secrets & local env",
+    ".env",
+    ".env.*",
+    "!.env.example",
+    "!.env.sample",
+    "!.env.template",
+    "",
+])
+
+
+def ensure_root_gitignore(workspace) -> bool:
+    """Tạo .gitignore mặc định ở gốc workspace nếu chưa có để loại target/, dist/, node_modules/, .env..."""
+    gitignore = workspace / ".gitignore"
+    if gitignore.exists():
+        return False
+    try:
+        gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
 def ensure_git_repo(workspace) -> bool:
     """git init workspace nếu chưa có .git (chỉ tạo repo rỗng, không commit). True nếu vừa tạo.
+    Đồng thời đảm bảo có .gitignore mặc định ở gốc workspace để git/MAS không quét nhầm target/, dist/, node_modules/.
     Máy không có git hoặc git lỗi thì bỏ qua: không chặn việc duyệt."""
+    ensure_root_gitignore(workspace)
     if (workspace / ".git").exists():
         return False
     try:

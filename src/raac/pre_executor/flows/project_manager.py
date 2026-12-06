@@ -12,7 +12,10 @@ cho task; mọi module có task.
 """
 
 import heapq
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
+
+from raac.harness.layer3_execution.tools.paths import ENV_TEMPLATE_FILES
 
 from .. import gate
 from ..artifacts import Artifacts
@@ -35,6 +38,10 @@ ROLE = "ProjectManager"
 OUTPUT_FILE = "tasks.json"
 SCHEMA_VERSION = "tasks-v3"
 SHARED_CONSTRAINT_CATEGORIES = ("architecture", "convention")  # áp dụng cho mọi task
+SCHEMA_FILE = re.compile(
+    r"(?:^|/)(?:schema\.(?:sql|prisma)|migrations?/(?:[^/]+/)*[^/]+\.sql)$",
+    re.IGNORECASE,
+)
 _RUNNER_MANIFESTS = (
     ({"npm", "pnpm", "yarn"}, ("package.json",)),
     ({"mvn", "mvnw"}, ("pom.xml",)),
@@ -126,6 +133,23 @@ def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
         known = {task.id for task in tasks}
         problems = duplicates("task id", [task.id for task in tasks])
         problems += duplicates("task title", [task.title.strip().lower() for task in tasks])
+        runtime = sa_data.get("runtime_contract") or {}
+        for field, required in (("env_examples", runtime.get("env_vars", {})),
+                                ("startup_guides", runtime.get("runnable_components", []))):
+            owners = [key for task in tasks for key in getattr(task, field)]
+            problems += duplicates(field, owners)
+            for missing in sorted(set(required) - set(owners)):
+                problems.append(f"Assign {missing} in {field} to the task that introduces it")
+            for task in tasks:
+                for key, path in getattr(task, field).items():
+                    error = validate_relative_path(path)
+                    if error:
+                        problems.append(f"{task.id} {field}: {error}")
+                    if field == "env_examples" and (key not in required or PurePosixPath(path).name
+                                                     not in ENV_TEMPLATE_FILES):
+                        problems.append(f"{task.id}: use a declared runtime variable and a dotenv example for {key}")
+                    if field == "startup_guides" and required and key not in required:
+                        problems.append(f"{task.id}: unknown runnable component {key}")
 
         graph = {}
         for task in tasks:
@@ -202,10 +226,52 @@ def _pick(items, wanted) -> list[dict]:
     return [item for item in items or [] if item.get("id") in wanted]
 
 
+def _covers(target: str, path: str) -> bool:
+    """target_paths phủ path (đúng file, thư mục cha; "" hoặc "." = toàn workspace)."""
+    prefix = str(target).replace("\\", "/").strip().rstrip("/")
+    return prefix in ("", ".") or path == prefix or path.startswith(prefix + "/")
+
+
+def shared_schema_files(sa_data: dict) -> list[str]:
+    """File lược đồ/migration dùng chung trong SA (vd. db/migration/V1__schema.sql, schema.prisma)."""
+    return [f["path"] for f in sa_data.get("files") or [] if SCHEMA_FILE.search(str(f.get("path", "")))]
+
+
+def touches_shared_schema(task: dict, sa_data: dict) -> bool:
+    files = shared_schema_files(sa_data)
+    return any(_covers(target, path) for target in task.get("target_paths") or [] for path in files)
+
+
+def context_data_models(task: dict, sa_data: dict) -> list[dict]:
+    """Data model task cần thấy: id PM liệt kê + model thuộc module của task; task chạm file lược đồ/migration dùng
+    chung thì nhận mọi data model (một migration chứa bảng của nhiều miền; thiếu DM là task bị kẹt)."""
+    models = sa_data.get("data_models") or []
+    if touches_shared_schema(task, sa_data):
+        return list(models)
+    wanted, modules = set(task.get("data_model_ids") or []), set(task.get("module_ids") or [])
+    return [model for model in models if model.get("id") in wanted or model.get("module_id") in modules]
+
+
+def context_feature_ids(task: dict, ba_spec: dict, sa_data: dict) -> list[str]:
+    """Feature làm bối cảnh: suy từ AC; task không giữ AC (vd. frontend ghép cặp) thì suy từ FR của API task dùng,
+    không có API thì theo module. Chỉ là bối cảnh, không thêm FR/AC phải làm."""
+    _, feature_ids = derived_scope(task, ba_spec)
+    if feature_ids:
+        return feature_ids
+    owner = {fr["id"]: fr["feature_id"] for fr in ba_spec.get("functional_requirements", [])}
+    found = {owner[frid] for api in _pick(sa_data.get("api_contracts"), task.get("api_contract_ids") or [])
+             for frid in api.get("fr_ids") or [] if frid in owner}
+    if not found:
+        found = {fid for module in _pick(sa_data.get("modules"), task.get("module_ids") or [])
+                 for fid in module.get("feature_ids") or []}
+    return [feature["id"] for feature in ba_spec.get("features", []) if feature["id"] in found]
+
+
 def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
     """Việc phải làm của task (FR chỉ kèm đúng AC của task) + bối cảnh cần thiết; giữ nguyên văn và thứ tự BA/SA."""
     wanted = set(task.get("acceptance_criteria_ids", []))
-    fr_ids, feature_ids = derived_scope(task, ba_spec)
+    fr_ids, _ = derived_scope(task, ba_spec)
+    feature_ids = context_feature_ids(task, ba_spec, sa_data)
     features = set(feature_ids)
     selected_frs, manual_checks = [], []
     for fr in ba_spec.get("functional_requirements", []):
@@ -223,20 +289,31 @@ def build_context_slice(task: dict, ba_spec: dict, sa_data: dict) -> dict:
     touches_security = (bool(security_nfrs & set(task["nfr_ids"]))
                         or any(item["category"] == "security" for item in constraints)
                         or bool(scoped_security & features))
+    scoped_integrations = _scoped(ba_spec.get("external_integrations"), features)
+    scoped_integration_ids = {item["id"] for item in scoped_integrations if isinstance(item, dict) and item.get("id")}
+    task_modules = set(task["module_ids"])
+    integration_specs = [
+        spec for spec in sa_data.get("external_integrations") or []
+        if spec.get("integration_id") in scoped_integration_ids or spec.get("module_id") in task_modules
+    ]
+    scoped_flows = [flow for flow in ba_spec.get("user_flows") or []
+                    if features & set(flow.get("feature_ids") or [])]
     return {
         "features": _pick(ba_spec.get("features"), feature_ids),
         "functional_requirements": selected_frs,
+        "user_flows": scoped_flows,
         "manual_checks": [*manual_checks, *(nfr for nfr in task_nfrs if _manual(nfr))],
         "non_functional_requirements": [nfr for nfr in task_nfrs if not _manual(nfr)],
         "modules": _pick(sa_data.get("modules"), task["module_ids"]),
-        "files": [f for f in sa_data.get("files") or [] if f.get("module_id") in set(task["module_ids"])],
+        "files": [f for f in sa_data.get("files") or [] if f.get("module_id") in task_modules],
         "api_contracts": _pick(sa_data.get("api_contracts"), task["api_contract_ids"]),
-        "data_models": _pick(sa_data.get("data_models"), task["data_model_ids"]),
+        "data_models": context_data_models(task, sa_data),
         "global_constraints": constraints,
         "security_architecture": architecture if touches_security and architecture else None,
-        "external_integrations": _scoped(ba_spec.get("external_integrations"), features),
-        "relevant_assumptions": [*(_text(item) for item in _scoped(ba_spec.get("assumptions"), features)),
-                                 *task["open_assumptions"]],
+        "external_integrations": scoped_integrations,
+        "external_integration_specs": integration_specs,
+        "constraints": list(ba_spec.get("constraints") or []),
+        "relevant_assumptions": list(task["open_assumptions"]),
         "relevant_open_questions": [_text(item) for item in _scoped(ba_spec.get("open_questions"), features)],
     }
 
@@ -246,7 +323,11 @@ def hydrate(output: dict, ba_spec: dict, sa_data: dict, mode: str) -> dict:
     tasks = {}
     for task in output["tasks"]:
         fr_ids, feature_ids = derived_scope(task, ba_spec)
-        tasks[task["id"]] = {**task, "fr_ids": fr_ids, "feature_ids": feature_ids}
+        paths = list(task["target_paths"])
+        for path in [*task.get("env_examples", {}).values(), *task.get("startup_guides", {}).values()]:
+            if path not in paths:
+                paths.append(path)
+        tasks[task["id"]] = {**task, "target_paths": paths, "fr_ids": fr_ids, "feature_ids": feature_ids}
     return {
         "schema_version": SCHEMA_VERSION,
         "summary": output["summary"],

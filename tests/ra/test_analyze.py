@@ -48,8 +48,16 @@ def sample_ba_spec() -> dict:
             {"id": "INT-2", "name": "Payment Gateway", "purpose": "thu tiền", "feature_ids": ["F-3"],
              "failure_behavior": "báo lỗi"},
         ],
-        "assumptions": [{"text": "giao toàn quốc", "clarification_id": None, "feature_ids": []},
-                        {"text": "email là duy nhất", "clarification_id": None, "feature_ids": ["F-1"]}],
+        "key_entities": [
+            {"id": "ENT-1", "name": "Account", "description": "tài khoản người dùng", "attributes": ["email"]},
+        ],
+        "user_flows": [
+            {"id": "UF-1", "name": "Đổi email", "actor": "khách hàng", "feature_ids": ["F-1"],
+             "steps": ["nhập email mới", "xác nhận qua mã"]},
+            {"id": "UF-2", "name": "Mua hàng", "actor": "khách hàng", "feature_ids": ["F-2", "F-3"],
+             "steps": ["thêm món vào giỏ", "thanh toán"]},
+        ],
+        "constraints": ["chỉ hỗ trợ VND"],
         "out_of_scope": ["app mobile"],
         "functional_requirements": [
             {"id": "FR-1", "feature_id": "F-1", "description": "đổi email có xác nhận", "priority": "high",
@@ -212,12 +220,16 @@ def test_select_task_and_build_ra_context_matches_pm_slice():
 
     assert spec_ctx["functional_requirements"] == t3_pm_slice["functional_requirements"]
     assert [ac["id"] for ac in spec_ctx["functional_requirements"][0]["acceptance_criteria"]] == ["FR-1.AC1"]
+    assert [u["id"] for u in spec_ctx["user_flows"]] == ["UF-1"]
     assert spec_ctx["manual_checks"] == t3_pm_slice["manual_checks"] == []
-    assert set(spec_ctx) == {"features", "functional_requirements", "manual_checks", "non_functional_requirements",
-                             "external_integrations", "assumptions", "open_questions"}
+    assert set(spec_ctx) == {"features", "functional_requirements", "user_flows", "manual_checks",
+                             "non_functional_requirements", "external_integrations", "key_entities",
+                             "constraints", "open_questions"}
     assert spec_ctx["non_functional_requirements"] == t3_pm_slice["non_functional_requirements"]
     assert [n["id"] for n in spec_ctx["non_functional_requirements"]] == ["NFR-1"]
     assert [i["id"] for i in spec_ctx["external_integrations"]] == ["INT-1"]
+    assert [e["id"] for e in spec_ctx["key_entities"]] == ["ENT-1"]
+    assert spec_ctx["constraints"] == ["chỉ hỗ trợ VND"]
     assert spec_ctx["open_questions"] == []
     assert [m["id"] for m in arch_ctx["modules"]] == ["MOD-2"]
     assert [a["id"] for a in arch_ctx["api_contracts"]] == ["API-1"]

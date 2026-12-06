@@ -33,13 +33,19 @@ def test_changes_list_added_edited_and_removed_items():
 
 def test_business_analyst_changes_cover_the_new_ids_and_top_level_fields():
     old = {"features": [{"id": "F-1", "name": "Giỏ"}],
+           "success_criteria": [], "key_entities": [], "user_flows": [],
            "external_integrations": [], "open_questions": [{"id": "OQ-1", "text": "có voucher?"}],
-           "overview": {"summary": "a"}, "assumptions": []}
+           "overview": {"summary": "a"}, "constraints": ["COD"]}
     new = {"features": [{"id": "F-1", "name": "Giỏ hàng"}],
+           "success_criteria": [{"id": "SC-1", "outcome": "đặt nhanh"}],
+           "key_entities": [{"id": "ENT-1", "name": "Order"}],
+           "user_flows": [{"id": "UF-1", "name": "Mua hàng"}],
            "external_integrations": [{"id": "INT-1", "name": "Giao hàng"}], "open_questions": [],
-           "overview": {"summary": "b"}, "assumptions": []}
+           "overview": {"summary": "b"}, "constraints": ["COD", "nội địa"]}
     assert summarize_changes(old, new, "business_analyst") == [
-        "~ chức năng F-1 Giỏ hàng", "+ tích hợp ngoài INT-1 Giao hàng", "- câu hỏi mở OQ-1 có voucher?", "~ overview"]
+        "~ chức năng F-1 Giỏ hàng", "+ tiêu chí thành công SC-1 đặt nhanh", "+ thực thể ENT-1 Order",
+        "+ user flow UF-1 Mua hàng", "+ tích hợp ngoài INT-1 Giao hàng", "- câu hỏi mở OQ-1 có voucher?",
+        "~ overview", "~ constraints"]
 
 
 def test_a_rule_violation_is_noted_in_the_trace():

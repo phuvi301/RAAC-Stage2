@@ -104,6 +104,13 @@ def check_against(asked: list[str]):
         if output.complete and missing:
             problems.append(f"complete is true while categories are missing: {missing}; ask about them or mark them "
                             "not_applicable/deferred with a reason")
+        if output.complete:
+            questioned = {question.category for question in output.questions}
+            unanswered = [name for name in ("functional_scope", "domain_data", "ux_flow")
+                          if status.get(name) == "partial" and name not in questioned]
+            if unanswered:
+                problems.append(f"complete is true while core workflow categories are partial without a question: "
+                                f"{unanswered}; ask about the gap or record the decision that settles it")
         problems += [f"{item.category} is not_applicable without a reason in note" for item in output.coverage
                      if item.status == "not_applicable" and not item.note.strip()]
         for q in output.questions:

@@ -96,7 +96,9 @@ def test_drafts_the_architecture_from_the_approved_ba_spec(tmp_path):
     assert "Python, 3 module, 1 data model, 2 hợp đồng API, 3 ràng buộc (greenfield)" in result["message"]
     markdown = artifacts.read_text("solution_architecture.md")
     for text in ("## 2. Tech stack", "| Ngôn ngữ | Python | >=3.11 | đội quen |", "### MOD-3 · orders (`src/shop/orders`)",
-                 "### DM-1 · Order (MOD-3)", "`POST /orders`", "**Xác thực:** session cookie cho admin",
+                 "### DM-1 · Order (MOD-3)", "`POST /orders`", "## 7. Tích hợp nhà cung cấp bên ngoài",
+                 "### INT-1 · Giao Hàng Nhanh (GHN) Shipping API (`MOD-3`)", "`GHN_API_TOKEN`, `GHN_SHOP_ID`",
+                 "**Xác thực:** session cookie cho admin",
                  "**Test:** `python -m pytest -q` (pytest)", "| CON-2 | security | route admin phải kiểm quyền | NFR-2 |",
                  "**ADR-1 · Kiểu kiến trúc**", "chưa chốt cổng thanh toán online"):
         assert text in markdown
@@ -194,6 +196,24 @@ def _security(**changes):
      "API contract API-1 refers to unknown module MOD-9"),
     (sa_output(api_contracts=[{**sa_output()["api_contracts"][0], "fr_ids": ["FR-9"]}]),
      "API contract API-1 refers to unknown functional requirements ['FR-9']"),
+    (sa_output(external_integrations=[]),
+     "external_integrations must specify a concrete provider and integration contract for ['INT-1']"),
+    (sa_output(external_integrations=[*sa_output()["external_integrations"], sa_output()["external_integrations"][0]]),
+     "duplicate external integration id INT-1"),
+    (sa_output(external_integrations=[*sa_output()["external_integrations"],
+                                      {**sa_output()["external_integrations"][0], "integration_id": "INT-9"}]),
+     "external integration INT-9 is not declared in ba_spec.external_integrations"),
+    (sa_output(external_integrations=[{**sa_output()["external_integrations"][0], "module_id": "MOD-9"}]),
+     "external integration INT-1 refers to unknown module MOD-9"),
+    (sa_output(external_integrations=[{**sa_output()["external_integrations"][0], "provider": "dịch vụ bên ngoài"}]),
+     "external integration INT-1.provider 'dịch vụ bên ngoài' is a placeholder"),
+    (sa_output(external_integrations=[{**sa_output()["external_integrations"][0], "provider": "TBD"}]),
+     "external integration INT-1.provider 'TBD' is a placeholder"),
+    (sa_output(external_integrations=[{**sa_output()["external_integrations"][0], "env_vars": ["MISSING_KEY"]}]),
+     "external integration INT-1 lists env_vars ['MISSING_KEY'] not declared in runtime_contract.env_vars"),
+    (sa_output(external_integrations=[{**sa_output()["external_integrations"][0],
+                                       "auth_method": "Bearer sk-abcdefghijklmnop"}]),
+     "external integration INT-1.auth_method looks like a real secret"),
     (sa_output(data_models=[{**sa_output()["data_models"][0], "module_id": "MOD-9"}]),
      "data model DM-1 refers to unknown module MOD-9"),
     (sa_output(security_architecture={"auth_strategy": "x", "nfr_ids": []}),
@@ -232,6 +252,26 @@ def test_no_security_nfr_means_security_architecture_may_stay_empty(tmp_path):
     run(solution_architect.run(artifacts, runtime, CONFIG))
     assert len(runtime.requests) == 1
     assert "_Không có yêu cầu bảo mật riêng._" in artifacts.read_text("solution_architecture.md")
+
+
+def test_no_external_integrations_in_ba_spec_allows_empty_sa_integrations(tmp_path):
+    spec = deepcopy(BA_SPEC)
+    spec["external_integrations"] = []
+    artifacts = approve_ba_spec(Artifacts(tmp_path), spec)
+    runtime = FakeRuntime(sa_output(external_integrations=[]))
+    run(solution_architect.run(artifacts, runtime, CONFIG))
+    assert len(runtime.requests) == 1
+    assert "_Không có tích hợp bên ngoài._" in artifacts.read_text("solution_architecture.md")
+
+
+def test_revise_reports_external_provider_change(tmp_path):
+    artifacts = ready(tmp_path)
+    run(solution_architect.run(artifacts, FakeRuntime(sa_output()), CONFIG))
+    updated_int = [{**sa_output()["external_integrations"][0], "provider": "Viettel Post Shipping API"}]
+    result = run(solution_architect.run(artifacts, FakeRuntime(sa_output(external_integrations=updated_int)),
+                                        CONFIG, note="đổi sang Viettel Post"))
+    assert result["changes"] == ["~ tích hợp ngoài INT-1 Viettel Post Shipping API"]
+    assert "### INT-1 · Viettel Post Shipping API (`MOD-3`)" in artifacts.read_text("solution_architecture.md")
 
 
 def test_still_wrong_after_the_retries_fails(tmp_path):
