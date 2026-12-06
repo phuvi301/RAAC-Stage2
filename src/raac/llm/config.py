@@ -42,6 +42,8 @@ class LLMConfig(BaseModel):
     timeout_seconds: float = Field(default=60.0, gt=0)
     max_retries: int = Field(default=2, ge=0, le=5)
     backoff_seconds: float = Field(default=0.5, ge=0, le=10)
+    invalid_stream_max_retries: int = Field(default=3, ge=0, le=10)
+    invalid_stream_retry_delay_seconds: float = Field(default=15.0, ge=0, le=300)
     profiles: dict[ProfileRef, ModelProfile] = Field(default_factory=dict)
     api_key: SecretStr = Field(default=SecretStr(""), exclude=True, repr=False)
 

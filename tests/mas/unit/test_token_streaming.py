@@ -54,7 +54,7 @@ class Bytes(httpx.AsyncByteStream):
         self.closed = True
 
 
-def client_for(tmp_path, body, *, trace=True, error=None, pause=None):
+def client_for(tmp_path, body, *, trace=True, error=None, pause=None, invalid_stream_max_retries=0, invalid_stream_retry_delay_seconds=0.0):
     stream = Bytes(body, error=error, pause=pause)
     requests = []
 
@@ -62,8 +62,15 @@ def client_for(tmp_path, body, *, trace=True, error=None, pause=None):
         requests.append(json.loads(request.content))
         return httpx.Response(200, stream=stream)
 
-    client = LLMClient(LLMConfig(model='fixture'), log_path=tmp_path / 'llm.jsonl',
-                       stream=True, trace_content=trace, transport=httpx.MockTransport(respond))
+    client = LLMClient(
+        LLMConfig(
+            model='fixture',
+            invalid_stream_max_retries=invalid_stream_max_retries,
+            invalid_stream_retry_delay_seconds=invalid_stream_retry_delay_seconds,
+        ),
+        log_path=tmp_path / 'llm.jsonl',
+        stream=True, trace_content=trace, transport=httpx.MockTransport(respond),
+    )
     return client, stream, requests
 
 
@@ -541,7 +548,8 @@ async def test_9router_transient_upstream_banner_stream_retries_and_recovers(tmp
         return httpx.Response(200, stream=Bytes(bodies.pop(0)))
 
     client = LLMClient(
-        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0),
+        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0,
+                  invalid_stream_max_retries=3, invalid_stream_retry_delay_seconds=0.0),
         log_path=tmp_path / 'llm.jsonl',
         stream=True,
         trace_content=True,
@@ -571,7 +579,8 @@ async def test_9router_transient_upstream_banner_exhausts_retries_without_poison
         return httpx.Response(200, stream=Bytes(transient))
 
     client = LLMClient(
-        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0),
+        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0,
+                  invalid_stream_max_retries=3, invalid_stream_retry_delay_seconds=0.0),
         log_path=tmp_path / 'llm.jsonl',
         stream=True,
         trace_content=True,
@@ -580,8 +589,53 @@ async def test_9router_transient_upstream_banner_exhausts_retries_without_poison
     try:
         with pytest.raises(LLMError, match='upstream_temporarily_unavailable'):
             await client.complete([], context=call_context())
-        assert len(requests) == 3
+        assert len(requests) == 4
         assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is True
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_stream_retries_3_times_every_15s_and_resets_after_recovery(tmp_path, monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_sleep)
+
+    bad = wire(event({'content': 'partial'}), done=False)  # incomplete_stream
+    ok = wire(event({'content': 'ok'}, 'stop', usage=USAGE), done=False)
+    # Call 1: fail 2 times then recover -> uses 2 retries (15s each), then resets counter.
+    # Call 2: fail 3 times then recover -> gets full 3 retries again (15s each)!
+    # Call 3: fail 4 times -> exhausts 3 retries and raises LLMError.
+    bodies = [bad, bad, ok, bad, bad, bad, ok, bad, bad, bad, bad]
+    requests = []
+
+    def respond(req):
+        requests.append(json.loads(req.content))
+        return httpx.Response(200, stream=Bytes(bodies.pop(0)))
+
+    cfg = LLMConfig(model='fixture')
+    assert cfg.invalid_stream_max_retries == 3
+    assert cfg.invalid_stream_retry_delay_seconds == 15.0
+    client = LLMClient(cfg, log_path=tmp_path / 'llm.jsonl', stream=True, transport=httpx.MockTransport(respond))
+    try:
+        r1 = await client.complete([], context=call_context())
+        assert r1.message['content'] == 'ok'
+        assert sleeps == [15.0, 15.0]
+        assert 'profiles-run' not in client.upstream_errors
+
+        r2 = await client.complete([], context=call_context())
+        assert r2.message['content'] == 'ok'
+        assert sleeps == [15.0, 15.0, 15.0, 15.0, 15.0]
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is True
+
+        with pytest.raises(LLMError, match='incomplete_stream'):
+            await client.complete([], context=call_context())
+        assert len(requests) == 11
+        assert sleeps == [15.0] * 8
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is False
     finally:
         await client.aclose()
 

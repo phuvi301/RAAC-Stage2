@@ -237,7 +237,10 @@ class LLMClient:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
         self.trace_event(context, "llm_request", request=payload)
-        for attempt in range(self.config.max_retries + 1):
+        attempt = 0
+        http_retries = 0
+        invalid_stream_retries = 0
+        while True:
             self._require_complete_usage(context)
             self.usage.record_attempt(context)
             started = time.perf_counter()
@@ -266,25 +269,29 @@ class LLMClient:
                           error="Cancelled")
                 raise
             except StreamFormatError as exc:
-                if exc.retryable:
-                    usage_complete = self.usage.snapshot(run_id=context["run_id"])["usage_complete"]
-                    retry_scheduled = usage_complete and attempt < self.config.max_retries
-                    self._log(context, event="llm_call", attempt=attempt + 1,
-                              requested_model=settings.model, status=200,
-                              latency_ms=round((time.perf_counter() - started) * 1000, 3),
-                              usage=None, error="InvalidStream", response_error=exc.code,
-                              retry_scheduled=retry_scheduled,
-                              retry_blocked_reason=None if usage_complete else "usage_unavailable")
-                    self._require_complete_usage(context)
-                    if retry_scheduled:
-                        await asyncio.sleep(self.config.backoff_seconds * 2 ** attempt)
-                        continue
-                    raise LLMError(f"Upstream stream temporarily unavailable ({exc.code})") from None
-                self.usage.add(context, None, count_call=False)
-                self._log(context, event='llm_call', attempt=attempt + 1, usage=None,
-                          error='InvalidStream', response_error=exc.code,
-                          retry_scheduled=False, retry_blocked_reason='usage_unavailable')
-                raise LLMError('Invalid or incomplete completion stream') from None
+                usage_complete = self.usage.snapshot(run_id=context["run_id"])["usage_complete"]
+                retry_scheduled = usage_complete and invalid_stream_retries < self.config.invalid_stream_max_retries
+                delay = self.config.invalid_stream_retry_delay_seconds if retry_scheduled else None
+                blocked_reason = (
+                    None if retry_scheduled
+                    else ("usage_unavailable" if not usage_complete else "max_retries_exceeded")
+                )
+                self._log(context, event="llm_call", attempt=attempt + 1,
+                          requested_model=settings.model, status=200,
+                          latency_ms=round((time.perf_counter() - started) * 1000, 3),
+                          usage=None, error="InvalidStream", response_error=exc.code,
+                          retry_scheduled=retry_scheduled,
+                          retry_delay_seconds=delay,
+                          invalid_stream_retry=invalid_stream_retries + 1 if retry_scheduled else invalid_stream_retries,
+                          retry_blocked_reason=blocked_reason)
+                if retry_scheduled:
+                    invalid_stream_retries += 1
+                    attempt += 1
+                    await asyncio.sleep(self.config.invalid_stream_retry_delay_seconds)
+                    continue
+                if not exc.retryable:
+                    self.usage.add(context, None, count_call=False)
+                raise LLMError(f"Invalid or incomplete completion stream ({exc.code})") from None
             except httpx.HTTPError as exc:
                 if isinstance(exc, httpx.HTTPStatusError):
                     response = exc.response
@@ -293,7 +300,7 @@ class LLMClient:
                     self.usage.add(context, None, count_call=False)
                 usage_complete = self.usage.snapshot(run_id=context["run_id"])["usage_complete"]
                 retryable = status is None or status in (408, 429) or status >= 500
-                retry_scheduled = usage_complete and retryable and attempt < self.config.max_retries
+                retry_scheduled = usage_complete and retryable and http_retries < self.config.max_retries
                 self._log(context, event="llm_call", attempt=attempt + 1,
                           requested_model=settings.model, status=status,
                           latency_ms=round((time.perf_counter() - started) * 1000, 3),
@@ -301,7 +308,9 @@ class LLMClient:
                           retry_blocked_reason=None if usage_complete else "usage_unavailable")
                 self._require_complete_usage(context)
                 if retry_scheduled:
-                    await asyncio.sleep(self.config.backoff_seconds * 2 ** attempt)
+                    await asyncio.sleep(self.config.backoff_seconds * 2 ** http_retries)
+                    http_retries += 1
+                    attempt += 1
                     continue
                 raise LLMError(f"9router call failed (HTTP {status or 'connection'})") from None
             finish_reason, response_error = None, None
@@ -361,5 +370,6 @@ class LLMClient:
                              message=self._visible_message(message),
                              finish_reason=data["choices"][0].get("finish_reason"),
                              served_model=data.get("model"))
+            self.upstream_errors.pop(context["run_id"], None)
             return Completion(message, data.get("model", settings.model), usage, context["llm_call_id"])
         raise LLMError("Retry limit reached")
