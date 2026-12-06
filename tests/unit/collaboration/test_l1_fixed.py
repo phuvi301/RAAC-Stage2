@@ -795,8 +795,8 @@ async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tm
                             "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
                             "cwd": ".", "env": {},
                         })}}]}
-                elif turn <= 10:
-                    # Additional tool turns exercise recent_tool_turns compaction and lead into final_call on turn 11.
+                elif turn < registry.get("Coder").spec.max_llm_calls - 1:
+                    # Additional tool turns exercise recent_tool_turns compaction and lead into final_call on handoff turn.
                     message = {"tool_calls": [{"id": f"c1-t{turn}", "type": "function", "function": {
                         "name": "read_file", "arguments": json.dumps({"path": "app.py"})}}]}
                 else:
@@ -885,15 +885,16 @@ async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tm
         assert "immutable_contract" not in handoff, role_id
         assert "ac_catalog" not in handoff.get("artifacts", {}), role_id
 
+    coder_handoff_turn = registry.get("Coder").spec.max_llm_calls - 1
     coder_bodies = [body for role_id, body in captured if role_id == "coder"]
-    r1_coder = coder_bodies[:11]
-    assert len(r1_coder) == 11
-    assert not r1_coder[-1].get("tools"), "Turn 11 should be final_call with tools unavailable"
+    r1_coder = coder_bodies[:coder_handoff_turn]
+    assert len(r1_coder) == coder_handoff_turn
+    assert not r1_coder[-1].get("tools"), f"Turn {coder_handoff_turn} should be final_call with tools unavailable"
     for turn_idx, body in enumerate(r1_coder, 1):
         assert body["messages"][0] == r1_coder[0]["messages"][0], f"system changed on r1 turn {turn_idx}"
         assert body["messages"][1] == r1_coder[0]["messages"][1], f"task_handoff changed on r1 turn {turn_idx}"
 
-    r2_coder = coder_bodies[11:]
+    r2_coder = coder_bodies[coder_handoff_turn:]
     assert len(r2_coder) >= 2
     for turn_idx, body in enumerate(r2_coder, 1):
         assert body["messages"][0] == r2_coder[0]["messages"][0], f"system changed on r2 turn {turn_idx}"

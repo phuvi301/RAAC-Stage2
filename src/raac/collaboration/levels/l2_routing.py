@@ -14,6 +14,7 @@ from raac.collaboration.levels.l1_fixed import (
     retry_artifacts,
 )
 from raac.collaboration.role_verdicts import (
+    is_product_test_error,
     is_stale_report,
     is_test_side_failure,
     planner_covers_criteria,
@@ -571,8 +572,13 @@ class L2Routing(BaseLevel):
                 return {**update, "status": "failed",
                         "error": {"agent_id": "tester", "kind": "stale_test_report"}}
             if isinstance(report, Mapping) and report.get("status") == "error":
-                return {**update, "status": "failed",
-                        "error": {"agent_id": "tester", "kind": "test_execution_error"}}
+                can_retry_product_error = (
+                    is_product_test_error(report)
+                    and state.get("rounds", 0) < settings.max_rounds
+                )
+                if not can_retry_product_error:
+                    return {**update, "status": "failed",
+                            "error": {"agent_id": "tester", "kind": "test_execution_error"}}
             next_state = {**state, **update}
             evidence = late_gate(next_state, settings)
             if evidence is not None:
@@ -587,11 +593,12 @@ class L2Routing(BaseLevel):
                                      "tests_passed": _state_tests_ok(next_state),
                                      "test_report": compact_test_report(report)}]
             if route_after_l2_tester(next_state, settings) == "coder":
-                update["feedback"] = {"from": "Tester", "reason": "tests_failed",
+                reason = "test_execution_error" if is_product_test_error(report) else "tests_failed"
+                update["feedback"] = {"from": "Tester", "reason": reason,
                                       "content": compact_test_report(report)}
                 engine._log({"event": "feedback_loop", "run_id": state.get("run_id"),
                              "level": settings.level, "round": state.get("rounds", 0),
-                             "source": "Tester", "target": "Coder", "reason": "tests_failed"})
+                             "source": "Tester", "target": "Coder", "reason": reason})
             return update
 
         def review_node(role: str):

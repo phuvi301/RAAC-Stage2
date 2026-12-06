@@ -39,6 +39,8 @@ def test_defaults_for_model_and_cost_weight():
         {"cost_weight": -1},
         {"cost_weight": float("inf")},
         {"max_llm_calls": "6"},
+        {"max_llm_calls": 0},
+        {"max_llm_calls": 33},
         {"model": {"ref": "invalid/name"}},
         {"group": "optional"},
         {"output_format": "yaml"},

@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.0"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.2"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -188,11 +188,11 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     expected_versions = {
         "analyst": "chain-v11",
         "planner": "chain-v10",
-        "coder": "chain-v16",
+        "coder": "chain-v18",
         "tester": "chain-v15",
         "reviewer": "chain-v10",
     }
-    expected_calls = {"analyst": 6, "planner": 6, "coder": 12, "tester": 10, "reviewer": 8}
+    expected_calls = {"analyst": 6, "planner": 6, "coder": 24, "tester": 10, "reviewer": 8}
     read_only_tools = {"list_files", "read_file", "search_repo"}
     dev_tools = read_only_tools | {"edit_file", "replace_text", "delete_file", "run_command", "run_tests"}
     expected_tools = {

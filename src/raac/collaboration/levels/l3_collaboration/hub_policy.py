@@ -7,7 +7,7 @@ among the options, so it cannot skip a prerequisite or dispatch a role whose inp
 
 from typing import Any
 
-from raac.collaboration.role_verdicts import is_test_side_failure
+from raac.collaboration.role_verdicts import is_product_test_error, is_test_side_failure
 
 SPOKES = ("analyst", "planner", "coder", "tester", "reviewer")
 
@@ -38,9 +38,10 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     available = {"analyst", "planner"}
     if plan is not None and coder_left:
         available.add("coder")
-    if patch is not None:
+    product_error = is_product_test_error(report)
+    if patch is not None and not product_error:
         available.add("tester")
-    if report is not None:
+    if report is not None and not product_error:
         available.add("reviewer")
     if plan is None or state.get("spec_changed"):
         default = "planner"  # a new spec makes the old plan stale
@@ -50,11 +51,16 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
         # After a re-plan the patch is rebuilt by default; re-testing it is a choice the Hub may make.
         default = "coder" if state.get("plan_changed") and "coder" in available else "tester"
     elif not tests_passed:
-        if not coder_left or is_test_side_failure(report):
+        if product_error:
+            if not coder_left:
+                return ["finish"], "finish"
+            default = "coder"
+        elif not coder_left or is_test_side_failure(report):
             return (["reviewer"], "reviewer") if review is None else (["finish"], "finish")
-        default = "coder"
-        if review is not None:
-            available.add("finish")
+        else:
+            default = "coder"
+            if review is not None:
+                available.add("finish")
     elif review is None:
         default = "reviewer"
     elif state.get("verdict") == "PASS":

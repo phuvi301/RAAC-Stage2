@@ -17,6 +17,7 @@ from raac.collaboration.role_verdicts import (
     build_test_report,
     compute_patch_hash,
     derive_ac_catalog,
+    is_product_test_error,
     is_stale_report,
     is_test_side_failure,
     planner_covers_criteria,
@@ -322,10 +323,16 @@ class ChainNodes:
         if is_stale_report(output, state["patch_hash"]):
             return self._abort(state, "tester", "stale_test_report", events=events)
         if output["status"] == "error":
-            return {
-                **self._abort(state, "tester", "test_execution_error", events=events),
-                "test_report": output, "rounds_completed": state["round_number"],
-            }
+            can_retry_product_error = (
+                is_product_test_error(output)
+                and state["round_number"] < state["limits"]["max_rounds"]
+                and not state.get("coder_stalled")
+            )
+            if not can_retry_product_error:
+                return {
+                    **self._abort(state, "tester", "test_execution_error", events=events),
+                    "test_report": output, "rounds_completed": state["round_number"],
+                }
         update = {
             "test_report": output, "rounds_completed": state["round_number"],
             "next_node": self._next(state, "check"), "events": events, "hub_note": "",
