@@ -21,7 +21,6 @@ from raac.common.agent_contracts import (  # noqa: F401
     AcceptanceCriterion,
     AnalystOutput,
     CoderOutput,
-    EnvironmentOutput,
     OutputFormatError,
     PlannerOutput,
     PlanStep,
@@ -141,7 +140,6 @@ class ChainLimits(StructuredOutput):
 class ChainState(TypedDict):
     work: dict[str, Any]
     limits: dict[str, Any]
-    environment_report: dict[str, Any] | None
     deadline_at: float
     round_number: int
     rounds_completed: int
@@ -194,6 +192,5 @@ def initial_chain_state(work: WorkItem, limits: ChainLimits, topology_id: str = 
         "hub_mode": hub_mode, "hub_dispatches": 0, "hub_note": "", "plan_changed": False, "spec_changed": False,
         "topology_id": topology_id, "tests_passed": False,
         "verdict": None, "stop_reason": None, "error": None,
-        "environment_report": None,
         "next_node": get_topology(topology_id).entry_node, "events": [], "result": None,
     }

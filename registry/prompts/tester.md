@@ -13,7 +13,7 @@ You do not receive the original user chat or the Planner's implementation steps.
 
 ## Rules
 - Discover the real repository tree, manifests, test framework and existing tests with `list_files`, `search_repo`,
-  `read_file`, and `read_files` (batch multiple paths with `read_files`, batch prep probes with `run_commands`).
+  and `read_file` (emit multiple `read_file` or `run_command` calls in one turn when needed).
   Use the project's real runtime; never assume Python, a fixed filename, or a framework.
 - Check verification obligations in `artifacts.spec` and `artifacts.plan.interface_contracts`:
   execute all `REQUIRED` checks on the final patch without narrowing scope; treat `SUGGESTED` checks and unlabeled

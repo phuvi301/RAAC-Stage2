@@ -566,20 +566,6 @@ class ReviewerOutput(StructuredOutput):
                 raise ValueError("An 'approve_with_known_failures' decision must document the known failures")
 
         return self
-    
-    
-class EnvironmentOutput(StructuredOutput):
-    status: Literal["ready", "blocked"]
-    summary: Text
-    blocking_issues: list[Text] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def consistent_status(self):
-        if self.status == "ready" and self.blocking_issues:
-            raise ValueError("Ready environment cannot have blockers")
-        if self.status == "blocked" and not self.blocking_issues:
-            raise ValueError("Blocked environment must explain its blockers")
-        return self
 
 
 class HubOutput(StructuredOutput):
@@ -625,7 +611,6 @@ JSON_OUTPUT_MODELS = {
     "planner": PlannerOutput,
     "tester": TesterOutput,
     "reviewer": ReviewerOutput,
-    "environment": EnvironmentOutput,
     "hub": HubOutput,
     "router": RouterOutput,
 }

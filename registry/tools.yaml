@@ -1,7 +1,4 @@
 tools:
-- name: update_memory
-  description: Replace active Coder working notes with conclusions, ruled-out hypotheses and next steps (exposed only when context compaction is enabled).
-  read_only: false
 - name: read_tool_result
   description: Read paged observed test/command details from the same run without re-execution.
   read_only: true
@@ -11,32 +8,20 @@ tools:
 - name: read_file
   description: Read a repository file or range.
   read_only: true
-- name: read_files
-  description: Read multiple repository files or ranges.
-  read_only: true
 - name: search_repo
   description: Search repository text.
   read_only: true
 - name: edit_file
   description: Create or update a permitted repository file.
   read_only: false
-- name: edit_files
-  description: Create or update multiple permitted repository files in one JSON batch.
-  read_only: false
 - name: replace_text
   description: Replace one or more exact regions in a permitted file.
-  read_only: false
-- name: replace_texts
-  description: Replace exact regions across multiple permitted files in one JSON batch.
   read_only: false
 - name: delete_file
   description: Delete a permitted repository file.
   read_only: false
 - name: run_command
   description: Run one local argv command.
-  read_only: false
-- name: run_commands
-  description: Run related local argv commands sequentially.
   read_only: false
 - name: run_tests
   description: Run the selected local test suite and return observed results.

@@ -8,12 +8,12 @@ from typing import Any
 from rich.markup import escape
 
 FILE_TOOLS = frozenset({
-    "read_file", "read_files", "write_file", "edit_file", "edit_files",
-    "replace_text", "replace_texts", "list_files", "search_repo",
+    "read_file", "write_file", "edit_file",
+    "replace_text", "list_files", "search_repo",
     "delete_file", "create_file",
 })
 SHELL_TOOLS = frozenset({
-    "run_command", "run_commands", "run_tests",
+    "run_command", "run_tests",
 })
 SPIN_FRAMES = ("|", "/", "-", "\\")
 

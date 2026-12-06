@@ -11,8 +11,6 @@ backoff_seconds: 0.5
 # Named profiles for role.model.ref; all use the shared endpoint/auth above.
 # The reserved ref "default" uses top-level model/temperature/max_tokens.
 profiles:
-  environment:
-    model: "cd/gpt-6.2-astra"
   analyst:
     model: "cd/gpt-6.2-astra"
   planner:

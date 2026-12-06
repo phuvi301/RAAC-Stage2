@@ -169,26 +169,17 @@ class ChainNodes:
             "max_rounds": state["limits"]["max_rounds"],
             "incoming_message": incoming, "artifacts": {"ac_catalog": state["ac_catalog"], **artifacts},
             "repository_changes": state.get("repository_changes", []),
-            "environment_report": state.get("environment_report"),
             "output_format": "json",
             "output_schema": role_output_model(role).model_json_schema(),
         }, role=role)
         events = [self._event(state, node, "agent_started", role=role, round=round_number)]
-        started_at = time.time()
-        deadline_extension = 0.0
         try:
-            default = None if role == "Environment" else state["limits"]["agent_timeout_seconds"]
+            default = state["limits"]["agent_timeout_seconds"]
             resolver = getattr(self.runner, "role_timeout", None)
             timeout = resolver(role, default) if resolver else default
-            if role != "Environment":
-                remaining = max(0, state["deadline_at"] - time.time())
-                timeout = remaining if timeout is None else min(timeout, remaining)
+            remaining = max(0, state["deadline_at"] - time.time())
+            timeout = remaining if timeout is None else min(timeout, remaining)
             raw = await asyncio.wait_for(self.runner(role, request), timeout=timeout)
-            if role == "Environment":
-                # Environment preparation has its own clock. Preserve the time
-                # remaining for development even after a long dependency install.
-                deadline_extension = time.time() - started_at
-                state = {**state, "deadline_at": state["deadline_at"] + deadline_extension}
             runtime = deepcopy(raw.runtime) if isinstance(raw, RoleHandoff) else {}
             payload = raw.output if isinstance(raw, RoleHandoff) else raw
             output = RoleHandoff(parse_role_output(role, payload).model_dump(), runtime)
@@ -213,8 +204,6 @@ class ChainNodes:
             interrupted["events"] = events + interrupted["events"]
             return None, interrupted, []
         events.append(self._event(state, node, "agent_completed", role=role, round=round_number))
-        if deadline_extension:
-            output = RoleHandoff(output.output, {**output.runtime, "deadline_at": state["deadline_at"]})
         return output, None, events
 
     async def analyst(self, state: ChainState) -> dict:
@@ -284,27 +273,6 @@ class ChainNodes:
             update.update(plan_changed=True, test_report=None, review_report=None, tests_passed=False,
                           review_feedback=None, coder_stalled=False, verdict=None, stop_reason=None)
         return update
-
-    async def environment(self, state: ChainState) -> dict:
-        # First node: verify the runtime before spending Analyst/Planner tokens.
-        # No spec/plan exists yet, so it selects the suite from the raw requirement and repository.
-        output, failure, events = await self._call(
-            state, "environment", "Environment",
-            {"from": "caller", "requirement": state["work"]["requirement"]}, {},
-        )
-        if failure:
-            return failure
-        report = {**output.output, "configuration": output.runtime.get("configuration"),
-                  "verification": output.runtime.get("verification", []),
-                  "smoke_report": output.runtime.get("smoke_report"),
-                  "observation_ref": output.runtime.get("observation_ref")}
-        if output.output["status"] != "ready" or output.runtime.get("verified") is not True:
-            return {**self._abort(state, "environment", "environment_setup_failed", events=events),
-                    "environment_report": report}
-        # Every topology enters the team through the Hub; in chain it only passes the run on to the Analyst.
-        return {"environment_report": report, "next_node": "hub",
-                "deadline_at": output.runtime.get("deadline_at", state["deadline_at"]),
-                "events": [*events, self._event(state, "environment", "environment_verified", target="hub")]}
 
     async def coder(self, state: ChainState) -> dict:
         review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"])
@@ -538,7 +506,7 @@ class ChainNodes:
                 "completed" if state["verdict"] == "PASS" else "rejected"
             ),
             **{key: deepcopy(state[key]) for key in (
-                "environment_report", "spec", "ac_catalog", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary", "coder_report", "repository_changes", "test_report", "review_report",
+                "spec", "ac_catalog", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary", "coder_report", "repository_changes", "test_report", "review_report",
                 "verdict", "stop_reason", "error", "round_number", "rounds_completed",
             )},
         }

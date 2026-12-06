@@ -31,7 +31,7 @@ def test_real_registry_loads():
     registry = load_registry(REAL_REGISTRY)
     assert set(REQUIRED_CORE_ROLES) <= set(registry.roles)
     assert {r.id for r in registry.roles_in_group(RoleGroup.CORE)} == (
-        set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router"}
+        set(REQUIRED_CORE_ROLES) | {"hub", "router"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
     assert registry.version == read_registry_version(REAL_REGISTRY)
@@ -171,7 +171,8 @@ def test_inspection_prompts_prefer_batching_only_known_independent_paths(role_id
     prompt = " ".join(registry.prompts[role_id].split())
     assert registry.get_role(role_id).prompt_version == ("chain-v10" if role_id == "analyst" else "chain-v9")
     assert "independent file paths are already known" in prompt
-    assert "read_files" in prompt
+    assert "read_file" in prompt
+    assert "read_files" not in prompt
     assert "changed or the earlier result was truncated" in prompt
     assert "keep dependent inspections ordered" in prompt
 
@@ -187,7 +188,7 @@ def test_core_micro_prompts_are_deduplicated_and_macro_aware():
     assert "Scoped Requirements" in registry.prompts["analyst"]
     assert "Immutable Global Contract" in registry.prompts["analyst"]
     assert "Immutable Global Contract" in registry.prompts["reviewer"]
-    assert "STEP" in registry.prompts["coder"] and "update_memory" in registry.prompts["coder"]
+    assert "STEP" in registry.prompts["coder"] and "update_memory" not in registry.prompts["coder"]
     assert "run_tests" in registry.prompts["tester"] and "REQUIRED" in registry.prompts["tester"]
     expected_calls = {"analyst": 6, "planner": 6, "coder": 20, "tester": 15, "reviewer": 20}
     for role_id, max_calls in expected_calls.items():

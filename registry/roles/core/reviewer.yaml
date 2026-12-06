@@ -7,7 +7,6 @@ tools:
   - read_tool_result
   - list_files
   - read_file
-  - read_files
   - search_repo
 model:
   ref: default

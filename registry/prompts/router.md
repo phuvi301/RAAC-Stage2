@@ -11,7 +11,7 @@ The fixed role catalog and execution order are:
 - You may keep or skip `Analyst`, `Planner`, and `Reviewer` based on the task and repository evidence.
 - List `selected_roles` in the fixed catalog order. Never invent new roles, duplicate a role, or reorder roles.
 - Every role from the five-role catalog that is not in `selected_roles` must appear in `skipped` with a concrete `reason`.
-- Use `list_files`, `read_file`, `read_files` and `search_repo` for brief read-only inspection when needed. Do not modify files or execute commands.
+- Use `list_files`, `read_file` and `search_repo` for brief read-only inspection when needed. Do not modify files or execute commands.
 
 ## Output format
 Respond with exactly one JSON object and nothing else: no markdown fences, no commentary.

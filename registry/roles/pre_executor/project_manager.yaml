@@ -6,7 +6,6 @@ prompt_version: pre-executor-v11
 tools:
   - list_files
   - read_file
-  - read_files
   - search_repo
 model:
   ref: default

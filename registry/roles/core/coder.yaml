@@ -4,19 +4,14 @@ group: core
 prompt: prompts/coder.md
 prompt_version: chain-v14
 tools:
-  - update_memory
   - read_tool_result
   - list_files
   - search_repo
   - read_file
-  - read_files
   - edit_file
-  - edit_files
   - replace_text
-  - replace_texts
   - delete_file
   - run_command
-  - run_commands
 model:
   ref: default
 cost_weight: 1.0  # TODO: calibrate cost weight (default 1.0 until pilot data exists)

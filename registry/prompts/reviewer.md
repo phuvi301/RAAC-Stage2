@@ -16,7 +16,7 @@ issue reported as unfixed as an open question to resolve, not as a pass. They do
 unsupported coverage.
 
 ## Rules
-- Review the actual patch with list_files, search_repo, read_file and read_files (read-only) against every requirement,
+- Review the actual patch with list_files, search_repo and read_file (read-only) against every requirement,
   every acceptance criterion and the observed test report. Identify missing required verification
   or concrete uncovered behavior; do not equate a different test command with missing coverage.
 - Look for correctness bugs, algorithmic complexity, interface compatibility, unexplored edge cases, unrelated changes,

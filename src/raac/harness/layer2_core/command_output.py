@@ -353,31 +353,11 @@ def clip_command_output_text(text: str, limit: int, *, observation_ref: str | No
 
 
 def compact_command_observation(observation, name: str, limit: int):
-    """Giới hạn cứng stdout/stderr của run_command/run_commands gửi cho LLM; giữ nguyên observation_ref & metadata."""
+    """Giới hạn cứng stdout/stderr của run_command gửi cho LLM; giữ nguyên observation_ref & metadata."""
     if not isinstance(observation, dict) or not observation.get("ok"):
         return observation
     data = observation.get("result")
-    if not isinstance(data, dict):
-        return observation
-    if name == "run_commands" and isinstance(data.get("results"), list):
-        items = data["results"]
-        if not items:
-            return observation
-        per_item = max(1200, (limit - 400) // len(items))
-        changed = False
-        new_items = []
-        for item in items:
-            child_obs = item.get("observation")
-            compacted = compact_command_observation(child_obs, "run_command", per_item)
-            if compacted is not child_obs:
-                changed = True
-                new_items.append({**item, "observation": compacted})
-            else:
-                new_items.append(item)
-        if not changed:
-            return observation
-        return {**observation, "result": {**data, "results": new_items}}
-    if name != "run_command":
+    if not isinstance(data, dict) or name != "run_command":
         return observation
 
     kind = _command_kind(data.get("command"))
@@ -434,10 +414,6 @@ def filter_observation(observation, name):
     if not isinstance(result, dict) or not result.get("ok"):
         return result
     data = result.get("result", {})
-    if name == "run_commands":
-        for item in data.get("results", []):
-            item["observation"] = filter_observation(item.get("observation"), "run_command")
-        return result
     if name != "run_command" or data.get("status") != "completed":
         return result
     kind = _command_kind(data.get("command"))

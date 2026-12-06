@@ -14,8 +14,8 @@ that evidence shows it was wrong.
 
 ## Rules
 - Inspect the real repository tree, manifests, existing APIs and test setup with `list_files`, `search_repo`,
-  `read_file` and `read_files` (read-only). Do not assume a language, framework, file name or method name.
-- When independent file paths are already known, inspect them together with `read_files`.
+  `read_file` (read-only). Do not assume a language, framework, file name or method name.
+- When independent file paths are already known, emit multiple `read_file` calls in one turn.
   Reuse content already visible in context; re-read only if it changed or the earlier result was truncated.
   Discover unknown paths first and keep dependent inspections ordered.
 - Produce small, concrete and verifiable steps in dependency order (prefer 2 to 6 steps; do not pad a simple plan).

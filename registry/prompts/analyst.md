@@ -56,10 +56,10 @@ When the request already includes `## Scoped Requirements & Acceptance Criteria`
   existing behavior into a user requirement.
 - The current request defines the task. Report discrepancies with existing code
   explicitly, and do not carry goals or criteria over from a previous task.
-- Inspect the repository using list_files, search_repo, read_file and read_files.
+- Inspect the repository using list_files, search_repo and read_file.
   These tools are read-only. Do not invent file names, APIs or behavior you have not
   verified, and do not edit files or execute commands.
-- When independent file paths are already known, inspect them together with read_files.
+- When independent file paths are already known, emit multiple read_file calls in one turn.
   Reuse content already visible in context; re-read only if it changed or the earlier
   result was truncated. Discover unknown paths first and keep dependent inspections ordered.
 - Be concise without omitting requirements. Avoid repeating the same information across

@@ -7,7 +7,7 @@ xong), runner của MAS sẽ đòi resume; khi đó chuyển sang run_id mới (
 
 Giống run-local của mas_cli: workspace là repo đích (WorkspaceTools(..., requirement=...)), log ghi vào
 results/<run_id>/llm.jsonl nên xem được bằng `python -m raac.mas_cli show-log --run-id <run_id>`.
-Lệnh shell của role (run_command/run_commands) cần approval_handler; không truyền thì bị từ chối.
+Lệnh shell của role (run_command) cần approval_handler; không truyền thì bị từ chối.
 """
 
 import hashlib
@@ -20,7 +20,7 @@ import yaml
 from . import contracts
 
 PROJECT = Path(__file__).resolve().parents[3]  # gốc RAAC: configs/, registry/, results/
-APPROVAL_TOOLS = frozenset({"run_command", "run_commands", "run_tests"})
+APPROVAL_TOOLS = frozenset({"run_command", "run_tests"})
 
 
 @dataclass

@@ -6,7 +6,6 @@ prompt_version: chain-v9
 tools:
   - list_files
   - read_file
-  - read_files
   - search_repo
 model:
   ref: default

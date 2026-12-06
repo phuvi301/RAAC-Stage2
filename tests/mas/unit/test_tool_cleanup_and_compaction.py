@@ -65,7 +65,7 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
     # 2) Coder không còn run_tests; Tester vẫn giữ run_tests.
     coder = registry.get("Coder")
     tester = registry.get("Tester")
-    env_role = registry.get("Environment")
+    assert "environment" not in registry.roles
     assert "run_tests" not in coder.spec.tools
     assert "run_tests" in tester.spec.tools
     assert "run_tests" not in [d["function"]["name"] for d in tools.declarations(coder)]
@@ -75,8 +75,8 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
     for role, tool_name, args in (
         (coder, "run_tests", {}),
         (coder, "apply_patch", {"patch": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"}),
-        (env_role, "configure_environment", {"python_executable": "python", "test_command": ["pytest"], "check_command": ["python", "-V"]}),
-        (env_role, "provision_environment", {"apply": False}),
+        (coder, "configure_environment", {"python_executable": "python", "test_command": ["pytest"], "check_command": ["python", "-V"]}),
+        (coder, "provision_environment", {"apply": False}),
     ):
         res = await tools.execute(role, tool_name, args)
         assert res["ok"] is False and res["error_kind"] == "ToolNotAllowed", (role.spec.id, tool_name)
@@ -157,9 +157,8 @@ async def test_update_memory_is_only_exposed_when_compaction_is_enabled(tmp_path
     assert results_off and results_off[0]["ok"] is False and results_off[0]["error_kind"] == "ToolNotAllowed"
 
     tools_on, results_on = await run_with_compaction(True)
-    assert "update_memory" in tools_on
-    # Khi bật compaction, _prepare_messages chuyển lượt tool thành receipt; chỉ cần xác nhận không có lỗi ToolNotAllowed.
-    assert all(item.get("error_kind") != "ToolNotAllowed" for item in results_on)
+    assert "update_memory" not in tools_on
+    assert results_on and results_on[0]["ok"] is False and results_on[0]["error_kind"] == "ToolNotAllowed"
 
 
 @pytest.mark.asyncio

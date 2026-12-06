@@ -69,7 +69,7 @@ async def test_tester_prioritizes_explicit_suite_and_warns_before_handoff(tmp_pa
         assert len(seen) == 9
         assert len({item["messages"][0]["content"] for item in seen}) == 1
         assert "No test suite has been selected" in seen[0]["messages"][-1]["content"]
-        assert "run_command/run_commands probes" in seen[0]["messages"][-1]["content"]
+        assert "run_command probes" in seen[0]["messages"][-1]["content"]
         assert "unavailable starting at call 9" in seen[6]["messages"][-1]["content"]
         assert "A test suite is selected" in seen[7]["messages"][-1]["content"]
         assert "No test suite has been selected" not in seen[7]["messages"][-1]["content"]
