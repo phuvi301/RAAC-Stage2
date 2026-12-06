@@ -200,9 +200,8 @@ async def test_prefix_stays_100_percent_frozen_across_coder_turns_with_memory_an
         assert "Deadline is near" not in call["messages"][-1]["content"]
         assert call["messages"][-1]["role"] == "user"
         assert call["messages"][-1]["content"].startswith("[Harness note]")
-    # Sau khi gọi update_memory ở turn 2 (seen[1]), turn 3 & 4 nhận Active working_notes ở tail mà không đổi msg[1]!
-    assert "Active working_notes" in seen[2]["messages"][-1]["content"]
-    assert "Found app.py" in seen[2]["messages"][-1]["content"]
+    # update_memory đã bị gỡ (trả ToolNotAllowed), prefix vẫn bất biến 100% giữa mọi lượt gọi.
+    assert "ToolNotAllowed" in seen[2]["messages"][-2]["content"]
     assert "apply_patch" not in [t["function"]["name"] for t in seen[0]["tools"]]
 
 
@@ -344,27 +343,6 @@ def test_run_command_and_run_commands_outputs_are_hard_capped_even_when_compacti
     assert "BUILD FAILURE" in parsed["stdout"]
     assert "Downloading from central" not in parsed["stdout"]
 
-    # Kiểm tra cả run_commands (batch 2 lệnh nặng).
-    batch_obs = {
-        "ok": True,
-        "result": {
-            "status": "failed",
-            "results": [
-                {"index": 1, "tool_call_id": "i1", "request": {"command": ["mvnw", "test"]}, "observation": obs},
-                {"index": 2, "tool_call_id": "i2", "request": {"command": ["npm", "test"]}, "observation": {
-                    "ok": True,
-                    "result": {
-                        "command": ["npm", "test"], "cwd": "frontend", "status": "completed", "exit_code": 1,
-                        "stdout": "\x1b[31mFAIL\x1b[0m src/App.test.tsx\n" + "line\n" * 10000 + "Tests 1 failed\n",
-                        "stderr": "", "observation_ref": "ref-npm-2",
-                    },
-                }},
-            ],
-        },
-    }
-    compacted_batch = compact_command_observation(batch_obs, "run_commands", 8000)
-    assert len(json.dumps(compacted_batch)) <= 9500
-    assert "\x1b[" not in compacted_batch["result"]["results"][1]["observation"]["result"]["stdout"]
     # clip_command_output_text giữ nguyên text ngắn.
     short, was_clipped = clip_command_output_text("hello", 1000)
     assert short == "hello" and was_clipped is False
@@ -403,15 +381,15 @@ async def test_apply_patch_removed_from_coder_and_batch_json_edit_tools_work(tmp
     coder = registry.get("Coder")
     tester = registry.get("Tester")
 
-    # 1) apply_patch không có trong danh sách tool của Coder và bị chặn khi gọi từ model.
-    assert "apply_patch" not in coder.spec.tools
-    assert "edit_files" in coder.spec.tools and "replace_texts" in coder.spec.tools
-    decl_names = [d["function"]["name"] for d in tools.declarations(coder)]
-    assert "apply_patch" not in decl_names
-    assert "edit_files" in decl_names and "replace_texts" in decl_names
+    # 1) apply_patch và các batch tools (read_files, run_commands, edit_files, replace_texts) đã bị gỡ khỏi Coder.
+    removed_tools = {"apply_patch", "read_files", "run_commands", "edit_files", "replace_texts"}
+    assert not (removed_tools & set(coder.spec.tools))
+    decl_names = {d["function"]["name"] for d in tools.declarations(coder)}
+    assert not (removed_tools & decl_names)
 
-    denied = await tools.execute(coder, "apply_patch", {"patch": "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"})
-    assert denied["ok"] is False and denied["error_kind"] == "ToolNotAllowed"
+    for forbidden in ("apply_patch", "read_files", "run_commands", "edit_files", "replace_texts"):
+        denied = await tools.execute(coder, forbidden, {})
+        assert denied["ok"] is False and denied["error_kind"] == "ToolNotAllowed"
 
     # 2) replace_text hỗ trợ nhiều đoạn sửa `edits` trong cùng 1 file (atomic nếu 1 đoạn lệch).
     conflict = await tools.execute(coder, "replace_text", {
@@ -434,44 +412,9 @@ async def test_apply_patch_removed_from_coder_and_batch_json_edit_tools_work(tmp
     assert multi_ok["ok"] is True and multi_ok["result"]["edits_applied"] == 2 and multi_ok["result"]["replacements"] == 2
     assert (workspace.root / "app.py").read_text(encoding="utf-8") == "a = 10\nb = 2\nc = 30\n"
 
-    # 3) replace_texts sửa nhiều file trong 1 lượt batch JSON; 1 file conflict không hủy file đúng.
-    batch_replace = await tools.execute(coder, "replace_texts", {
-        "files": [
-            {"path": "app.py", "old_text": "b = 2", "new_text": "b = 20"},
-            {"path": "util.py", "edits": [{"old_text": "does_not_exist", "new_text": "z"}]},
-        ],
-    })
-    assert batch_replace["ok"] is True
-    br = batch_replace["result"]
-    assert br["status"] == "failed" and br["failed"] == 1 and br["completed"] == 2
-    assert br["results"][0]["observation"]["ok"] is True
-    assert br["results"][1]["observation"]["ok"] is False
-    assert br["results"][1]["observation"]["error_kind"] == "EditConflict"
-    assert br["results"][1]["observation"]["edit_index"] == 0
-    assert (workspace.root / "app.py").read_text(encoding="utf-8") == "a = 10\nb = 20\nc = 30\n"
-    assert (workspace.root / "util.py").read_text(encoding="utf-8") == "x = 10\ny = 20\n"
-
-    # 4) edit_files tạo/ghi đè nhiều file trong 1 lượt mà không lặp lại toàn bộ content trong echo request.
-    batch_edit = await tools.execute(coder, "edit_files", {
-        "files": [
-            {"path": "new_a.py", "content": "A = 1\n"},
-            {"path": "new_b.py", "content": "B = 2\n"},
-        ],
-    })
-    assert batch_edit["ok"] is True and batch_edit["result"]["status"] == "completed"
-    assert (workspace.root / "new_a.py").read_text(encoding="utf-8") == "A = 1\n"
-    assert (workspace.root / "new_b.py").read_text(encoding="utf-8") == "B = 2\n"
-    assert "content" not in batch_edit["result"]["results"][0]["request"]
-    assert batch_edit["result"]["results"][0]["request"]["content_chars"] == 6
-
-    # 5) Tester dùng edit_files bị chặn khi đụng file implementation của Coder, nhưng tạo file test bình thường.
-    tester_batch = await tools.execute(tester, "edit_files", {
-        "files": [
-            {"path": "app.py", "content": "hack = 1\n"},
-            {"path": "tests/test_app.py", "content": "def test_ok(): assert True\n"},
-        ],
-    })
-    assert tester_batch["ok"] is True
-    assert tester_batch["result"]["results"][0]["observation"]["ok"] is False
-    assert tester_batch["result"]["results"][1]["observation"]["ok"] is True
+    # 3) Tester dùng edit_file bị chặn khi đụng file implementation của Coder, nhưng tạo file test bình thường.
+    blocked_impl = await tools.execute(tester, "edit_file", {"path": "app.py", "content": "hack = 1\n"})
+    allowed_test = await tools.execute(tester, "edit_file", {"path": "tests/test_app.py", "content": "def test_ok(): assert True\n"})
+    assert blocked_impl["ok"] is False
+    assert allowed_test["ok"] is True
     assert (workspace.root / "tests/test_app.py").is_file()

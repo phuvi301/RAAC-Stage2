@@ -30,6 +30,8 @@ from raac.harness.layer2_core.context_manager import (
     RoleContextPolicy,
     compact_tools,
     compact_transcript_message,
+    find_active_read_in_messages,
+    mask_old_observations,
     prepare_messages,
 )
 from raac.harness.layer2_core.context_metrics import estimate_tokens, request_metrics
@@ -85,15 +87,106 @@ class AgentRunner:
         self._active_states = {}
         # (run, work, role) -> the role's most recent turn, handed to its next turn as previous_attempt.
         self._last_transcripts = {}
+        # (run_id, task_id, work_id) -> saved Coder conversation for append-only continuation across retry rounds.
+        self._coder_sessions = {}
 
     def _model_ref(self, role_spec) -> str:
         return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
 
     def _excluded_tools(self, role) -> set[str]:
-        # Chỉ cấp update_memory khi bật context compaction (và memory_policy đang bật).
-        if not (self.context_policy.enabled and self.memory_policy.enabled):
-            return {"update_memory"}
         return set()
+
+    @staticmethod
+    def _coder_session_key(request: dict) -> tuple:
+        return (request.get("run_id"), request.get("task_id"), request.get("work_id"))
+
+    @staticmethod
+    def _coder_plan_hashes(request: dict) -> tuple[str, str]:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        return digest(artifacts.get("plan")), digest(artifacts.get("spec"))
+
+    @staticmethod
+    def _coder_followup_message(request: dict) -> dict:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        payload = {
+            "session_continuation": (
+                "Continuing your previous Coder session in the same run (plan unchanged). "
+                "Address the new feedback below directly without re-reading unchanged files unnecessarily."
+            ),
+            "round": request.get("round"),
+            "max_rounds": request.get("max_rounds"),
+        }
+        if request.get("round_in_cycle") is not None:
+            payload["round_in_cycle"] = request["round_in_cycle"]
+        incoming = request.get("incoming_message")
+        if incoming:
+            payload["incoming_message"] = incoming
+        for key in ("test_report", "review_report", "hub_note"):
+            if artifacts.get(key) is not None:
+                payload[key] = artifacts[key]
+        if request.get("repository_changes"):
+            payload["repository_changes"] = request["repository_changes"]
+        return {
+            "role": "user",
+            "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+        }
+
+    def _build_initial_messages(self, role, request: dict, context: dict) -> list[dict]:
+        if role.spec.name == "Coder":
+            key = self._coder_session_key(request)
+            saved = self._coder_sessions.get(key)
+            if saved:
+                plan_hash, spec_hash = self._coder_plan_hashes(request)
+                model_name = self._model_name(role.spec)
+                msgs = saved.get("messages") or []
+                valid_tail = len(msgs) >= 2 and msgs[-1].get("role") == "assistant" and not msgs[-1].get("tool_calls")
+                if (
+                    valid_tail
+                    and saved.get("plan_hash") == plan_hash
+                    and saved.get("spec_hash") == spec_hash
+                    and saved.get("prompt_hash") == context.get("prompt_hash")
+                    and saved.get("model") == model_name
+                ):
+                    continued = [*deepcopy(msgs), self._coder_followup_message(request)]
+                    self.client.trace_event(
+                        context,
+                        "coder_session_continued",
+                        previous_messages=len(msgs),
+                        previous_round=saved.get("round"),
+                        new_round=request.get("round"),
+                    )
+                    return continued
+                # Plan/spec/model changed: drop stale session and start fresh.
+                self._coder_sessions.pop(key, None)
+        return hydrate_messages(role, request, compact=False)
+
+    def _save_coder_session(self, result: dict) -> None:
+        context = result.get("context") or {}
+        if context.get("role") != "Coder":
+            return
+        request = result.get("request") or {}
+        msgs = deepcopy(result.get("messages") or [])
+        if len(msgs) < 2:
+            return
+        final_msg = result.get("message") if isinstance(result.get("message"), dict) else None
+        if (
+            final_msg is not None
+            and not final_msg.get("tool_calls")
+            and (msgs[-1].get("role") != "assistant" or msgs[-1].get("tool_calls"))
+        ):
+            msgs.append({"role": "assistant", "content": str(final_msg.get("content") or "")})
+        if msgs[-1].get("role") != "assistant" or msgs[-1].get("tool_calls"):
+            return
+        plan_hash, spec_hash = self._coder_plan_hashes(request)
+        role_spec = self.registry.get("Coder").spec
+        self._coder_sessions[self._coder_session_key(request)] = {
+            "messages": msgs,
+            "plan_hash": plan_hash,
+            "spec_hash": spec_hash,
+            "prompt_hash": context.get("prompt_hash"),
+            "model": self._model_name(role_spec),
+            "round": request.get("round"),
+        }
 
     def _model_name(self, role_spec) -> str | None:
         try:
@@ -233,49 +326,14 @@ class AgentRunner:
                 observation={"ok": False, "error_kind": type(exc).__name__},
             )
             raise
-        if name in {"read_files", "run_commands", "edit_files", "replace_texts"}:
-            batch = observation.get("result", {})
-            children = batch.get("results", [])
-            child_tool = {
-                "read_files": "read_file",
-                "run_commands": "run_command",
-                "edit_files": "edit_file",
-                "replace_texts": "replace_text",
-            }[name]
-            for item in children:
-                self._remember(
-                    context,
-                    "tool",
-                    tool=child_tool,
-                    tool_call_id=item.get("tool_call_id"),
-                    arguments=item.get("request"),
-                    observation=item.get("observation"),
-                )
-            if not children or batch.get("skipped"):
-                self._remember(
-                    context,
-                    "tool",
-                    tool=name,
-                    arguments=arguments,
-                    observation={
-                        "ok": observation.get("ok"),
-                        "error_kind": observation.get("error_kind"),
-                        "result": {
-                            key: batch[key]
-                            for key in ("status", "stop_reason", "skipped")
-                            if key in batch
-                        },
-                    },
-                )
-        else:
-            self._remember(
-                context,
-                "tool",
-                tool=name,
-                tool_call_id=kwargs.get("tool_call_id"),
-                arguments=arguments,
-                observation=observation,
-            )
+        self._remember(
+            context,
+            "tool",
+            tool=name,
+            tool_call_id=kwargs.get("tool_call_id"),
+            arguments=arguments,
+            observation=observation,
+        )
         return observation
 
     def _file_matches(self, path, digest):
@@ -320,7 +378,7 @@ class AgentRunner:
             "topology": request.get("topology"),
             "topology_version": request.get("topology_version"),
             "agent_call_id": uuid.uuid4().hex,
-            "unlimited_timeout": role.spec.id == "environment",
+            "unlimited_timeout": False,
         }
         try:
             listing = self.tools.workspace.list_files(limit=200)
@@ -361,10 +419,6 @@ class AgentRunner:
                 "including via shell or final patch. Tester creates separate NEW development test files only, "
                 "never edits baseline tests or implementation. All roles may read existing tests. "
                 "Coder candidate excludes Tester development tests. This benchmark contract overrides local demo test-edit guidance."
-            )
-        if name == "Environment":
-            request["execution_environment"]["python_candidates"] = (
-                self.tools.workspace.python_candidates()
             )
         if name == "Coder" and self.memory_policy.enabled:
             identity = {
@@ -421,7 +475,7 @@ class AgentRunner:
         # không gửi lặp transcript vòng trước.
         summarized = ((name == "Coder" and request.get("role_memory"))
                       or (name == "Tester" and artifacts.get("previous_test_round")))
-        if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
+        if name != "Hub" and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
                 request["previous_attempt"] = previous
@@ -682,9 +736,7 @@ class AgentRunner:
             "call_budget": role.spec.max_llm_calls,
             "call_extensions": 0,
             "last_extension_edit_count": self.tools.workspace.code_edit_count,
-            "messages": hydrate_messages(
-                role, request, compact=False
-            ),
+            "messages": self._build_initial_messages(role, request, context),
             "code_edits_before": self.tools.workspace.code_edit_count,
             "environment_revision": self.tools.workspace.environment.revision,
             "compatibility": self._compatibility(),
@@ -721,6 +773,7 @@ class AgentRunner:
                         "recursion_limit": 16 * max_possible_calls + 32
                     },
                 )
+            self._save_coder_session(result)
             stored = result["result"]
             return (
                 RoleHandoff(stored["output"], stored["runtime"])
@@ -828,6 +881,11 @@ class AgentRunner:
                 )
         preparation_started = time.perf_counter()
         raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
+        if self.context_policy.enabled:
+            masked, mask_metrics = mask_old_observations(messages, self.context_policy)
+            if mask_metrics["after_chars"] < mask_metrics["before_chars"]:
+                state["messages"] = messages = masked
+                self.client.trace_event(call_context, "context_compacted", **mask_metrics)
         prepared, metrics = prepare_messages(
             messages, self.context_policy, file_validator=self._file_matches
         )
@@ -849,7 +907,7 @@ class AgentRunner:
                 tail_notes.append(
                     "No test suite has been selected. Prioritize identifying the repository's native test command "
                     "and calling run_tests(command=[...], cwd='.', env={}) while tools are available. "
-                    "run_command/run_commands probes and Coder evidence do not select your test suite. "
+                    "run_command probes and Coder evidence do not select your test suite. "
                     "Choose a focused suite covering the acceptance criteria before optional exploration; "
                     "do not guess a framework or weaken assertions to obtain a pass."
                 )
@@ -1120,11 +1178,43 @@ class AgentRunner:
 
     async def _observe(self, state):
         call = state["calls"][state["tool_index"]]
+        observation = state.pop("observation")
+        fn = call.get("function") if isinstance(call, dict) else None
+        if (
+            self.context_policy.enabled
+            and isinstance(fn, dict)
+            and fn.get("name") == "read_file"
+            and isinstance(observation, dict)
+            and observation.get("ok")
+        ):
+            data = observation.get("result")
+            if isinstance(data, dict) and isinstance(data.get("content"), str) and len(data["content"]) > 240:
+                try:
+                    req_args = json.loads(fn.get("arguments") or "{}")
+                except (ValueError, TypeError):
+                    req_args = {}
+                path = data.get("path") or req_args.get("path")
+                start_line = int(req_args.get("start_line") or 1)
+                end_line = req_args.get("end_line")
+                sha = hashlib.sha256(data["content"].encode("utf-8")).hexdigest()
+                if path and find_active_read_in_messages(state["messages"], path, start_line, end_line, sha):
+                    observation = {
+                        "ok": True,
+                        "result": {
+                            "path": path,
+                            "start_line": start_line,
+                            **({"end_line": end_line} if end_line is not None else {}),
+                            "unchanged": True,
+                            "already_in_context": True,
+                            "sha256": sha,
+                            "note": "File content is unchanged and already present in an earlier message above.",
+                        },
+                    }
         state["messages"].append(
             {
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": json.dumps(state.pop("observation"), ensure_ascii=False, sort_keys=True),
+                "content": json.dumps(observation, ensure_ascii=False, sort_keys=True),
             }
         )
         state["tool_index"] += 1
@@ -1263,27 +1353,6 @@ class AgentRunner:
                 },
             )
         output = parse_role_output(name, content).model_dump()
-        if name == "Environment":
-            environment = self.tools.workspace.environment
-            verified = environment.ready and environment.revision > environment_revision
-            if output["status"] == "ready" and not verified:
-                output = {
-                    "status": "blocked",
-                    "summary": "No successful environment verification in this role invocation",
-                    "blocking_issues": [
-                        "Verify the runtime environment before reporting ready."
-                    ],
-                }
-            return RoleHandoff(
-                output,
-                {
-                    "verified": verified,
-                    "configuration": deepcopy(environment.configuration),
-                    "verification": deepcopy(environment.verification),
-                    "smoke_report": deepcopy(environment.smoke_report),
-                    "observation_ref": getattr(environment, "observation_ref", None),
-                },
-            )
         if name == "Tester":
             if self.tools.workspace.test_spec is None:
                 self._continue_testing(state, "missing_test_command",
