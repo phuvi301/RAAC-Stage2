@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
 from raac.collaboration.role_verdicts import (
+    is_product_test_error,
     is_stale_report,
     is_test_side_failure,
     planner_covers_criteria,
@@ -306,16 +307,22 @@ class L1Fixed(BaseLevel):
                 return {**update, "status": "failed",
                         "error": {"agent_id": "tester", "kind": "stale_test_report"}}
             if isinstance(report, Mapping) and report.get("status") == "error":
-                return {**update, "status": "failed",
-                        "error": {"agent_id": "tester", "kind": "test_execution_error"}}
+                can_retry_product_error = (
+                    is_product_test_error(report)
+                    and state.get("rounds", 0) < settings.max_rounds
+                )
+                if not can_retry_product_error:
+                    return {**update, "status": "failed",
+                            "error": {"agent_id": "tester", "kind": "test_execution_error"}}
             passed = tests_passed(report, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash)
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "tester",
                                      "tests_passed": passed, "test_report": compact_test_report(report)}]
             next_state = {**state, **update}
             next_route = route_after_tester(next_state, settings)
             if next_route == "developer":
-                update["feedback"] = {"from": "Tester", "reason": "tests_failed", "content": compact_test_report(report)}
-                log(state, "feedback_loop", source="Tester", target="Developer", reason="tests_failed")
+                reason = "test_execution_error" if is_product_test_error(report) else "tests_failed"
+                update["feedback"] = {"from": "Tester", "reason": reason, "content": compact_test_report(report)}
+                log(state, "feedback_loop", source="Tester", target="Developer", reason=reason)
             return update
 
         async def code_reviewer(state: CollaborationState) -> Mapping[str, Any]:

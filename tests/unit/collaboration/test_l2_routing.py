@@ -312,7 +312,7 @@ async def test_router_request_carries_profile_and_role_costs():
               "requirement_profile": {"testability": {"score": 4, "confidence": 0.9, "evidence": "x"}}},
     )
     artifacts = runner.calls("Router")[0]["artifacts"]
-    assert artifacts["role_costs"]["Coder"] == 12
+    assert artifacts["role_costs"]["Coder"] == 24
     assert artifacts["requirement_profile"] == {"testability": {"score": 4, "confidence": 0.9}}
     assert artifacts["required_by_profile"] == ["Analyst", "Reviewer"]
 

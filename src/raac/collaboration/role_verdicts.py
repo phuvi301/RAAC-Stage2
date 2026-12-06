@@ -202,6 +202,16 @@ def is_test_side_failure(test_report: Any) -> bool:
     return str(test_report.get("failure_scope", "none")) in TEST_SIDE_FAILURE_SCOPES
 
 
+def is_product_test_error(test_report: Any) -> bool:
+    """True when test execution errored due to product code (e.g. missing module or build error)."""
+    if not isinstance(test_report, Mapping):
+        return False
+    return (
+        test_report.get("status") == "error"
+        and str(test_report.get("failure_scope", "none")) == "product"
+    )
+
+
 def tests_passed(
     test_report: Any,
     *,

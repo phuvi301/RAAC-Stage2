@@ -160,6 +160,19 @@ def _arguments(call):
                 text = args.pop(key)
                 args[key + "_chars"] = len(text)
                 args[key + "_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+        if function.get("name") == "edit_file" and isinstance(args.get("files"), list):
+            compacted_files = []
+            for item in args["files"]:
+                if isinstance(item, dict):
+                    entry = dict(item)
+                    if isinstance(entry.get("content"), str):
+                        text = entry.pop("content")
+                        entry["content_chars"] = len(text)
+                        entry["content_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                    compacted_files.append(entry)
+                else:
+                    compacted_files.append(item)
+            args["files"] = compacted_files
         args["context_note"] = "Write payload omitted; use the observation to see whether it succeeded."
     if isinstance(args.get("command"), list):
         args["command"] = [_clip(item, 512) for item in args["command"]]
@@ -304,6 +317,22 @@ def _file_context(groups, maximum, validator):
             continue
         path = data.get("path") or args.get("path")
         text = None
+        if name == "edit_file" and isinstance(args.get("files"), list):
+            results = data.get("files") if isinstance(data.get("files"), list) else []
+            for item, res in zip(args["files"], results):
+                if (isinstance(item, dict) and isinstance(res, dict) and res.get("ok")
+                        and isinstance(item.get("content"), str)):
+                    written_path = res.get("path") or item.get("path")
+                    if written_path:
+                        written_text = item["content"]
+                        candidates.pop(written_path, None)
+                        candidates[written_path] = {
+                            "path": written_path,
+                            "content": written_text,
+                            "sha256": hashlib.sha256(written_text.encode()).hexdigest(),
+                            "written": True,
+                        }
+            continue
         if name == "edit_file":
             text = args.get("content")
         elif name == "replace_text":

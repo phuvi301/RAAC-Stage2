@@ -6,6 +6,7 @@ import json
 import time
 import uuid
 from copy import deepcopy
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import (
@@ -63,8 +64,63 @@ class FilePath(Arguments):
     path: str
 
 
-class EditFile(FilePath):
+class EditFileItem(Arguments):
+    path: str
     content: str = Field(max_length=2097152)
+
+
+class EditFile(Arguments):
+    path: str | None = None
+    content: str | None = Field(default=None, max_length=2097152)
+    files: list[EditFileItem] | None = Field(default=None, min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def single_or_batch(self):
+        has_single = self.path is not None or self.content is not None
+        has_batch = self.files is not None
+        if has_single and has_batch:
+            raise ValueError("Supply either path+content or files, not both")
+        if has_single:
+            if self.path is None or self.content is None:
+                raise ValueError("Both path and content are required for a single file edit")
+        elif not has_batch:
+            raise ValueError("Supply path+content or files")
+        else:
+            seen: set[str] = set()
+            for item in self.files:
+                try:
+                    key = str(repo_path(item.path))
+                except ValueError:
+                    key = PurePosixPath(item.path.replace("\\", "/")).as_posix()
+                if key in seen:
+                    raise ValueError(f"Duplicate path in files: {item.path}")
+                seen.add(key)
+        return self
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "path": {"type": "string"},
+                            "content": {"type": "string"},
+                        },
+                        "required": ["path", "content"],
+                        "type": "object",
+                    },
+                },
+            },
+            "type": "object",
+        }
 
 
 class ListFiles(Arguments):
@@ -145,7 +201,7 @@ DESCRIPTIONS = {
     "list_files": "List repository-relative file paths, excluding VCS, credentials, and dependency caches.",
     "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
-    "edit_file": "Create or replace a repository text file within role write permissions.",
+    "edit_file": "Create/replace one file (path+content) or up to 8 files (files=[{path,content}]).",
     "replace_text": "Replace an exact text match in an existing repository file within write permissions.",
     "delete_file": "Delete one repository file within role write permissions.",
     "apply_patch": "Apply a multi-file unified diff ('--- a/path' or '--- /dev/null', '+++ b/path', '@@' hunks) to current repository files, including creation/deletion; nothing is written unless every file applies. Use base=baseline only for a cumulative diff against the initial run snapshot.",
@@ -396,6 +452,26 @@ class ToolOrchestrator:
                 "value": rendered[:4000] if preview else deepcopy(value),
                 "note": "Descend using path keys/indices for exact fields." if preview else "Historical observed data; no execution performed."}
 
+    def _edit_files(self, role, items: list[dict]) -> dict:
+        results = []
+        for item in items:
+            try:
+                written = self.workspace.edit_file(role=role.spec.name, path=item["path"], content=item["content"])
+                results.append({"ok": True, "path": written["path"], "sha256": written["sha256"]})
+            except (ValueError, PermissionError, OSError) as exc:
+                results.append({"ok": False, "path": item["path"], **describe_tool_error(exc)})
+        succeeded = [entry["path"] for entry in results if entry["ok"]]
+        failed = len(results) - len(succeeded)
+        if failed == len(results):
+            first = results[0]
+            return {"ok": False, "error": first["error"], "error_kind": first["error_kind"],
+                    "files": results, "paths": [], "requested": len(results), "completed": 0, "failed": failed}
+        return {"ok": True, "result": {
+            "files": results, "paths": succeeded, "requested": len(results),
+            "completed": len(succeeded), "failed": failed,
+            "status": "completed" if failed == 0 else "failed",
+        }}
+
     async def _execute(self, role, name: str, arguments: dict, *, context=None) -> dict:
         if name not in role.spec.tools or name not in SCHEMAS:
             return {"ok": False, "error": "Tool is not allowed for this role", "error_kind": "ToolNotAllowed"}
@@ -435,7 +511,11 @@ class ToolOrchestrator:
                 if hasattr(self.workspace, "active_role"):
                     self.workspace.active_role = role.spec.name
                 data = await asyncio.wait_for(getattr(self.workspace, name)(**args, **({"unlimited": True} if unlimited else {})), timeout)
-            elif name in {"edit_file", "delete_file", "replace_text"}:
+            elif name == "edit_file":
+                if args["files"] is not None:
+                    return self._edit_files(role, args["files"])
+                data = self.workspace.edit_file(role=role.spec.name, path=args["path"], content=args["content"])
+            elif name in {"delete_file", "replace_text"}:
                 data = getattr(self.workspace, name)(role=role.spec.name, **args)
             else:
                 data = getattr(self.workspace, name)(**args)

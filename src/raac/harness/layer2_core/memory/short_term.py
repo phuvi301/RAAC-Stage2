@@ -81,7 +81,7 @@ def _summarize(summary, entry):
         if isinstance(args, dict) and entry.get("tool") in {"edit_file", "replace_text", "delete_file", "apply_patch"}:
             observation = entry.get("observation", {})
             data = observation.get("result", {}) if isinstance(observation, dict) else {}
-            paths = ([args["path"]] if "path" in args else data.get("paths", []))
+            paths = ([args["path"]] if isinstance(args.get("path"), str) else data.get("paths", []))
             paths = [*result.get("changed_files", []), *paths]
             labels = [path if isinstance(path, str) else str(path.get("preview", "<shortened path>"))
                       for path in paths if isinstance(path, (str, dict))]
@@ -103,6 +103,12 @@ def action_receipt(entry):
                     text = args.pop(key)
                     args[key + "_chars"] = len(text)
                     args[key + "_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            if isinstance(args.get("files"), list):
+                for item in args["files"]:
+                    if isinstance(item, dict) and isinstance(item.get("content"), str):
+                        text = item.pop("content")
+                        item["content_chars"] = len(text)
+                        item["content_sha256"] = hashlib.sha256(text.encode()).hexdigest()
         result["arguments"] = _bounded(args, 120, 6)
         observation = entry.get("observation", {})
         if isinstance(observation, dict):

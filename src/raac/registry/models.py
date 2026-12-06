@@ -50,7 +50,7 @@ class RoleSpec(_Strict):
     tools: list[str]
     model: ModelSpec = Field(default_factory=ModelSpec)
     cost_weight: float = Field(default=1.0, gt=0, allow_inf_nan=False)
-    max_llm_calls: int = Field(ge=1, le=20)
+    max_llm_calls: int = Field(ge=1, le=32)
     # Missing inherits the Chain limit; explicit null removes this role deadline.
     timeout_seconds: float | None | Literal["inherit"] = "inherit"
 
