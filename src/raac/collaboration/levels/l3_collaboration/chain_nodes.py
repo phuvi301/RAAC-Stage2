@@ -460,7 +460,7 @@ class ChainNodes:
         rejection = output["verdict"] == "REJECT"
         retryable_stop = state["stop_reason"] in {None, "max_rounds_reached", "coder_no_progress"}
         can_loop = (
-            not passed and rejection and retryable_stop and not output.get("prerequisite_task")
+            not passed and rejection and retryable_stop
             and topology.topology_id == "chain_review_loop"
             and bool(feedback_targets)
             and state.get("review_rounds", 0) < state["limits"].get("max_review_rounds", 0)
@@ -483,8 +483,6 @@ class ChainNodes:
             }
         if passed:
             reason = "tests_and_review_passed" if _tests_pass(state) else "reviewer_approved"
-        elif output.get("prerequisite_task"):
-            reason = "prerequisite_task_requested"
         else:
             reason = "reviewer_rejected"
         return {

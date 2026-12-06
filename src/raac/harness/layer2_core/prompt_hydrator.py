@@ -12,6 +12,14 @@ _IMMUTABLE_CONTRACT_HEADINGS = (
     "## Hợp đồng toàn cục (IMMUTABLE, chỉ đọc)",
 )
 
+_REVIEWER_HIDDEN_LOOP_KEYS = (
+    "max_rounds",
+    "round",
+    "round_in_cycle",
+    "topology",
+    "topology_version",
+)
+
 
 def _extract_contract_from_requirement(requirement: str) -> tuple[str | None, str]:
     """Tách khối hợp đồng bất biến khỏi requirement markdown để đẩy lên đầu msg[1] (KV-cache)."""
@@ -124,7 +132,13 @@ def hydrate_messages(role: LoadedRole, request: dict, *, compact=True) -> list[d
         if role.spec.id == "coder"
         else " Return exactly one JSON object matching output_schema."
     )
+    hydrated_request = request
+    if role.spec.id == "reviewer" or role.spec.name == "Reviewer":
+        hydrated_request = {
+            key: value for key, value in request.items()
+            if key not in _REVIEWER_HIDDEN_LOOP_KEYS
+        }
     return [
         {"role": "system", "content": system},
-        {"role": "user", "content": serialize_task_message(request, compact=compact)},
+        {"role": "user", "content": serialize_task_message(hydrated_request, compact=compact)},
     ]

@@ -19,7 +19,7 @@ from pathlib import Path  # Biểu diễn đường dẫn, ghép path và đọc
 
 from .patching import apply_repo_patch, apply_tool_patch, rebase_repo_patch  # Áp patch vào dữ liệu trong RAM, chưa ghi ổ đĩa.
 # excluded_directory: thư mục bỏ qua; repo_path: kiểm tra tên; test_path: đoán file test theo tên.
-from .paths import excluded_directory, excluded_runtime_name, repo_path, test_path
+from .paths import excluded_artifact_file, excluded_directory, excluded_runtime_name, repo_path, safe_report_path, test_path
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
@@ -173,6 +173,8 @@ class WorkspaceTools:
     def __init__(self, project: Path, executor, *, requirement: str | None = None):
         self.project = Path(project).resolve()
         self.executor = executor
+        self.in_place = requirement is not None
+        self._skipped_large_files: dict[str, int] = {}
         if requirement is None:
             self.root = self._checked_path(self.project / "repo", self.project)         # Ghép PROJECT/repo rồi kiểm tra path/symlink; đây là gốc codebase.
             requirements = self._checked_path(self.project / "requirement", self.project)# Requirement nằm ngoài repo nhưng vẫn thuộc thư mục project đã chọn.
@@ -309,6 +311,9 @@ class WorkspaceTools:
                 # File untracked bị .gitignore loại (.pyd, .c sinh ra...) không thuộc snapshot.
                 if ignore_key(path) in ignored:
                     continue
+                # Bỏ qua file artifact binary/media/DB/archive không phải source code.
+                if excluded_artifact_file(name):
+                    continue
                 # Chuyển thành tên dưới repo, dùng '/' nhất quán cả trên Windows.
                 relative = path.relative_to(self.root).as_posix()
                 try:
@@ -322,12 +327,17 @@ class WorkspaceTools:
                 # Lấy kích thước file theo byte.
                 size = path.stat().st_size
                 if size > self.max_file_bytes:
-                    raise WorkspaceSnapshotError("workspace_file_too_large")
+                    if self.in_place:
+                        self._skipped_large_files[relative] = size
+                        continue
+                    raise WorkspaceSnapshotError("workspace_file_too_large", f"{relative} ({size} bytes)")
                 # Cộng file hiện tại trước khi kiểm tra tổng dung lượng.
+                if len(files) >= self.max_files or total + size > self.max_repo_bytes:
+                    if self.in_place:
+                        self._skipped_large_files[relative] = size
+                        continue
+                    raise WorkspaceSnapshotError("workspace_snapshot_limit", f"{relative} (files={len(files)}, bytes={total + size})")
                 total += size
-                # len(files) đếm file đã thêm; >= max_files chặn thêm file vượt trần.
-                if len(files) >= self.max_files or total > self.max_repo_bytes:
-                    raise WorkspaceSnapshotError("workspace_snapshot_limit")
                 # Đọc nguyên bytes để giữ được cả source, test và binary asset.
                 files[relative] = path.read_bytes()
         # Snapshot nằm trong RAM, không tạo thư mục workspace hoặc artifact kết quả.
@@ -765,7 +775,7 @@ class WorkspaceTools:
         command, report_path = normalize_pytest_report(command, report_path)
         contract = getattr(self, "contract_test_spec", None)
         spec = ({"command": command, "cwd": cwd or ".", "env": env or {}, "report_path": report_path}
-                if command is not None else (contract or self.test_spec))
+                if command is not None else (self.test_spec or contract))
         if spec is None:
             return {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
                     "summary": "Inspect repo and select run_tests(command=[...], cwd=...). No test command was selected."}
@@ -773,7 +783,8 @@ class WorkspaceTools:
         if not directory.is_dir():
             raise ValueError("Test cwd is not a repository directory")
         if spec.get("report_path") is not None:
-            repo_path(spec["report_path"])
+            raw_report = safe_report_path(spec["report_path"])
+            self._checked_path(directory / raw_report, self.root)
         argv = spec["command"]
         if not isinstance(argv, list) or not argv or not argv[0] or any(
                 not isinstance(arg, str) or "\0" in arg for arg in argv):

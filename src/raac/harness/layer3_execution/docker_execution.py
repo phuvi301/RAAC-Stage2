@@ -15,7 +15,7 @@ from requests.exceptions import RequestException
 
 from .local_executor import OutputLimitError
 from .sandbox.policy import SandboxPolicy
-from .tools.paths import repo_path
+from .tools.paths import repo_path, safe_report_path
 
 # Python 2.7 compatible so the task image need not contain the host RAAC runtime.
 COMMAND_WRAPPER = """
@@ -228,7 +228,7 @@ class DockerExecutor:
                          "report_path": report_path, "default_report_path": "/tmp/raac-junit-" + identifier + ".xml",
                          "allow_skipped_tests": self.policy.allow_skipped_tests}
         if report_path is not None:
-            repo_path(report_path)
+            safe_report_path(report_path)
         self.put_file(helper, Path(__file__).with_name("local_test_runner.py").read_bytes())
         observed = await self.run_command(root, command=[python, "-I", "-B", helper, json.dumps(specification)],
                                           cwd=cwd, env=env, unlimited=unlimited)

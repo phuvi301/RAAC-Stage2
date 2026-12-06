@@ -14,6 +14,9 @@ do not assume a problem or symbol from an earlier task.
 ## Rules
 - Inspect the project with `list_files` (with optional glob `pattern`, e.g. `*.java`, `**/*.jsx`), `search_repo` and `read_file` before editing.
   Preserve the repository's real layout, style and conventions; do not refactor, reformat or rename unrelated code.
+- Treat `target_paths` as a reference hint, not a hard restriction: if fulfilling the task's acceptance criteria requires
+  minimal updates to related wiring, routing, security, or shared config files outside `target_paths`, make those targeted
+  changes directly while preserving `Immutable Global Contract` and existing tests.
 - Make source edits with file tools so the framework tracks them: `edit_file` creates or replaces a file,
   `replace_text` makes one exact edit (`old_text`/`new_text`) or multiple sequential exact edits in the same file via
   `edits: [{old_text, new_text, expected_occurrences?}]` (after an `EditConflict` re-read the region), and `delete_file`

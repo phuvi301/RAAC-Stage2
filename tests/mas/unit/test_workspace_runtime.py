@@ -200,3 +200,49 @@ def test_preflight_errors_are_logged_without_calling_model_or_claiming_invalid_o
     failure = next(event for event in events if event["event"] == "agent_failed")
     assert failure["code"] == code and failure["stage"] == "workspace_preflight"
     assert not any(event["event"] == "llm_request" for event in events)
+
+
+def test_snapshot_skips_build_dirs_binary_artifacts_and_oversized_in_place_files(tmp_path):
+    ws_dir = tmp_path / "app"
+    ws_dir.mkdir()
+    (ws_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (ws_dir / "backend/target").mkdir(parents=True)
+    (ws_dir / "backend/target/app.jar").write_bytes(b"J" * (WorkspaceTools.max_file_bytes + 100))
+    (ws_dir / "uploads").mkdir()
+    (ws_dir / "uploads/demo.mp4").write_bytes(b"M" * (WorkspaceTools.max_file_bytes + 100))
+    (ws_dir / "data.sqlite").write_bytes(b"S" * (WorkspaceTools.max_file_bytes + 100))
+    # Even an oversized non-artifact text file in in_place mode is skipped safely instead of killing the run.
+    (ws_dir / "huge_lock.json").write_bytes(b"x" * (WorkspaceTools.max_file_bytes + 100))
+
+    ws = WorkspaceTools(ws_dir, None, requirement="Build demo app")
+    snap = ws._snapshot()
+    assert set(snap.keys()) == {"main.py"}
+    assert "huge_lock.json" in ws._skipped_large_files
+    assert "backend/target/app.jar" not in snap
+    assert "uploads/demo.mp4" not in snap
+    assert "data.sqlite" not in snap
+
+
+@pytest.mark.asyncio
+async def test_run_tests_allows_report_path_inside_excluded_target_dir(tmp_path):
+    ws_dir = tmp_path / "maven_app"
+    (ws_dir / "backend").mkdir(parents=True)
+    (ws_dir / "backend/pom.xml").write_text("<project/>", encoding="utf-8")
+
+    seen = []
+
+    class FakeExecutor:
+        async def run_tests(self, root, **spec):
+            seen.append(spec)
+            return {"status": "passed", "tests_run": 1, "failed": 0, "test_cases": ["ok"], "summary": "ok"}
+
+    ws = WorkspaceTools(ws_dir, FakeExecutor(), requirement="Maven task")
+    ws.contract_test_spec = {
+        "command": ["mvn", "-f", "backend/pom.xml", "test"],
+        "cwd": ".",
+        "env": {},
+        "report_path": "backend/target/surefire-reports",
+    }
+    res = await ws.run_tests()
+    assert res["status"] == "passed"
+    assert seen and seen[0]["report_path"] == "backend/target/surefire-reports"

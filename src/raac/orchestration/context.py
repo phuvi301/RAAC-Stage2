@@ -322,13 +322,9 @@ def build_micro_prompt(
         f"- Kind: `{task.get('kind', '')}`",
         f"- Goal: {task.get('goal', '')}",
         f"- Depends on: {', '.join(task.get('depends_on') or []) or '(none)'}",
-        f"- Target paths: {', '.join(task.get('target_paths') or []) or '(none)'}",
+        f"- Target paths (reference / primary focus; related wiring/config/shared files may also be edited when needed): {', '.join(task.get('target_paths') or []) or '(none)'}",
         f"- Verification scope: {_verification_scopes(task)[0]}",
         *[f"- Required setup acceptance criterion: {check}" for check in _setup_checks(task)],
-        *([f"- This prerequisite unblocks {task['prerequisite_for']}. Its acceptance covers the local fix only."]
-          if task.get("prerequisite_for") else []),
-        *[f"- Required verification on this retry after {source}: {check}"
-          for source, check in _retry_checks(task, tasks_data).items()],
         f"- Integration notes: {task.get('integration_notes', '') or '(none)'}",
         "",
         "## Scoped Requirements & Acceptance Criteria",

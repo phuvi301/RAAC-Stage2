@@ -23,7 +23,7 @@ from raac.common.working_memory import WorkingMemoryNotes
 from .local_executor import execution_context
 from .local_test_runner import normalize_pytest_report
 from .tool_errors import ObservationLookupError, describe_tool_error
-from .tools.paths import repo_path
+from .tools.paths import repo_path, safe_report_path
 from .tools.workspace import EditConflictError
 
 
@@ -35,7 +35,10 @@ class Arguments(BaseModel):
     def relative_path(cls, value, info):
         if value is not None:
             try:
-                repo_path(value, allow_root=info.field_name == "cwd")
+                if info.field_name == "report_path":
+                    safe_report_path(value)
+                else:
+                    repo_path(value, allow_root=info.field_name == "cwd")
             except ValueError:
                 raise ValueError("Use a repository-relative path; cwd='.' means repository root (not /workspace)") from None
         return value

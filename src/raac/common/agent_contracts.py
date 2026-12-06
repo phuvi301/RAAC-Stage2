@@ -438,45 +438,6 @@ class ReviewComment(StructuredOutput):
     )
 
 
-class PrerequisiteTaskProposal(StructuredOutput):
-    """Out-of-scope upstream fix task proposed by the Reviewer to run immediately before the blocked task."""
-    title: Text = Field(
-        description="Short imperative title for the prerequisite fix task (e.g. 'Backend: Map /staff and /staff/menu in PageController')"
-    )
-    goal: Text = Field(
-        description="Concrete upstream/out-of-scope defect and the exact behavior that must be fixed to unblock the current task"
-    )
-    target_paths: list[Text] = Field(
-        min_length=1,
-        description="Repository-relative POSIX paths (outside the current task's target_paths) that the prerequisite task must modify or test"
-    )
-    verification_scope: Text = Field(
-        description="Checks that can be completed within the prerequisite task to prove its own fix."
-    )
-    retry_verification: Text | None = Field(
-        default=None,
-        description="Integration check owned by the blocked task when it retries after the prerequisite passes.",
-    )
-    reason: Text = Field(
-        description="Why this defect lies outside the current task's scope and blocks the current task from succeeding"
-    )
-
-    @model_validator(mode="after")
-    def valid_target_paths(self):
-        for raw in self.target_paths:
-            path = raw.strip()
-            if "\\" in path:
-                raise ValueError(f"prerequisite_task.target_paths entry {raw!r} must use '/' separators")
-            if path.startswith("/") or path.startswith("~") or (len(path) >= 2 and path[1] == ":" and path[0].isalpha()):
-                raise ValueError(f"prerequisite_task.target_paths entry {raw!r} must be repository-relative")
-            parts = [part for part in path.split("/") if part]
-            if not parts or ".." in parts:
-                raise ValueError(f"prerequisite_task.target_paths entry {raw!r} must not contain '..'")
-            if parts[0] == ".raac":
-                raise ValueError(f"prerequisite_task.target_paths entry {raw!r} must not target .raac/")
-        return self
-
-
 class ReviewerOutput(StructuredOutput):
     decision: Literal[
         "approve",
@@ -517,21 +478,10 @@ class ReviewerOutput(StructuredOutput):
         default_factory=list,
         description="Acceptance Criteria IDs from artifacts.ac_catalog verified by code inspection and executed tests"
     )
-    prerequisite_task: PrerequisiteTaskProposal | None = Field(
-        default=None,
-        description=(
-            "Set ONLY when decision=='reject_final' and the current task is blocked by an out-of-scope upstream defect "
-            "requiring edits outside this task's target_paths; the orchestrator inserts this task before the current task. "
-            "Must be null for approvals and in-scope defects."
-        ),
-    )
 
     @model_validator(mode="after")
     def consistent_decision(self):
         has_blocker_comment = any(c.severity == "blocker" for c in self.comments)
-
-        if self.prerequisite_task is not None and self.decision != "reject_final":
-            raise ValueError("prerequisite_task may only be proposed when decision=='reject_final'")
 
         if self.decision == "approve":
             if not self.stop:

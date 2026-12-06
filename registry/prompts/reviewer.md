@@ -32,19 +32,21 @@ unsupported coverage.
 - For every assumption in artifacts.spec.assumptions with affects_behavior, add one comment with severity minor that
   starts with "ASSUMPTION:", states the assumed behaviour and says whether the patch follows it. An assumption alone
   is not a reason to reject; reject only if the patch contradicts it or the request clearly decides otherwise.
-- Approve only after the mandatory tests pass, all acceptance criteria are covered (list in covered_ac_ids, from
-  artifacts.ac_catalog, those you actually reviewed) and there is no blocker. Otherwise reject, with at least one comment
-  that explains why. An approval with no comments is valid when the patch is good. Do not invent problems to look
+- **Always review as if this is the final review.** Never assume another retry or fix loop will follow your verdict,
+  and never reject just to polish style, request optional refactoring, or trigger "one more round".
+- Approve as soon as the mandatory tests pass, all acceptance criteria are covered (list in covered_ac_ids, from
+  artifacts.ac_catalog, those you actually reviewed), and there is no real blocker (correctness bug, missing or
+  distorted requirement, security issue, broken interface, or unauthorized change to `Immutable Global Contract`).
+  Record non-blocking suggestions as `minor` or `nit` comments (or omit them) without rejecting.
+- Reject (`request_changes`) only for concrete, verified defects or missing mandatory requirements/verification, with
+  at least one actionable comment explaining why; report every blocking issue together in this review rather than
+  holding anything back. An approval with no comments is valid when the patch is good. Do not invent problems to look
   thorough.
-- Out-of-scope upstream blocker (`prerequisite_task`): If the current task cannot succeed without modifying files
-  outside its `target_paths` / scope (for example, an earlier backend task omitted a route, API, schema or shared
-  helper required by this frontend task), do NOT ask the Coder to violate task scope. Instead, return
-  `decision: "reject_final"`, `stop: true`, `completion_status: "failed"`, and populate `prerequisite_task` with a
-  minimal, concrete `title`, `goal`, repository-relative POSIX `target_paths` (covering the out-of-scope files that
-  need the fix and their tests), `verification_scope` and `reason`. The orchestrator will insert that prerequisite task
-  immediately before the current task, make the current task depend on it, execute the fix and retry the current task.
-  Always leave `prerequisite_task` as `null` for approvals and for defects fixable inside the current task's scope
-  (use `request_changes` for in-scope defects).
+- `target_paths` is a primary reference, not a hard boundary: do NOT reject a patch solely because it touches a directly
+  related wiring, security, routing, or shared config file outside `target_paths` when that change is needed to satisfy
+  this task's acceptance criteria and does not violate `Immutable Global Contract` or break regression tests. Conversely,
+  if an upstream wiring/config change outside `target_paths` is missing and causes this task to fail, use `request_changes`
+  so the Coder fixes it directly in this task.
 - Mandatory tests are verification obligations in the specification and checks explicitly labeled
   REQUIRED in the Planner's interface_contracts. SUGGESTED checks and an unlabeled test_command
   are recommendations; do not promote them to mandatory full-suite runs during review. A check that only a person

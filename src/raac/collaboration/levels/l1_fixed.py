@@ -178,12 +178,9 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
     tests_ok = _tests_passed(state.get("test_results"))
     review = state.get("review")
     review_verdict, review_reason = _review_passed(review)
-    has_prereq = isinstance(review, Mapping) and bool(review.get("prerequisite_task"))
     final_round = state.get("rounds", 0) >= settings.max_rounds
     if tests_ok and review_verdict == "PASS":
         return {"status": "completed", "verdict": "PASS", "stop_reason": "tests_and_review_passed"}
-    if has_prereq:
-        return {"status": "rejected", "verdict": "REJECT", "stop_reason": "prerequisite_task_requested"}
     if not tests_ok:
         # The last round still went through the Code Reviewer; the workflow finished but
         # the patch is not accepted. Reviewer approval cannot waive failing tests.
