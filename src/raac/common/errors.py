@@ -12,13 +12,14 @@ class RunGuardError(RuntimeError):
 class WorkspaceSnapshotError(ValueError):
     """Source snapshot limit failure, distinct from invalid model output."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, detail: str | None = None):
         messages = {"workspace_file_too_large": "Repository file exceeds size limit",
                     "workspace_snapshot_limit": "Repository snapshot exceeds configured limits"}
         if code not in messages:
             raise ValueError("Unknown workspace snapshot error code")
         self.code = code
-        super().__init__(messages[code])
+        self.detail = detail
+        super().__init__(f"{messages[code]}: {detail}" if detail else messages[code])
 
 
 class WorkspaceIntegrityError(PermissionError):

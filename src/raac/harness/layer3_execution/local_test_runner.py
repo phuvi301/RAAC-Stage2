@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import site
 import subprocess
@@ -45,38 +46,106 @@ def normalize_pytest_report(command, report_path):
     return selected, None
 
 
-def default_junit_report_dir(command):
-    """Tự suy ra thư mục JUnit XML chuẩn của Maven/Gradle khi `run_tests` không truyền `report_path`."""
+def _split_shell_string(raw, *, windows=False):
+    try:
+        parts = shlex.split(raw, posix=not windows)
+    except ValueError:
+        parts = raw.split()
+    return [tok.strip('"') for tok in parts] if windows else parts
+
+
+def _unwrap_shell_segments(command):
+    """Bóc lớp vỏ `cmd [/d ...] /c`, `powershell -Command` hoặc `sh -c` thành các đoạn argv (tách theo `&&` / `;`)."""
     if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
-        return None
-    name = Path(command[0].replace("\\", "/")).name.lower()
-    if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
-        pom = None
-        for i, arg in enumerate(command[1:]):
-            if arg in {"-f", "--file"} and i + 2 < len(command):
-                pom = command[i + 2]
-                break
-            if arg.startswith("--file="):
-                pom = arg.split("=", 1)[1]
-                break
-        if pom:
-            clean = pom.replace("\\", "/")
-            base = Path(clean).parent.as_posix() if clean.lower().endswith(".xml") else clean
-            return "target/surefire-reports" if base in {"", "."} else f"{base.rstrip('/')}/target/surefire-reports"
-        return "target/surefire-reports"
-    if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
-        proj = None
-        for i, arg in enumerate(command[1:]):
-            if arg in {"-p", "--project-dir"} and i + 2 < len(command):
-                proj = command[i + 2]
-                break
-            if arg.startswith("--project-dir="):
-                proj = arg.split("=", 1)[1]
-                break
-        if proj:
-            base = proj.replace("\\", "/")
-            return "build/test-results/test" if base in {"", "."} else f"{base.rstrip('/')}/build/test-results/test"
-        return "build/test-results/test"
+        return []
+    head = Path(command[0].replace("\\", "/")).name.lower()
+    tokens = list(command)
+    if head in {"cmd", "cmd.exe"}:
+        idx = next((i for i in range(1, len(tokens)) if tokens[i].lower() in {"/c", "/k"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=True) if len(rest) == 1 and any(ch.isspace() for ch in rest[0]) else rest
+    elif head in {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}:
+        idx = next((i for i in range(1, len(tokens)) if tokens[i].lower() in {"-c", "-command"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=True) if len(rest) == 1 and any(ch.isspace() for ch in rest[0]) else rest
+    elif head in {"sh", "bash", "zsh"}:
+        idx = next((i for i in range(1, len(tokens)) if tokens[i] in {"-c", "-lc"}), None)
+        if idx is not None and idx + 1 < len(tokens):
+            rest = tokens[idx + 1:]
+            tokens = _split_shell_string(rest[0], windows=False) if len(rest) == 1 else rest
+    segments, current = [], []
+    for tok in tokens:
+        if tok in {"&&", ";"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append(current)
+    cleaned = []
+    for seg in segments:
+        while len(seg) > 1 and seg[0].lower() in {"call", "&"}:
+            seg = seg[1:]
+        if seg:
+            cleaned.append(seg)
+    return cleaned
+
+
+def _join_rel(base, sub):
+    clean_base = (base or "").replace("\\", "/").strip("/")
+    clean_sub = (sub or "").replace("\\", "/").strip("/")
+    if not clean_base or clean_base == ".":
+        return clean_sub
+    return f"{clean_base}/{clean_sub}"
+
+
+def default_junit_report_dir(command):
+    """Tự suy ra thư mục JUnit XML chuẩn của Maven/Gradle (kể cả khi bọc `cmd /c` / `sh -c`)."""
+    segments = _unwrap_shell_segments(command)
+    cur_dir = Path(".")
+    for seg in segments:
+        if not seg:
+            continue
+        name = Path(seg[0].replace("\\", "/")).name.lower()
+        if name == "cd":
+            args = [a for a in seg[1:] if a.lower() != "/d"]
+            if args:
+                cur_dir = Path(os.path.normpath((cur_dir / args[0].replace("\\", "/")).as_posix()))
+            continue
+        prefix = "" if cur_dir.as_posix() in {"", "."} else cur_dir.as_posix()
+        if name in {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd"}:
+            pom = None
+            custom_dir = None
+            for i, arg in enumerate(seg[1:]):
+                if arg in {"-f", "--file"} and i + 2 < len(seg):
+                    pom = seg[i + 2]
+                elif arg.startswith("--file="):
+                    pom = arg.split("=", 1)[1]
+                elif arg.startswith("-DreportsDirectory="):
+                    custom_dir = arg.split("=", 1)[1].strip('"')
+            rel_report = custom_dir or "target/surefire-reports"
+            if pom:
+                clean = pom.replace("\\", "/")
+                base = Path(clean).parent.as_posix() if clean.lower().endswith(".xml") else clean
+                base = _join_rel(prefix, "" if base in {"", "."} else base)
+                return _join_rel(base, rel_report)
+            return _join_rel(prefix, rel_report)
+        if name in {"gradle", "gradle.bat", "gradlew", "gradlew.bat"}:
+            proj = None
+            for i, arg in enumerate(seg[1:]):
+                if arg in {"-p", "--project-dir"} and i + 2 < len(seg):
+                    proj = seg[i + 2]
+                    break
+                if arg.startswith("--project-dir="):
+                    proj = arg.split("=", 1)[1]
+                    break
+            if proj:
+                base = _join_rel(prefix, proj.replace("\\", "/"))
+                return _join_rel(base, "build/test-results/test")
+            return _join_rel(prefix, "build/test-results/test")
     return None
 
 
@@ -197,6 +266,280 @@ def node_tap_report(text):
         "expected_failures": 0,
         "test_cases": names or ["<node:test suite>"],
         "todo": int(todos[-1]) if todos else 0,
+    }
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def maven_text_report(text):
+    """Đọc dòng tổng kết `Tests run: N, Failures: F, Errors: E, Skipped: S` của Maven Surefire/Failsafe."""
+    clean = _ANSI_RE.sub("", text or "")
+    pattern = re.compile(
+        r"^(?:\[(?:INFO|ERROR|WARNING)\]\s+)?Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+)\s*$",
+        re.M,
+    )
+    matches = list(pattern.finditer(clean))
+    if not matches:
+        return None
+    last = matches[-1]
+    run, fails, errs, skips = (int(last.group(i)) for i in (1, 2, 3, 4))
+    if run <= 0:
+        return None
+    classes = re.findall(r"-- in ([A-Za-z0-9_.$]+)\s*$", clean, re.M)
+    return {
+        "tests_run": run,
+        "failed": fails + errs,
+        "skipped": skips,
+        "expected_failures": 0,
+        "test_cases": list(dict.fromkeys(classes)) or ["<maven surefire suite>"],
+    }
+
+
+def vitest_jest_text_report(text):
+    """Đọc dòng tổng kết của Vitest (`Tests  25 passed (25)`) hoặc Jest (`Tests: 25 passed, 25 total`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    vitest_lines = re.findall(r"^\s*Tests\s+([^\n]+?)\s+\((\d+)\)\s*$", clean, re.M)
+    if vitest_lines:
+        detail, total_str = vitest_lines[-1]
+        total = int(total_str)
+        if total > 0:
+            def _num(label):
+                m = re.search(rf"(\d+)\s+{label}\b", detail)
+                return int(m.group(1)) if m else 0
+            failed = _num("failed")
+            skipped = _num("skipped") + _num("todo")
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<vitest suite>"],
+            }
+    jest_lines = re.findall(r"^\s*Tests:\s+([^\n]+?),\s*(\d+)\s+total\s*$", clean, re.M)
+    if jest_lines:
+        detail, total_str = jest_lines[-1]
+        total = int(total_str)
+        if total > 0:
+            def _jnum(label):
+                m = re.search(rf"(\d+)\s+{label}\b", detail)
+                return int(m.group(1)) if m else 0
+            return {
+                "tests_run": total,
+                "failed": _jnum("failed"),
+                "skipped": _jnum("skipped") + _jnum("pending") + _jnum("todo"),
+                "expected_failures": 0,
+                "test_cases": ["<jest suite>"],
+            }
+    return None
+
+
+def go_test_report(text):
+    """Đọc kết quả từ `go test` (cả chế độ `-v` từng test lẫn chế độ tóm tắt theo package)."""
+    clean = _ANSI_RE.sub("", text or "")
+    case_matches = re.findall(r"^\s*--- (PASS|FAIL|SKIP):\s+(\S+)\s+\(", clean, re.M)
+    pkg_matches = re.findall(r"^(ok|FAIL)\s+(\S+)\b(.*)$", clean, re.M)
+    if case_matches:
+        failed = sum(1 for status, _ in case_matches if status == "FAIL")
+        skipped = sum(1 for status, _ in case_matches if status == "SKIP")
+        cases = list(dict.fromkeys(name for _, name in case_matches))
+        pkg_fails = [pkg for status, pkg, _ in pkg_matches if status == "FAIL"]
+        extra_fail = len(pkg_fails) if (pkg_fails and failed == 0) else 0
+        total = len(case_matches) + extra_fail
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": failed + extra_fail,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": cases + ([f"{p} [package FAIL]" for p in pkg_fails] if extra_fail else []),
+            }
+    executed_pkgs = [
+        (status, pkg)
+        for status, pkg, rest in pkg_matches
+        if "[no tests to run]" not in rest and "[no test files]" not in rest
+    ]
+    if executed_pkgs:
+        failed = sum(1 for status, _ in executed_pkgs if status == "FAIL")
+        return {
+            "tests_run": len(executed_pkgs),
+            "failed": failed,
+            "skipped": 0,
+            "expected_failures": 0,
+            "test_cases": list(dict.fromkeys(pkg for _, pkg in executed_pkgs)),
+        }
+    return None
+
+
+def cargo_test_report(text):
+    """Đọc và cộng gộp các dòng `test result: ...` của Rust `cargo test` (unit + integration + doc tests)."""
+    clean = _ANSI_RE.sub("", text or "")
+    summary_re = re.compile(
+        r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
+        r"\s+(\d+)\s+measured;\s+(\d+)\s+filtered out\b",
+        re.M,
+    )
+    matches = list(summary_re.finditer(clean))
+    if not matches:
+        return None
+    passed = sum(int(m.group(2)) for m in matches)
+    failed = sum(int(m.group(3)) for m in matches)
+    ignored = sum(int(m.group(4)) for m in matches)
+    total = passed + failed + ignored
+    if total <= 0:
+        return None
+    names = re.findall(r"^test\s+(\S+)\s+\.\.\.\s+(?:ok|FAILED|ignored)\b", clean, re.M)
+    return {
+        "tests_run": total,
+        "failed": failed,
+        "skipped": ignored,
+        "expected_failures": 0,
+        "test_cases": list(dict.fromkeys(names)) or ["<cargo test suite>"],
+    }
+
+
+def dotnet_test_report(text):
+    """Đọc và cộng gộp tổng kết của `dotnet test` (xUnit, NUnit, MSTest)."""
+    clean = _ANSI_RE.sub("", text or "")
+    modern = re.findall(
+        r"^(?:Passed|Failed)!\s*-\s*Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)\b",
+        clean,
+        re.M,
+    )
+    if modern:
+        failed = sum(int(f) for f, _, _, _ in modern)
+        skipped = sum(int(s) for _, _, s, _ in modern)
+        total = sum(int(t) for _, _, _, t in modern)
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<dotnet test suite>"],
+            }
+    legacy_totals = re.findall(r"^\s*Total tests:\s*(\d+)\s*$", clean, re.M)
+    if legacy_totals:
+        total = sum(int(v) for v in legacy_totals)
+        if total > 0:
+            failed = sum(int(v) for v in re.findall(r"^\s*Failed:\s*(\d+)\s*$", clean, re.M))
+            skipped = sum(int(v) for v in re.findall(r"^\s*Skipped:\s*(\d+)\s*$", clean, re.M))
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<dotnet test suite>"],
+            }
+    return None
+
+
+def phpunit_text_report(text):
+    """Đọc dòng tổng kết của PHPUnit (`OK (N tests, ...)` hoặc `Tests: N, Assertions: M, Failures: F`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    ok_matches = re.findall(r"^OK\s+\((\d+)\s+tests?,\s*\d+\s+assertions?\)\s*$", clean, re.M)
+    if ok_matches:
+        total = int(ok_matches[-1])
+        if total > 0:
+            return {
+                "tests_run": total,
+                "failed": 0,
+                "skipped": 0,
+                "expected_failures": 0,
+                "test_cases": ["<phpunit suite>"],
+            }
+    detail_matches = re.findall(r"^Tests:\s*(\d+),\s*Assertions:\s*\d+(.*)$", clean, re.M)
+    if detail_matches:
+        total_str, tail = detail_matches[-1]
+        total = int(total_str)
+        if total > 0:
+            def _pnum(label):
+                m = re.search(rf"\b{label}:\s*(\d+)\b", tail)
+                return int(m.group(1)) if m else 0
+            failed = _pnum("Errors") + _pnum("Failures")
+            skipped = _pnum("Skipped") + _pnum("Incomplete")
+            return {
+                "tests_run": total,
+                "failed": failed,
+                "skipped": skipped,
+                "expected_failures": 0,
+                "test_cases": ["<phpunit suite>"],
+            }
+    return None
+
+
+def rspec_text_report(text):
+    """Đọc dòng tổng kết của Ruby RSpec (`N examples, F failures[, P pending]`)."""
+    clean = _ANSI_RE.sub("", text or "")
+    matches = re.findall(r"^(\d+)\s+examples?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+pending)?\b", clean, re.M)
+    if not matches:
+        return None
+    examples, failures, pending = matches[-1]
+    total = int(examples)
+    if total <= 0:
+        return None
+    return {
+        "tests_run": total,
+        "failed": int(failures),
+        "skipped": int(pending or 0),
+        "expected_failures": 0,
+        "test_cases": ["<rspec suite>"],
+    }
+
+
+TEXT_REPORT_PARSERS = (
+    node_tap_report,
+    unittest_text_report,
+    maven_text_report,
+    vitest_jest_text_report,
+    go_test_report,
+    cargo_test_report,
+    dotnet_test_report,
+    phpunit_text_report,
+    rspec_text_report,
+)
+
+
+def parse_text_report(text):
+    """Thử lần lượt các bộ đọc báo cáo chuẩn trong TEXT_REPORT_PARSERS."""
+    for parser in TEXT_REPORT_PARSERS:
+        parsed = parser(text)
+        if parsed and parsed.get("tests_run", 0) > 0:
+            return parsed
+    return None
+
+
+_ZERO_TESTS_RE = re.compile(
+    r"(?:\b0\s+tests?\b|\b0\s+examples?\b|\bno\s+test\s+files?\b|\bno\s+tests?\s+(?:to\s+run|found|ran|executed)\b"
+    r"|\bcollected\s+0\s+items?\b|\bran\s+0\s+tests?\b|\b0\s+passed,\s*0\s+failed\b|\b0\s+total\b)",
+    re.I,
+)
+
+
+def exit_code_fallback_report(text, exit_code):
+    """Fallback an toàn theo exit_code cho lệnh test thuộc hợp đồng runtime dùng runner chưa có parser riêng.
+
+    Từ chối đầu ra rỗng hoặc có dấu hiệu 0 test chạy để tránh pass giả.
+    """
+    clean = _ANSI_RE.sub("", text or "").strip()
+    if exit_code != 0:
+        return {
+            "tests_run": 1,
+            "failed": 1,
+            "skipped": 0,
+            "expected_failures": 0,
+            "test_cases": ["<contract test suite>"],
+            "report_mode": "exit_code_fallback",
+        }
+    if not clean or _ZERO_TESTS_RE.search(clean):
+        return None
+    return {
+        "tests_run": 1,
+        "failed": 0,
+        "skipped": 0,
+        "expected_failures": 0,
+        "test_cases": ["<contract test suite>"],
+        "report_mode": "exit_code_fallback",
     }
 
 
@@ -518,18 +861,21 @@ def main():
         )
         report = Path(config["default_report_path"]) if pytest else None
         report_kind = "junit" if pytest else None
+        inferred_dir = None
+        if not pytest:
+            inferred = default_junit_report_dir(command)
+            if inferred:
+                candidate = (cwd / inferred).resolve()
+                if is_within(candidate, root):
+                    inferred_dir = candidate
         if config.get("report_path") and not pytest:
             report = (cwd / config["report_path"]).resolve()
             if not is_within(report, root):
                 raise ValueError("Invalid report path")
             report_kind = "junit"
-        elif not pytest:
-            inferred = default_junit_report_dir(command)
-            if inferred:
-                candidate = (cwd / inferred).resolve()
-                if is_within(candidate, root):
-                    report = candidate
-                    report_kind = "junit"
+        elif not pytest and inferred_dir is not None:
+            report = inferred_dir
+            report_kind = "junit"
         if not pytest and report is None:
             command, run_env, report, report_kind = configure_js_test_report(
                 command, cwd, run_env, config.get("default_report_path")
@@ -555,12 +901,18 @@ def main():
         else:
             stats = (junit_directory_report(report, started) if report and report.is_dir()
                      else junit_report(report) if report else None)
+        if stats is None and inferred_dir is not None and inferred_dir != report and inferred_dir.is_dir():
+            # Fallback khi model đoán sai report_path nhưng Maven/Gradle vừa ghi XML mới ở thư mục chuẩn.
+            stats = junit_directory_report(inferred_dir, started)
         if stats is None:
-            # Node's TAP reporter. Other runners need JUnit; do not invent counts.
-            stats = node_tap_report(text) or unittest_text_report(text)
+            # Fallback sang các bộ đọc tóm tắt rõ ràng trong TEXT_REPORT_PARSERS.
+            stats = parse_text_report(text)
+        if stats is None and config.get("allow_exit_code_fallback"):
+            # Chỉ bật cho lệnh test thuộc hợp đồng runtime (đã duyệt) khi runner chưa có parser riêng.
+            stats = exit_code_fallback_report(text, exit_code)
     if not stats or stats["tests_run"] <= 0:
         report = {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
-                  "summary": "No reliable test report. Select unittest, pytest, Node TAP or a JUnit report_path.\n" + text[-14000:]}
+                  "summary": "No reliable test report. Select a supported test runner (unittest, pytest, Node TAP, Maven/Gradle, Vitest/Jest, Go, Cargo, dotnet, PHPUnit, RSpec) or a JUnit report_path.\n" + text[-14000:]}
     else:
         # An observed expected failure is different from an unexecuted skip. Skipped totals stay in the report.
         # Skips are tolerated by default (large suites skip tests for optional dependencies); with

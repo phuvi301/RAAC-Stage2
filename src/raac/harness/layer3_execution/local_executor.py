@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .tools.paths import repo_path
+from .tools.paths import repo_path, safe_report_path
 
 execution_context = ContextVar("local_execution_context", default=None)
 
@@ -141,6 +141,30 @@ class LocalExecutor:
             transport.close()
             await asyncio.sleep(0)
 
+    @staticmethod
+    def _apply_windows_java_defaults(environment: dict[str, str], command: list[str]) -> None:
+        """On Windows, keep Maven/Gradle/Java runs consistent across MAS and Task Gate:
+        - Avoid legacy JVM timezone IDs like Asia/Saigon rejected by PostgreSQL 17.
+        - Avoid Testcontainers/docker-java failing against newer Docker Desktop API floors."""
+        if sys.platform != "win32" or not command:
+            return
+        head = Path(str(command[0])).stem.lower()
+        joined = " ".join(str(part).lower() for part in command[:4])
+        is_java_tool = head in {"mvn", "mvnw", "java", "gradle", "gradlew"} or (
+            head in {"cmd", "powershell", "pwsh"} and any(tok in joined for tok in ("mvn", "mvnw", "gradle", "gradlew"))
+        )
+        if not is_java_tool:
+            return
+        opts = environment.get("JAVA_TOOL_OPTIONS", "").strip()
+        additions = []
+        if "-Duser.timezone=" not in opts:
+            additions.append("-Duser.timezone=UTC")
+        if "-Dapi.version=" not in opts:
+            additions.append("-Dapi.version=1.44")
+        if additions:
+            environment["JAVA_TOOL_OPTIONS"] = f"{opts} {' '.join(additions)}".strip()
+        environment.setdefault("DOCKER_API_VERSION", "1.44")
+
     async def run_command(self, root: Path, *, command, cwd=".", env=None, timeout_seconds=None, unlimited=False,
                           capture_gate_output=False):
         root = Path(root).resolve()
@@ -154,6 +178,7 @@ class LocalExecutor:
                 raise ValueError("Invalid command environment")
             environment[key] = value
         environment.setdefault("PYTHONIOENCODING", "utf-8")
+        self._apply_windows_java_defaults(environment, command)
         resolved = self.resolve_command(command, root, environment, cwd=cwd)
         timeout = None if unlimited else self.policy.timeout_seconds if timeout_seconds is None else timeout_seconds
         if not unlimited and (not isinstance(timeout, (int, float)) or not 0 < timeout <= self.policy.timeout_seconds):
@@ -246,22 +271,25 @@ class LocalExecutor:
         result["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
         return result
 
-    async def run_tests(self, root: Path, *, command, cwd=".", env=None, report_path=None, unlimited=False):
+    async def run_tests(self, root: Path, *, command, cwd=".", env=None, report_path=None, unlimited=False,
+                        allow_exit_code_fallback=False):
         from .local_test_runner import normalize_pytest_report
 
         command, report_path = normalize_pytest_report(command, report_path)
         # Run the trusted report helper in a separate local process so imports,
         # sys.path and test code cannot corrupt the MAS Python process itself.
         environment = {**os.environ, **(env or {})}
+        self._apply_windows_java_defaults(environment, command)
         command = self.resolve_command(command, Path(root), environment, cwd=cwd)
         if report_path is not None:
-            repo_path(report_path)
+            safe_report_path(report_path)
         with tempfile.TemporaryDirectory(prefix="raac-local-report-") as temporary:
             observed_report = Path(temporary) / "observed-report.json"
             specification = {"observed_report_path": str(observed_report), "workspace_root": str(Path(root).resolve()), "command": command,
                              "cwd": cwd, "env": env or {}, "report_path": report_path,
                              "default_report_path": str(Path(temporary) / "junit.xml"),
-                             "allow_skipped_tests": self.policy.allow_skipped_tests}
+                             "allow_skipped_tests": self.policy.allow_skipped_tests,
+                             "allow_exit_code_fallback": bool(allow_exit_code_fallback)}
             helper_python = command[0] if re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", Path(command[0]).name, re.IGNORECASE) else sys.executable
             observed = await self.run_command(root, command=[helper_python, "-I", "-B",
                 str(Path(__file__).with_name("local_test_runner.py")), json.dumps(specification)], cwd=cwd, unlimited=unlimited)

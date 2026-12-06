@@ -82,9 +82,29 @@ def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path):
 
     assert default_junit_report_dir(["mvn", "test"]) == "target/surefire-reports"
     assert default_junit_report_dir(["C:/tools/mvn.cmd", "-f", "backend/pom.xml", "test"]) == "backend/target/surefire-reports"
+    assert default_junit_report_dir(["C:\\WINDOWS\\system32\\cmd.EXE", "/c", "mvnw.cmd", "-B", "test"]) == "target/surefire-reports"
+    assert default_junit_report_dir([
+        "C:\\WINDOWS\\system32\\cmd.exe", "/d", "/c",
+        "cd backend && call mvnw.cmd -B test && cd .. && npm --prefix frontend test",
+    ]) == "backend/target/surefire-reports"
+    assert default_junit_report_dir(["cmd", "/c", "cd backend && mvnw.cmd -B test && cd ../frontend && npm test"]) == "backend/target/surefire-reports"
+    assert default_junit_report_dir(["sh", "-c", "./mvnw -B -DreportsDirectory=target/custom test"]) == "target/custom"
     assert default_junit_report_dir(["./gradlew", "test"]) == "build/test-results/test"
     assert default_junit_report_dir(["gradle", "-p", "service", "test"]) == "service/build/test-results/test"
     assert default_junit_report_dir(["pytest", "-q"]) is None
+
+    from raac.harness.layer3_execution.local_test_runner import maven_text_report, vitest_jest_text_report
+
+    mvn_txt = "[INFO] Tests run: 6, Failures: 0, Errors: 0, Skipped: 0 -- in com.app.A\n[INFO] Results:\n[INFO] Tests run: 71, Failures: 0, Errors: 0, Skipped: 0\n"
+    assert maven_text_report(mvn_txt) == {
+        "tests_run": 71, "failed": 0, "skipped": 0, "expected_failures": 0, "test_cases": ["com.app.A"],
+    }
+    vitest_txt = " Test Files  5 passed (5)\n      Tests  25 passed (25)\n"
+    assert vitest_jest_text_report(vitest_txt) == {
+        "tests_run": 25, "failed": 0, "skipped": 0, "expected_failures": 0, "test_cases": ["<vitest suite>"],
+    }
+    vitest_fail = "      Tests  2 failed | 23 passed (25)\n"
+    assert vitest_jest_text_report(vitest_fail)["failed"] == 2
 
     # Giả lập wrapper mvnw.cmd tạo surefire-reports mà không truyền report_path -> LocalExecutor vẫn đọc đủ JUnit XML.
     backend = tmp_path / "backend"
@@ -98,6 +118,7 @@ def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path):
             encoding="utf-8",
         )
         cmd = [str(wrapper), "test"]
+        wrapped_cmd = ["cmd", "/c", "mvnw.cmd", "-B", "test"]
     else:
         wrapper = backend / "mvnw"
         wrapper.write_text(
@@ -107,11 +128,22 @@ def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path):
         )
         wrapper.chmod(0o755)
         cmd = [str(wrapper), "test"]
+        wrapped_cmd = ["sh", "-c", "./mvnw -B test"]
     executor = LocalExecutor(LocalExecutionPolicy(timeout_seconds=60.0))
     report = asyncio.run(executor.run_tests(tmp_path, command=cmd, cwd="backend"))
     assert report["status"] == "passed"
     assert report["tests_run"] == 2 and report["failed"] == 0
     assert report["test_cases"] == ["TaskApiTest.ok", "TaskApiTest.ok2"]
+
+    # Bọc qua cmd /c (hoặc sh -c) không truyền report_path -> vẫn tự nhận diện target/surefire-reports.
+    wrapped_report = asyncio.run(executor.run_tests(tmp_path, command=wrapped_cmd, cwd="backend"))
+    assert wrapped_report["status"] == "passed" and wrapped_report["tests_run"] == 2
+
+    # Khi model đoán sai report_path (vd. target/sr/missing.xml) nhưng Maven vừa ghi XML ở thư mục chuẩn -> fallback vẫn đọc được.
+    fallback_report = asyncio.run(executor.run_tests(
+        tmp_path, command=wrapped_cmd, cwd="backend", report_path="target/sr/TEST-Missing.xml",
+    ))
+    assert fallback_report["status"] == "passed" and fallback_report["tests_run"] == 2
 
 
 WRITE_REPORTS = r"""

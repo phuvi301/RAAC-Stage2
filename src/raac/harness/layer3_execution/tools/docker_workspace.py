@@ -15,7 +15,7 @@ from raac.common.errors import WorkspaceIntegrityError
 
 
 from ..environment import EnvironmentManager
-from .paths import EXCLUDED_DIRS, SECRET_FILES, repo_path, test_path
+from .paths import EXCLUDED_DIRS, NODE_MODULES_BACKUP, SECRET_FILES, repo_path, test_path
 from .workspace import WorkspaceTools
 
 # Trusted Python 2.7-compatible helper; no framework or credentials in the image.
@@ -42,6 +42,7 @@ def checked(name):
 def excluded(name):
     lower = name.lower()
     return (lower in request['excluded'] or lower in request['secrets']
+        or re.fullmatch(NODE_MODULES_BACKUP_PATTERN, lower) is not None
         or ((lower == '.env' or lower.startswith('.env.'))
             and lower not in ('.env.example', '.env.sample', '.env.template'))
         or lower.endswith(('.pem','.key'))
@@ -108,7 +109,7 @@ else:
     elif operation == 'delete': os.unlink(path); result = True
     else: raise ValueError('unknown operation')
 print(json.dumps(result))
-'''
+'''.replace("NODE_MODULES_BACKUP_PATTERN", repr(NODE_MODULES_BACKUP.pattern))
 
 
 _CONTAINER_REASONS = ("path escape", "symlink escape", "symlink", "hardlink", "file too large", "snapshot limit",
@@ -205,6 +206,7 @@ class DockerWorkspaceTools(WorkspaceTools):
         self.coder_paths, self.tester_paths = set(), set()
         self.environment_generated_paths = set()  # files the Environment's commands created; never source
         self.code_edit_count, self.test_edit_count, self.test_spec = 0, 0, None
+        self.contract_test_spec = None
         self.active_role = "Environment"
         self.environment = DockerEnvironmentManager(self)
         manifest = [(name, hashlib.sha256(data).hexdigest()) for name, data in sorted(self.baseline_files.items())]
@@ -275,14 +277,6 @@ class DockerWorkspaceTools(WorkspaceTools):
         execution_started = time.perf_counter()
         try:
             result = await call()
-        except ValueError:
-            # Validation can fail before spawn; verify instead of poisoning a clean workspace.
-            prior_error = getattr(self, "integrity_error", None)
-            self.integrity_error = "Command failed before mutation verification"
-            after = self._snapshot()
-            if before == after and before_modes == self.current_modes:
-                self.integrity_error = prior_error
-            raise
         except BaseException:
             # A call refused before it ran (a bad argument, say) changes nothing and must not taint the run: the
             # candidate could never be exported afterwards. One that failed midway may have left files behind
@@ -353,7 +347,7 @@ class DockerWorkspaceTools(WorkspaceTools):
 
     async def run_tests(self, **kwargs):
         # The JUnit report run_tests writes for itself is a tool artifact, not a source edit, and is never exported.
-        spec = kwargs if kwargs.get("command") is not None else (self.test_spec or {})
+        spec = kwargs if kwargs.get("command") is not None else (self.contract_test_spec or self.test_spec or {})
         if spec.get("report_path"):
             name = posixpath.normpath(posixpath.join(spec.get("cwd") or ".", spec["report_path"]))
             if not name.startswith("..") and name not in self.baseline_files and name not in self.coder_paths:
