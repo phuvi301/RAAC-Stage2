@@ -708,6 +708,24 @@ const CTX_GROUPS = [
   ["synthesized_context", "Khác"],
 ];
 
+async function loadRawContext(runId, agent, turnIndex) {
+  const key = `${runId}|${agent}|${turnIndex}`;
+  if (app.rawCache && app.rawCache.key === key) return app.rawCache.data;
+  const q = turnIndex !== null && turnIndex !== undefined ? `&turn=${encodeURIComponent(turnIndex)}` : "";
+  const data = await act(() => api(`/api/mas_context_raw?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}${q}`));
+  if (data) app.rawCache = { key, data };
+  return data;
+}
+
+function downloadJson(filename, payload) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function contextView(ctxData, runId, agent, role) {
   const turns = ctxData.turns || [];
   if (!turns.length) return h("div", { class: "empty" }, `${role} chưa gửi lượt nào có context trong run này.`);
@@ -717,23 +735,40 @@ function contextView(ctxData, runId, agent, role) {
   const totalChars = Object.values(groups).reduce((sum, n) => sum + (n || 0), 0) || current.after_chars || 1;
   const savedPct = current.before_chars && current.saved_chars
     ? Math.round((current.saved_chars / current.before_chars) * 100) : 0;
+  const reqMeta = ctxData.request_meta || {};
+  const diff = ctxData.diff_summary || null;
+  const resp = ctxData.response || null;
+  const toolSchemas = ctxData.tool_schemas || [];
 
-  const summaryRow = h("div", { class: "row", style: "margin-bottom:6px" },
+  const diffBadge = diff && diff.has_prev
+    ? badge(
+        diff.prefix_broken
+          ? `prefix đổi (${diff.prefix_unchanged}/${diff.prev_message_count} giữ nguyên${diff.tools_changed ? ", tools đổi" : ""})`
+          : `prefix giữ nguyên (${diff.prefix_unchanged} msg, +${diff.added_count} mới)`,
+        diff.prefix_broken ? "failed" : "approved",
+      )
+    : null;
+
+  const summaryRow = h("div", { class: "row", style: "margin-bottom:6px;flex-wrap:wrap" },
     badge(`Lượt ${current.turn ?? (selIdx + 1)}` + (current.round !== null && current.round !== undefined ? ` · vòng ${current.round}` : ""), "accent"),
     current.model ? badge(current.model) : null,
+    reqMeta.tool_choice ? badge(`tool_choice: ${reqMeta.tool_choice}`) : null,
+    reqMeta.temperature !== null && reqMeta.temperature !== undefined ? badge(`temp: ${reqMeta.temperature}`) : null,
     current.status === "streaming"
       ? badge("đang gọi model…", "running")
       : current.error
         ? badge(`lỗi: ${current.error}`, "failed")
-        : badge(`vào ${fmt(current.prompt_tokens)} / ra ${fmt(current.completion_tokens)} token`, "passed"),
+        : badge(`vào ${fmt(current.prompt_tokens)} / ra ${fmt(current.completion_tokens)} token`
+            + (current.cached_tokens ? ` · cache ${fmt(current.cached_tokens)}` : ""), "passed"),
     current.compaction_enabled !== null && current.compaction_enabled !== undefined
       ? badge(current.compaction_enabled
           ? (current.saved_chars > 0 ? `compaction: -${fmt(current.saved_chars)}c (-${savedPct}%)` : "compaction: bật")
           : "compaction: tắt", current.saved_chars > 0 ? "approved" : "")
       : null,
+    diffBadge,
     h("span", { class: "spacer" }),
     app.contextTurn !== null && app.contextTurn !== undefined
-      ? h("button", { class: "ghost small", onclick: () => { app.contextTurn = null; openHandoff(runId, agent, role, { silent: true }); } }, "Theo dõi lượt mới nhất")
+      ? h("button", { class: "ghost small", onclick: () => { app.contextTurn = null; app.contextFull = false; openHandoff(runId, agent, role, { silent: true }); } }, "Theo dõi lượt mới nhất")
       : (isRunning() ? badge("tự cập nhật", "running") : null));
 
   const bar = h("div", { class: "ctx-bar" }, CTX_GROUPS.map(([key, label]) => {
@@ -767,7 +802,11 @@ function contextView(ctxData, runId, agent, role) {
       const tokText = t.status === "streaming" ? "đang chạy…"
         : (t.prompt_tokens !== null && t.prompt_tokens !== undefined ? `${fmt(t.prompt_tokens)} / ${fmt(t.completion_tokens)}` : (t.error || "–"));
       return h("tr", { class: t.index === selIdx ? "sel" : "",
-        onclick: () => { app.contextTurn = t.index === turns.length - 1 ? null : t.index; openHandoff(runId, agent, role, { silent: true }); } },
+        onclick: () => {
+          app.contextTurn = t.index === turns.length - 1 ? null : t.index;
+          app.contextFull = false;
+          openHandoff(runId, agent, role, { silent: true });
+        } },
         h("td", {}, `#${t.turn ?? (t.index + 1)}`, t.activation > 1 ? h("span", { class: "muted" }, ` (lần ${t.activation})`) : null),
         h("td", {}, `${fmt(t.after_chars || 0)}c`),
         h("td", {}, deltaEl),
@@ -777,36 +816,151 @@ function contextView(ctxData, runId, agent, role) {
     }))));
 
   const messages = ctxData.messages || [];
-  const sortMode = app.contextSort || "order";
-  const ordered = sortMode === "size" ? [...messages].sort((a, b) => b.chars - a.chars) : messages;
-  const maxMsg = Math.max(1, ...messages.map((m) => m.chars || 0));
+  const changedCount = messages.filter((m) => m.diff_status === "added" || m.diff_status === "modified").length;
+  const subTab = app.contextSubTab || "messages";
+  const respLabel = resp
+    ? `Phản hồi model (${(resp.tool_calls || []).length ? `${resp.tool_calls.length} tool` : (resp.finish_reason || "text")})`
+    : "Phản hồi model";
+  const subTabs = h("div", { class: "ctx-subtabs" },
+    [
+      ["messages", `Tin nhắn gửi (${messages.length})`],
+      ["response", respLabel],
+      ["tools", `Tools schema (${toolSchemas.length})`],
+      ["raw", "Raw JSON"],
+    ].map(([key, label]) => h("button", {
+      class: `ctx-subtab ${subTab === key ? "active" : ""}`,
+      onclick: () => { app.contextSubTab = key; openHandoff(runId, agent, role, { silent: true }); },
+    }, label)));
 
-  const msgHeader = h("div", { class: "row", style: "margin-bottom:8px" },
-    h("b", {}, `Chi tiết ${messages.length} tin nhắn gửi model ở lượt #${current.turn ?? (selIdx + 1)}`),
-    (ctxData.tools || []).length ? h("span", { class: "muted", style: "font-size:12px" }, `· ${ctxData.tools.length} tool (${ctxData.tools.join(", ")})`) : null,
-    h("span", { class: "spacer" }),
-    h("button", { class: `ghost small${sortMode === "order" ? " models-active" : ""}`,
-      onclick: () => { app.contextSort = "order"; openHandoff(runId, agent, role, { silent: true }); } }, "Theo thứ tự"),
-    h("button", { class: `ghost small${sortMode === "size" ? " models-active" : ""}`,
-      onclick: () => { app.contextSort = "size"; openHandoff(runId, agent, role, { silent: true }); } }, "Lớn nhất trước"));
+  let detailPane;
+  if (subTab === "messages") {
+    const sortMode = app.contextSort || "order";
+    const filterMode = (diff && diff.has_prev && app.contextFilter === "changed") ? "changed" : "all";
+    const filtered = filterMode === "changed"
+      ? messages.filter((m) => m.diff_status === "added" || m.diff_status === "modified")
+      : messages;
+    const ordered = sortMode === "size" ? [...filtered].sort((a, b) => b.chars - a.chars) : filtered;
+    const maxMsg = Math.max(1, ...messages.map((m) => m.chars || 0));
+    const anyTruncated = messages.some((m) => m.truncated);
 
-  const msgList = h("div", {}, ordered.map((m) => {
-    const pct = Math.max(2, Math.round(((m.chars || 0) / maxMsg) * 100));
-    const roleKind = { system: "accent", user: "approved", assistant: "draft", tool: "stale" }[m.role] || "";
-    return h("details", { class: "ctx-msg" },
-      h("summary", {},
-        h("span", { class: "muted", style: "font-family:var(--mono);font-size:11.5px" }, `[${m.index}]`),
-        badge(m.role, roleKind),
-        h("span", { style: "font-weight:500" }, m.label),
-        h("span", { class: "spacer" }),
-        h("span", { class: "ctx-msg-meter", title: `${fmt(m.chars)} ký tự` },
-          h("span", { class: `ctx-c-${m.group}`, style: `width:${pct}%` })),
-        h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(m.chars)}c (~${fmt(m.estimated_tokens)}t)`),
-        m.preview ? h("span", { class: "ctx-msg-preview" }, m.preview) : null),
-      h("div", { class: "ctx-msg-body" }, h("pre", { class: "output", style: "max-height:360px" }, m.content || "")));
-  }));
+    const msgHeader = h("div", { class: "row", style: "margin-bottom:8px;flex-wrap:wrap" },
+      h("b", {}, `Gửi ${messages.length} tin nhắn ở lượt #${current.turn ?? (selIdx + 1)}`),
+      diff && diff.has_prev
+        ? h("span", { class: "muted", style: "font-size:12px" },
+            `· so với lượt #${diff.prev_turn ?? (diff.prev_index + 1)}: +${diff.added_count} mới, ${diff.modified_count} đổi, ${diff.same_count} giữ nguyên`)
+        : null,
+      h("span", { class: "spacer" }),
+      anyTruncated && !ctxData.full
+        ? h("button", { class: "ghost small",
+            onclick: () => { app.contextFull = true; openHandoff(runId, agent, role, { silent: true }); } }, "Tải đầy đủ (không cắt)")
+        : null,
+      diff && diff.has_prev
+        ? h("button", { class: `ghost small${filterMode === "changed" ? " models-active" : ""}`,
+            onclick: () => { app.contextFilter = filterMode === "changed" ? "all" : "changed"; openHandoff(runId, agent, role, { silent: true }); } },
+            `Chỉ mới/đổi (${changedCount})`)
+        : null,
+      h("button", { class: `ghost small${sortMode === "order" ? " models-active" : ""}`,
+        onclick: () => { app.contextSort = "order"; openHandoff(runId, agent, role, { silent: true }); } }, "Theo thứ tự"),
+      h("button", { class: `ghost small${sortMode === "size" ? " models-active" : ""}`,
+        onclick: () => { app.contextSort = "size"; openHandoff(runId, agent, role, { silent: true }); } }, "Lớn nhất trước"));
 
-  return h("div", {}, summaryRow, bar, legend, turnTable, msgHeader, msgList);
+    const msgList = ordered.length
+      ? h("div", {}, ordered.map((m) => {
+          const pct = Math.max(2, Math.round(((m.chars || 0) / maxMsg) * 100));
+          const roleKind = { system: "accent", user: "approved", assistant: "draft", tool: "stale" }[m.role] || "";
+          const diffTag = m.diff_status === "added"
+            ? h("span", { class: "ctx-diff-tag added" }, "MỚI")
+            : m.diff_status === "modified"
+              ? h("span", { class: "ctx-diff-tag modified" }, "ĐÃ ĐỔI")
+              : null;
+          return h("details", { class: `ctx-msg${m.diff_status ? ` ctx-msg-${m.diff_status}` : ""}`, open: m.diff_status === "added" && ordered.length <= 4 },
+            h("summary", {},
+              h("span", { class: "muted", style: "font-family:var(--mono);font-size:11.5px" }, `[${m.index}]`),
+              badge(m.role, roleKind),
+              diffTag,
+              h("span", { style: "font-weight:500" }, m.label),
+              h("span", { class: "spacer" }),
+              h("span", { class: "ctx-msg-meter", title: `${fmt(m.chars)} ký tự` },
+                h("span", { class: `ctx-c-${m.group}`, style: `width:${pct}%` })),
+              h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(m.chars)}c (~${fmt(m.estimated_tokens)}t)`),
+              m.preview ? h("span", { class: "ctx-msg-preview" }, m.preview) : null),
+            h("div", { class: "ctx-msg-body" }, h("pre", { class: "output", style: "max-height:420px" }, m.content || "")));
+        }))
+      : h("div", { class: "empty" }, "Không có tin nhắn nào thay đổi so với lượt trước.");
+    detailPane = h("div", {}, msgHeader, msgList);
+  } else if (subTab === "response") {
+    if (!resp) {
+      detailPane = h("div", { class: "empty" },
+        current.status === "streaming" ? "Model đang trả về phản hồi…" : "Chưa có sự kiện llm_response cho lượt này.");
+    } else {
+      const respHead = h("div", { class: "row", style: "margin-bottom:8px;flex-wrap:wrap" },
+        h("b", {}, `Phản hồi model ở lượt #${current.turn ?? (selIdx + 1)}`),
+        resp.finish_reason ? badge(`finish: ${resp.finish_reason}`, resp.finish_reason === "stop" ? "passed" : "accent") : null,
+        resp.served_model ? badge(resp.served_model) : null,
+        h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(resp.chars)}c`));
+      const blocks = [respHead];
+      if (resp.content) {
+        blocks.push(h("div", { class: "ctx-resp-block" },
+          h("div", { class: "muted", style: "font-size:12px;margin-bottom:4px" }, "Nội dung văn bản / JSON trả về:"),
+          h("pre", { class: "output", style: "max-height:420px" }, resp.content)));
+      }
+      if ((resp.tool_calls || []).length) {
+        blocks.push(h("div", { style: "margin-top:8px" },
+          h("div", { class: "muted", style: "font-size:12px;margin-bottom:4px" }, `Các tool calls (${resp.tool_calls.length}):`),
+          ...resp.tool_calls.map((tc, i) => h("details", { class: "ctx-msg", open: resp.tool_calls.length <= 3 },
+            h("summary", {},
+              h("span", { class: "muted", style: "font-family:var(--mono);font-size:11.5px" }, `[${i + 1}]`),
+              badge(tc.name, "draft"),
+              h("span", { style: "font-weight:500" }, tc.summary),
+              tc.id ? h("span", { class: "muted", style: "margin-left:auto;font-family:var(--mono);font-size:11px" }, tc.id) : null),
+            h("div", { class: "ctx-msg-body" }, h("pre", { class: "output", style: "max-height:360px" }, tc.arguments || "{}"))))));
+      }
+      if (!resp.content && !(resp.tool_calls || []).length) {
+        blocks.push(h("div", { class: "empty" }, "Phản hồi rỗng (không có content và không có tool_calls)."));
+      }
+      detailPane = h("div", {}, ...blocks);
+    }
+  } else if (subTab === "tools") {
+    const totalToolChars = toolSchemas.reduce((s, t) => s + (t.chars || 0), 0);
+    const tHead = h("div", { class: "row", style: "margin-bottom:8px;flex-wrap:wrap" },
+      h("b", {}, `${toolSchemas.length} tool schema gửi kèm ở lượt #${current.turn ?? (selIdx + 1)}`),
+      reqMeta.tool_choice ? badge(`tool_choice: ${reqMeta.tool_choice}`) : null,
+      h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(totalToolChars)}c (~${fmt(Math.ceil(totalToolChars / 4))}t)`));
+    detailPane = h("div", {}, tHead,
+      toolSchemas.length
+        ? h("div", {}, toolSchemas.map((t) => h("details", { class: "ctx-msg" },
+            h("summary", {},
+              badge(t.name, "accent"),
+              h("span", { class: "muted", style: "flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, t.description || ""),
+              h("span", { class: "muted", style: "font-family:var(--mono);font-size:12px" }, `${fmt(t.chars)}c (~${fmt(t.estimated_tokens)}t)`)),
+            h("div", { class: "ctx-msg-body" }, h("pre", { class: "output", style: "max-height:360px" }, t.schema || "{}")))))
+        : h("div", { class: "empty" }, "Lượt này không gửi kèm tool schema (tools = [])."));
+  } else {
+    const rawHost = h("div", { class: "ctx-raw-box" }, h("div", { class: "muted" }, "Đang tải Raw JSON đầy đủ…"));
+    loadRawContext(runId, agent, selIdx).then((raw) => {
+      if (!raw) {
+        rawHost.replaceChildren(h("div", { class: "empty" }, "Không tải được Raw JSON."));
+        return;
+      }
+      const payload = { request: raw.request, response: raw.response };
+      const text = JSON.stringify(payload, null, 2);
+      const copyBtn = h("button", { class: "ghost small", onclick: async () => {
+        try { await navigator.clipboard.writeText(text); toast("Đã copy Raw JSON vào clipboard"); }
+        catch { toast("Không copy được tự động — hãy chọn và copy thủ công"); }
+      } }, "Copy JSON");
+      const dlBtn = h("button", { class: "ghost small", onclick: () =>
+        downloadJson(`${runId}_${agent}_turn${current.turn ?? (selIdx + 1)}.json`, payload)
+      }, "Tải .json");
+      rawHost.replaceChildren(
+        h("div", { class: "row", style: "margin-bottom:8px;flex-wrap:wrap" },
+          h("b", {}, `Raw JSON lượt #${current.turn ?? (selIdx + 1)} (${fmt(text.length)} ký tự)`),
+          h("span", { class: "spacer" }), copyBtn, dlBtn),
+        h("pre", { class: "output", style: "max-height:520px" }, text));
+    });
+    detailPane = rawHost;
+  }
+
+  return h("div", {}, summaryRow, bar, legend, turnTable, subTabs, detailPane);
 }
 
 async function openHandoff(runId, agent, role, { silent = false } = {}) {
@@ -820,9 +974,10 @@ async function openHandoff(runId, agent, role, { silent = false } = {}) {
     panel.replaceChildren(h("div", { class: "muted" }, `Đang tải context, đầu vào và bàn giao của ${role}…`));
   }
   const turnQuery = app.contextTurn !== null && app.contextTurn !== undefined ? `&turn=${encodeURIComponent(app.contextTurn)}` : "";
+  const fullQuery = app.contextFull ? "&full=1" : "";
   const [data, ctxData] = await Promise.all([
     act(() => api(`/api/mas_handoffs?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}`)),
-    act(() => api(`/api/mas_context?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}${turnQuery}`)),
+    act(() => api(`/api/mas_context?run_id=${encodeURIComponent(runId)}&agent=${encodeURIComponent(agent)}${turnQuery}${fullQuery}`)),
   ]);
   if (!data || !ctxData) return;
   const list = data.handoffs;

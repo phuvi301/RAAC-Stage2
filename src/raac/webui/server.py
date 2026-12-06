@@ -34,7 +34,7 @@ from raac.ra import cli as ra_cli
 from raac.ra.contracts import AXES
 
 from .jobs import JobBusy, JobRunner
-from .mas_live import MasLive, context_trace, handoffs, inputs
+from .mas_live import MasLive, context_trace, handoffs, inputs, raw_llm_payload
 
 LEVELS = ("auto", "L1", "L2", "L3")
 TOPOLOGIES = ("chain", "chain_review_loop", "star")  # topology khi chạy L3
@@ -74,7 +74,6 @@ MODEL_GROUPS = (
             {"id": "coder", "label": "Coder", "role": "Viết & sửa mã"},
             {"id": "tester", "label": "Tester", "role": "Viết & chạy test"},
             {"id": "reviewer", "label": "Reviewer", "role": "Review & kết luận"},
-            {"id": "environment", "label": "Environment", "role": "Chuẩn bị môi trường"},
             {"id": "hub", "label": "Hub", "role": "Điều phối L3 Star"},
             {"id": "router", "label": "Router", "role": "Định tuyến L2"},
         ),
@@ -86,7 +85,7 @@ FLOW_MODEL_KEYS = {
     "solution_architect": "solution_architect",
     "project_manager": "project_manager",
 }
-MAS_ROLE_KEYS = ("analyst", "planner", "coder", "tester", "reviewer", "environment", "hub", "router")
+MAS_ROLE_KEYS = ("analyst", "planner", "coder", "tester", "reviewer", "hub", "router")
 VALID_MODEL_KEYS = frozenset(item["id"] for group in MODEL_GROUPS for item in group["items"])
 MODELS_FILE = ".raac/webui_models.json"
 MODEL_COMMENT_RE = re.compile(r"^\s*#\s*([A-Za-z0-9._-]+/[A-Za-z0-9._:-]+)\s*$")
@@ -792,8 +791,7 @@ class WebState:
         path = self._run_log(run_id)
         return {"run_id": run_id, "agent": agent, "handoffs": handoffs(path, agent), "inputs": inputs(path, agent)}
 
-    def mas_context(self, run_id: str, agent: str, turn: str | None = None) -> dict:
-        """Theo dõi context từng lượt gọi (turn-by-turn) của một role trong run MAS (cả khi đang chạy)."""
+    def _parse_context_args(self, run_id: str, agent: str, turn: str | None = None) -> tuple[Path, int | None]:
         if not agent or not agent.replace("_", "").isalnum():
             raise ApiError("Tên role không hợp lệ")
         turn_index = None
@@ -802,8 +800,18 @@ class WebState:
                 turn_index = int(turn)
             except ValueError:
                 raise ApiError("turn phải là số nguyên") from None
-        path = self._run_log(run_id)
-        return {"run_id": run_id, **context_trace(path, agent, turn_index=turn_index)}
+        return self._run_log(run_id), turn_index
+
+    def mas_context(self, run_id: str, agent: str, turn: str | None = None, full: str | None = None) -> dict:
+        """Theo dõi context từng lượt gọi (turn-by-turn) của một role trong run MAS (cả khi đang chạy)."""
+        path, turn_index = self._parse_context_args(run_id, agent, turn)
+        want_full = str(full or "").strip().lower() in {"1", "true", "yes"}
+        return {"run_id": run_id, **context_trace(path, agent, turn_index=turn_index, full=want_full)}
+
+    def mas_context_raw(self, run_id: str, agent: str, turn: str | None = None) -> dict:
+        """Trả nguyên vẹn JSON payload gửi đi (request) và nhận về (response) của 1 lượt gọi LLM."""
+        path, turn_index = self._parse_context_args(run_id, agent, turn)
+        return {"run_id": run_id, **raw_llm_payload(path, agent, turn_index=turn_index)}
 
     def env_status(self) -> dict:
         """Biến môi trường của dự án: bắt buộc, hợp đồng kiến trúc, biến tuỳ chỉnh trong .env (không trả giá trị)."""
@@ -953,7 +961,12 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                 "/api/models": lambda: state.models_status(),
                 "/api/models/available": lambda: state.fetch_available_models(),
                 "/api/mas_handoffs": lambda: state.mas_handoffs(query.get("run_id", ""), query.get("agent", "")),
-                "/api/mas_context": lambda: state.mas_context(query.get("run_id", ""), query.get("agent", ""), query.get("turn")),
+                "/api/mas_context": lambda: state.mas_context(
+                    query.get("run_id", ""), query.get("agent", ""), query.get("turn"), query.get("full"),
+                ),
+                "/api/mas_context_raw": lambda: state.mas_context_raw(
+                    query.get("run_id", ""), query.get("agent", ""), query.get("turn"),
+                ),
             }
             self.dispatch(routes.get(url.path))
 

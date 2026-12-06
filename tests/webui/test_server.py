@@ -436,6 +436,100 @@ def test_mas_context_endpoint_returns_live_turns_and_validates_params(server, tm
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
 
 
+def test_mas_context_returns_diff_response_tool_schemas_and_raw_payload(server, tmp_path, monkeypatch):
+    from raac.webui import server as srv_mod
+    from raac.webui.mas_live import MAX_MSG_DISPLAY_CHARS
+
+    monkeypatch.setattr(srv_mod, "RESULTS", tmp_path)
+    run_dir = tmp_path / "chain-ctxfull"
+    run_dir.mkdir()
+    big_text = "A" * (MAX_MSG_DISPLAY_CHARS + 500)
+    tool_def = {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+        },
+    }
+    (run_dir / "llm.jsonl").write_text("\n".join([
+        json.dumps({
+            "event": "llm_request", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1,
+            "request": {
+                "model": "m1", "temperature": 0.0, "max_tokens": 4096, "tool_choice": "auto",
+                "tools": [tool_def],
+                "messages": [{"role": "system", "content": "SYS"}, {"role": "user", "content": "TASK"}],
+            },
+        }),
+        json.dumps({
+            "event": "llm_call", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1, "status": 200,
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cached_tokens": 0},
+        }),
+        json.dumps({
+            "event": "llm_response", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c1",
+            "round": 1, "turn": 1, "finish_reason": "tool_calls", "served_model": "m1-served",
+            "message": {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"app.py\"}"}}],
+            },
+        }),
+        json.dumps({
+            "event": "llm_request", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2,
+            "request": {
+                "model": "m1", "temperature": 0.0, "max_tokens": 4096, "tool_choice": "auto",
+                "tools": [tool_def],
+                "messages": [
+                    {"role": "system", "content": "SYS"},
+                    {"role": "user", "content": "TASK"},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "tc1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"app.py\"}"}}]},
+                    {"role": "tool", "tool_call_id": "tc1", "content": big_text},
+                ],
+            },
+        }),
+        json.dumps({
+            "event": "llm_call", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2, "status": 200,
+            "usage": {"prompt_tokens": 240, "completion_tokens": 35, "cached_tokens": 80},
+        }),
+        json.dumps({
+            "event": "llm_response", "agent_id": "coder", "agent_call_id": "a1", "llm_call_id": "c2",
+            "round": 1, "turn": 2, "finish_reason": "stop", "served_model": "m1-served",
+            "message": {"role": "assistant", "content": "{\"summary\":\"done\"}"},
+        }),
+    ]) + "\n", encoding="utf-8")
+
+    client = server(WebState(None))
+    resp = client.get("/api/mas_context", params={"run_id": "chain-ctxfull", "agent": "coder"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["turn_count"] == 2 and body["selected_index"] == 1
+    assert body["turns"][1]["cached_tokens"] == 80
+    assert body["request_meta"]["tool_choice"] == "auto"
+    assert len(body["tool_schemas"]) == 1 and body["tool_schemas"][0]["name"] == "read_file"
+    assert body["response"]["finish_reason"] == "stop" and body["response"]["content"] == "{\"summary\":\"done\"}"
+    assert body["diff_summary"]["has_prev"] is True
+    assert body["diff_summary"]["prefix_unchanged"] == 2
+    assert body["diff_summary"]["added_count"] == 2
+    assert body["diff_summary"]["prefix_broken"] is False
+    assert [m["diff_status"] for m in body["messages"]] == ["same", "same", "added", "added"]
+    assert body["messages"][3]["truncated"] is True
+
+    full_body = client.get("/api/mas_context", params={"run_id": "chain-ctxfull", "agent": "coder", "full": "1"}).json()
+    assert full_body["messages"][3]["truncated"] is False
+    assert full_body["messages"][3]["content"] == big_text
+
+    raw_resp = client.get("/api/mas_context_raw", params={"run_id": "chain-ctxfull", "agent": "coder", "turn": "0"})
+    assert raw_resp.status_code == 200
+    raw = raw_resp.json()
+    assert raw["selected_index"] == 0
+    assert raw["request"]["tools"][0]["function"]["name"] == "read_file"
+    assert raw["response"]["finish_reason"] == "tool_calls"
+    assert raw["response"]["message"]["tool_calls"][0]["id"] == "tc1"
+
+
 def test_stop_job_cancels_running_job_and_records_run_id(server, tmp_path):
     ws = plan_workspace(tmp_path)
     started = threading.Event()
