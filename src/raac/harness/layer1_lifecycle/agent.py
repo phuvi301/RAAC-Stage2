@@ -881,11 +881,6 @@ class AgentRunner:
                 )
         preparation_started = time.perf_counter()
         raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
-        if self.context_policy.enabled:
-            masked, mask_metrics = mask_old_observations(messages, self.context_policy)
-            if mask_metrics["after_chars"] < mask_metrics["before_chars"]:
-                state["messages"] = messages = masked
-                self.client.trace_event(call_context, "context_compacted", **mask_metrics)
         prepared, metrics = prepare_messages(
             messages, self.context_policy, file_validator=self._file_matches
         )
@@ -919,28 +914,29 @@ class AgentRunner:
         if role.spec.name == "Coder":
             seconds = None if state["deadline_at"] is None else max(0, int(state["deadline_at"] - time.time()))
             deadline_near = seconds is not None and seconds < 120
-            progress = {
-                "calls_left_including_this": remaining + 1,
-                "max_llm_calls": effective_max,
-                "evidence": self.tools.coder_progress(context),
-                "code_edit_count": self.tools.workspace.code_edit_count,
-            }
-            if context.get("level") == "L3" and self.l3_coder_max_extra_calls > 0:
-                used_extra = int(state.get("call_extensions", 0))
-                progress["extra_calls_used"] = used_extra
-                progress["extra_calls_available"] = max(0, self.l3_coder_max_extra_calls - used_extra)
-            if deadline_near:
-                progress["deadline_near"] = True
-            # Không tiêm `seconds_left` đếm từng giây; chỉ đính kèm Runtime progress ở cuối hội thoại
-            # (nhất quán key với sort_keys=True) và cảnh báo deadline chỉ khi thật sự < 120s.
-            progress_line = (
-                "Runtime progress: "
-                + json.dumps(progress, ensure_ascii=False, sort_keys=True)
-                + " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
-            )
-            if deadline_near:
-                progress_line += " Deadline is near (<120s remaining): prioritize a truthful handoff and state unfinished checks."
-            tail_notes.append(progress_line)
+            # Chỉ đính kèm Runtime progress khi sắp hết lượt (<= 3 lượt còn lại) hoặc sắp chạm deadline (<120s)
+            # để tránh chèn message tạm ở cuối mọi lượt làm vỡ prefix cache của Coder.
+            if remaining <= 2 or deadline_near:
+                progress = {
+                    "calls_left_including_this": remaining + 1,
+                    "max_llm_calls": effective_max,
+                    "evidence": self.tools.coder_progress(context),
+                    "code_edit_count": self.tools.workspace.code_edit_count,
+                }
+                if context.get("level") == "L3" and self.l3_coder_max_extra_calls > 0:
+                    used_extra = int(state.get("call_extensions", 0))
+                    progress["extra_calls_used"] = used_extra
+                    progress["extra_calls_available"] = max(0, self.l3_coder_max_extra_calls - used_extra)
+                if deadline_near:
+                    progress["deadline_near"] = True
+                progress_line = (
+                    "Runtime progress: "
+                    + json.dumps(progress, ensure_ascii=False, sort_keys=True)
+                    + " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
+                )
+                if deadline_near:
+                    progress_line += " Deadline is near (<120s remaining): prioritize a truthful handoff and state unfinished checks."
+                tail_notes.append(progress_line)
         if remaining <= 1:
             tail_notes.append(
                 f"You have {remaining + 1} model call(s) left including this call. "
@@ -1385,22 +1381,40 @@ class AgentRunner:
                     "Do not invent coverage or weaken criteria. If implementation fails, report the observed failure. "
                     "blocking_issues contains actionable unresolved problems only, never passing test counts.")
                 return None
-            # Per-test results come from the runner, never the model. Runners
-            # with aggregate reports get one explicitly labelled suite result.
-            results = observed.get("results") or [
-                {
-                    "test": "<observed test execution>",
-                    "status": observed["status"],
-                    "details": observed["summary"],
-                }
-            ]
+            # When the runner emits structured per-test results (e.g. pytest/JUnit), use them.
+            # When the runner returns raw stdout (report_mode == "raw_stdout"), preserve the
+            # Tester LLM's parsed results/test list while still enforcing observed exit status.
+            raw_stdout_mode = observed.get("report_mode") == "raw_stdout" and not observed.get("results")
+            if raw_stdout_mode and output.get("results"):
+                results = list(output["results"])
+                if observed["status"] != "passed" and not any(
+                    item.get("status") in {"failed", "error"} for item in results
+                ):
+                    results.append({
+                        "test": "<observed test execution>",
+                        "status": observed["status"],
+                        "details": observed["summary"],
+                    })
+                tests_to_run = output.get("tests_to_run") or [
+                    item["test"] for item in results if item.get("test")
+                ] or ["<observed test execution>"]
+            else:
+                results = observed.get("results") or [
+                    {
+                        "test": "<observed test execution>",
+                        "status": observed["status"],
+                        "details": observed["summary"],
+                    }
+                ]
+                tests_to_run = observed["test_cases"] or [
+                    "<observed test execution>"
+                ]
             output["results"] = results
-            output["tests_to_run"] = observed["test_cases"] or [
-                "<observed test execution>"
-            ]
+            output["tests_to_run"] = tests_to_run
             output["verdict"] = (
                 "fail"
-                if any(item["status"] in {"failed", "error"}
+                if observed["status"] != "passed"
+                or any(item["status"] in {"failed", "error"}
                        for item in results + output.get("runtime_test_results", []))
                 or any(item["status"] in {"failed", "error", "untested"}
                        for item in output.get("acceptance_results", []))
@@ -1409,17 +1423,29 @@ class AgentRunner:
             if observed["status"] != "passed":
                 output["blocking_issues"].append("Observed local tests did not pass")
             output = parse_role_output(name, output).model_dump()
-            runtime = {
-                key: observed[key]
-                for key in ("status", "tests_run", "failed", "test_cases", "summary")
-            }
-            runtime.update(
-                {
-                    key: observed[key]
-                    for key in ("skipped", "expected_failures")
-                    if key in observed
+            if raw_stdout_mode and output["results"]:
+                llm_failed = sum(1 for item in output["results"] if item["status"] in {"failed", "error"})
+                llm_skipped = sum(1 for item in output["results"] if item["status"] == "skipped")
+                runtime = {
+                    "status": "passed" if (observed["status"] == "passed" and llm_failed == 0) else observed["status"],
+                    "tests_run": len(output["results"]),
+                    "failed": max(1, llm_failed) if observed["status"] != "passed" else llm_failed,
+                    "skipped": llm_skipped,
+                    "test_cases": [item["test"] for item in output["results"]],
+                    "summary": observed["summary"],
                 }
-            )
+            else:
+                runtime = {
+                    key: observed[key]
+                    for key in ("status", "tests_run", "failed", "test_cases", "summary")
+                }
+                runtime.update(
+                    {
+                        key: observed[key]
+                        for key in ("skipped", "expected_failures")
+                        if key in observed
+                    }
+                )
             runtime["observation_ref"] = observed.get("observation_ref")
             runtime["summary"] = runtime["summary"] or "Observed local test execution"
             runtime["patch_hash"] = request["artifacts"]["patch_hash"]

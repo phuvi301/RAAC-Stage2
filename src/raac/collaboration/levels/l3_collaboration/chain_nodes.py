@@ -458,9 +458,10 @@ class ChainNodes:
         topology = get_topology(state.get("topology_id", "chain"))
         feedback_targets = tuple(target for source, target in topology.edges if source == "reviewer" and target != "result")
         rejection = output["verdict"] == "REJECT"
+        final_reject = output.get("decision") == "reject_final" or bool(output.get("stop"))
         retryable_stop = state["stop_reason"] in {None, "max_rounds_reached", "coder_no_progress"}
         can_loop = (
-            not passed and rejection and retryable_stop
+            not passed and rejection and not final_reject and retryable_stop
             and topology.topology_id == "chain_review_loop"
             and bool(feedback_targets)
             and state.get("review_rounds", 0) < state["limits"].get("max_review_rounds", 0)

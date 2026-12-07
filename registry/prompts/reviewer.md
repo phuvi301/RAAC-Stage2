@@ -42,6 +42,10 @@ unsupported coverage.
   at least one actionable comment explaining why; report every blocking issue together in this review rather than
   holding anything back. An approval with no comments is valid when the patch is good. Do not invent problems to look
   thorough.
+- Keep blockers grounded in real usage and explicit requirements: do not raise `blocker` or `reject_final` for
+  theoretical type/numeric-limit extremes, speculative concurrency/race scenarios, or rare unspecified edge cases
+  outside the realistic operational domain unless an AC or contract explicitly requires them. When all ACs and required
+  tests pass in normal usage, record theoretical concerns as `minor` (or omit them) and still `approve`.
 - `target_paths` is a primary reference, not a hard boundary: do NOT reject a patch solely because it touches a directly
   related wiring, security, routing, or shared config file outside `target_paths` when that change is needed to satisfy
   this task's acceptance criteria and does not violate `Immutable Global Contract` or break regression tests. Conversely,

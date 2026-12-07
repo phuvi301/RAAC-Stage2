@@ -49,11 +49,12 @@ class MasLive:
         self.sequence: list[str] = []  # thứ tự role được kích hoạt
         self.status, self.stop_reason, self.started_at, self.updated_at = "running", None, None, None
         self.resumed_from: dict | None = None
-        self.totals = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        self.totals = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "calls": 0}
 
     def _agent(self, key: str) -> dict:
         return self.agents.setdefault(key.lower(), {"status": "idle", "calls": 0, "prompt_tokens": 0,
-                                                    "completion_tokens": 0, "runs": 0, "last": "", "context": None})
+                                                    "completion_tokens": 0, "cached_tokens": 0,
+                                                    "runs": 0, "last": "", "context": None})
 
     def _apply(self, event: dict) -> None:
         kind = event.get("event")
@@ -109,11 +110,19 @@ class MasLive:
             for key in ("prompt_tokens", "completion_tokens"):
                 item[key] += usage.get(key) or 0
                 self.totals[key] += usage.get(key) or 0
+            cached = usage.get("cached_tokens")
+            if cached is None and isinstance(usage.get("prompt_tokens_details"), dict):
+                cached = usage["prompt_tokens_details"].get("cached_tokens")
+            if isinstance(cached, (int, float)) and cached > 0:
+                item["cached_tokens"] += int(cached)
+                self.totals["cached_tokens"] += int(cached)
             item["calls"] += 1
             self.totals["calls"] += 1
             if item.get("context") is not None and usage.get("prompt_tokens") is not None:
                 item["context"]["prompt_tokens"] = usage.get("prompt_tokens")
                 item["context"]["completion_tokens"] = usage.get("completion_tokens")
+                if isinstance(cached, (int, float)):
+                    item["context"]["cached_tokens"] = int(cached)
             if event.get("requested_model"):
                 item["model"] = event.get("requested_model")
         elif kind == "tool_call_started" and agent:
@@ -155,8 +164,8 @@ class MasLive:
         for node in graph["nodes"]:
             node["agent"] = node["id"].lower() if node["id"].lower() in self.agents else str(node["role"]).lower()
             node.update(self.agents.get(node["id"].lower()) or self.agents.get(str(node["role"]).lower())
-                        or {"status": "idle", "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "runs": 0,
-                            "last": "", "context": None})
+                        or {"status": "idle", "calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
+                            "cached_tokens": 0, "runs": 0, "last": "", "context": None})
         return {"run_id": self.path.parent.name, "level": self.level, "status": self.status,
                 "stop_reason": self.stop_reason, "resumed_from": self.resumed_from,
                 "started_at": self.started_at, "updated_at": self.updated_at,

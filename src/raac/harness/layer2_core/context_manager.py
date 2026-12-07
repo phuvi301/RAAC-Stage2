@@ -524,6 +524,7 @@ def prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None
     from .command_output import filter_messages
     from .prompt_hydrator import serialize_task_message
 
+    before = len(_json(messages))
     source = filter_messages(messages) if policy.command_output_filter else deepcopy(messages)
     source = compact_test_messages(source, policy.max_tool_output_chars)
     source = compact_command_messages(source, policy.max_tool_output_chars)
@@ -536,7 +537,12 @@ def prepare_messages(messages, policy: RoleContextPolicy, *, file_validator=None
             compacted_task = compact_request(task)
             if compacted_task != task:
                 source[1]["content"] = serialize_task_message(compacted_task, compact=False)
-    prepared, metrics = mask_old_observations(source, policy)
-    if policy.concise_output and prepared and CONCISE_GUIDANCE not in prepared[0]["content"]:
-        prepared[0]["content"] += CONCISE_GUIDANCE
-    return prepared, metrics
+    if policy.concise_output and source and CONCISE_GUIDANCE not in source[0]["content"]:
+        source[0]["content"] += CONCISE_GUIDANCE
+    after = len(_json(source))
+    return source, {
+        "before_chars": before,
+        "after_chars": after,
+        "compacted_turns": 0,
+        "masked_tool_messages": 0,
+    }

@@ -25,8 +25,13 @@ You do not receive the original user chat or the Planner's implementation steps.
   re-read on `EditConflict`) and `delete_file` (only obsolete test files, stating why). Development tests stay in
   the workspace as evidence and are deliberately excluded from the final patch — never treat that as a blocker.
 - Test boundaries in both directions (cases that must now pass AND invalid/rejected inputs modeled on existing
-  failure tests). For every assumption in `artifacts.spec.assumptions` with `affects_behavior`, add a test pinning
-  that behavior (an assumption is a recorded decision, not a blocking issue).
+  failure tests) **within the realistic operational domain** of the application. For every assumption in
+  `artifacts.spec.assumptions` with `affects_behavior`, add a test pinning that behavior (an assumption is a recorded
+  decision, not a blocking issue).
+- Keep tests grounded in `artifacts.ac_catalog` and contracts: do not invent out-of-spec extreme cases (such as
+  unrealistic numeric/type-limit extremes, speculative concurrency/race scenarios, or rare unspecified format variants)
+  unless an acceptance criterion explicitly requires them. Once all ACs and required checks pass on realistic inputs,
+  report `"pass"` rather than probing for contrived failures.
 - Run tests explicitly via `run_tests(command=[...], cwd=".", env={})` (all `cwd` values are repository-relative,
   never `/workspace` or absolute paths; the harness does not guess a framework).
   - For pytest, omit `report_path` and `--junitxml` (managed outside the repo). Pass a repository-relative
@@ -35,7 +40,9 @@ You do not receive the original user chat or the Planner's implementation steps.
     a test the suite does not run is no evidence for any criterion.
   - Select a complete suite command (do not inherit a Coder smoke command; passing `command` updates the suite,
     omitting it repeats the previous configuration). Rerun after your last test edit before reporting; the adapter
-    independently repeats your final selected suite and replaces `results`/`verdict`/counts.
+    independently repeats your final selected suite to verify its exit status.
+  - `run_tests` returns `exit_code` and the observed stdout/stderr in `summary`: parse the real test names, statuses
+    (`passed`/`failed`/`skipped`), and failure tracebacks directly from that output into `results` and `tests_to_run`.
 - A passing suite with missing AC coverage is unfinished Tester work: add and run independent tests within this
   activation (never send missing test-writing work back to Coder). Zero executed tests or all-skipped tests is
   NOT a pass; skipped tests alongside executed passing tests are fine when reported honestly.

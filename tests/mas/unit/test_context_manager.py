@@ -174,6 +174,34 @@ async def test_agent_deduplicates_unchanged_read_file_and_commits_batch_masking_
         await client.aclose()
 
 
+def test_prepare_messages_never_retroactively_masks_history_even_above_trigger():
+    base = [
+        {"role": "system", "content": "System rules"},
+        {"role": "user", "content": json.dumps({"task": "demo"})},
+    ]
+    big_file = "code_line = 1\n" * 400
+    msgs = (
+        base
+        + exchange(
+            "read_file",
+            {"path": "a.py"},
+            {"ok": True, "result": {"path": "a.py", "content": big_file, "total_lines": 400}},
+            "c1",
+        )
+        + exchange(
+            "read_file",
+            {"path": "b.py"},
+            {"ok": True, "result": {"path": "b.py", "content": big_file, "total_lines": 400}},
+            "c2",
+        )
+    )
+    policy = RoleContextPolicy(enabled=True, trigger_chars=100, recent_tool_turns=0)
+    prepared, metrics = prepare_messages(msgs, policy)
+    assert metrics["masked_tool_messages"] == 0
+    assert metrics["compacted_turns"] == 0
+    assert prepared == msgs
+
+
 def test_compact_schema_request_and_tools_still_strip_titles_and_dedup():
     schema = {"title": "Root", "type": "object", "properties": {"title": {"title": "Field", "type": "string"}}}
     assert compact_schema(schema) == {"type": "object", "properties": {"title": {"type": "string"}}}

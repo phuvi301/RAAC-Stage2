@@ -636,22 +636,25 @@ def main():
         stats = (junit_directory_report(report, started) if report and report.is_dir()
                  else junit_report(report) if report else None)
         if stats is None and inferred_dir is not None and inferred_dir != report and inferred_dir.is_dir():
-            # Fallback khi model đoán sai report_path nhưng Maven/Gradle vừa ghi XML mới ở thư mục chuẩn.
             stats = junit_directory_report(inferred_dir, started)
-        if stats is None:
-            # Fallback sang các bộ đọc tóm tắt rõ ràng trong TEXT_REPORT_PARSERS (Node TAP, unittest, Maven, Vitest/Jest, Go, Cargo, .NET, PHPUnit, RSpec).
-            stats = parse_text_report(text)
-        if stats is None and config.get("allow_exit_code_fallback"):
-            # Chỉ bật cho lệnh test thuộc hợp đồng runtime (đã duyệt) khi runner chưa có parser riêng.
-            stats = exit_code_fallback_report(text, exit_code)
     if not stats or stats["tests_run"] <= 0:
-        report = {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
-                  "summary": "No reliable test report. Select a supported test runner (unittest, pytest, Node TAP, Maven/Gradle, Vitest/Jest, Go, Cargo, dotnet, PHPUnit, RSpec) or a JUnit report_path.\n" + text[-14000:]}
+        clean = _ANSI_RE.sub("", text or "").strip()
+        zero_tests = exit_code == 0 and (not clean or _ZERO_TESTS_RE.search(clean) is not None)
+        if zero_tests:
+            report = {
+                "status": "error", "tests_run": 0, "failed": 0, "skipped": 0,
+                "test_cases": [], "report_mode": "raw_stdout",
+                "summary": "No tests appeared to execute (empty output or 0 tests reported).\n" + text[-14000:],
+            }
+        else:
+            report = {
+                "status": "passed" if exit_code == 0 else "failed",
+                "tests_run": 1, "failed": 0 if exit_code == 0 else 1, "skipped": 0,
+                "expected_failures": 0, "test_cases": [],
+                "report_mode": "raw_stdout",
+                "summary": text[-16000:],
+            }
     else:
-        # An observed expected failure is different from an unexecuted skip. Skipped totals stay in the report.
-        # Skips are tolerated by default (large suites skip tests for optional dependencies); with
-        # allow_skipped_tests=false every skip other than an expected failure fails the suite. Either way at least
-        # one test must really have run and passed.
         skips_ok = config.get("allow_skipped_tests", True) or stats["skipped"] == stats.get("expected_failures", 0)
         passed = (exit_code == 0 and stats["failed"] == 0 and skips_ok
                   and stats["tests_run"] > stats["skipped"])

@@ -476,14 +476,21 @@ function graphSvg(snap) {
     g.addEventListener("click", open);
     g.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
     const ctx = node.context;
+    const cached = node.cached_tokens || 0;
+    const cachePct = cached > 0 && node.prompt_tokens ? Math.round((cached * 100) / node.prompt_tokens) : 0;
+    const cacheTip = cached > 0 ? `, cache ${fmt(cached)} (${cachePct}%)` : "";
     const ctxTip = ctx ? `, context lượt ${ctx.turn ?? "?"}: ${fmt(ctx.chars)} ký tự (~${fmt(ctx.estimated_tokens)} token)` : "";
-    g.append(s("title", {}, `${node.role}: ${NODE_STATUS[node.status] || node.status}, ${node.calls} lần gọi model, ${fmt(node.prompt_tokens)} token vào / ${fmt(node.completion_tokens)} ra${ctxTip}${node.last ? `, gần nhất: ${node.last}` : ""}`));
+    g.append(s("title", {}, `${node.role}: ${NODE_STATUS[node.status] || node.status}, ${node.calls} lần gọi model, ${fmt(node.prompt_tokens)} token vào / ${fmt(node.completion_tokens)} ra${cacheTip}${ctxTip}${node.last ? `, gần nhất: ${node.last}` : ""}`));
     g.append(s("rect", { width: W, height: H, rx: 10 }));
     g.append(s("text", { x: 10, y: 20, class: "n-role" }, node.role));
     g.append(s("text", { x: 10, y: 40, class: "n-tokens" }, node.calls ? `${kTokens(node.prompt_tokens)} vào · ${kTokens(node.completion_tokens)} ra` : "–"));
     g.append(s("text", { x: 10, y: 58, class: "n-last" }, [NODE_STATUS[node.status] || node.status,
       node.calls ? `${node.calls} lượt` : "", node.status === "running" && node.last ? node.last : ""].filter(Boolean).join(" · ").slice(0, 22)));
-    if (ctx && ctx.chars) {
+    if (cached > 0 && ctx && ctx.chars) {
+      g.append(s("text", { x: 10, y: 76, class: "n-ctx" }, `cache ${kTokens(cached)} (${cachePct}%) · ${kTokens(ctx.chars)}c`));
+    } else if (cached > 0) {
+      g.append(s("text", { x: 10, y: 76, class: "n-ctx" }, `cache ${kTokens(cached)} (${cachePct}%)`));
+    } else if (ctx && ctx.chars) {
       g.append(s("text", { x: 10, y: 76, class: "n-ctx" }, `ctx ${kTokens(ctx.chars)}c · ~${kTokens(ctx.estimated_tokens)}t`));
     }
     svg.append(g);
@@ -509,10 +516,13 @@ function graphCard(snap, { live }) {
     ? `Chạy tiếp từ ${ROLE_LABEL[snap.resumed_from.entry_node] || snap.resumed_from.entry_node}`
       + (snap.resumed_from.source_run_id ? ` (dùng lại dữ liệu từ ${snap.resumed_from.source_run_id})` : "")
     : null;
+  const totalCachePct = t.cached_tokens > 0 && t.prompt_tokens ? Math.round((t.cached_tokens * 100) / t.prompt_tokens) : 0;
   return h("div", { class: "card", id: "mas-graph" },
     h("div", { class: "row" }, h("h2", { style: "margin:0" }, `MAS ${snap.level || ""} · ${snap.topology}`),
       badge(RUN_STATUS[snap.status] || snap.status, { running: "running", completed: "passed", failed: "failed", cancelled: "failed" }[snap.status] || ""),
-      h("span", { class: "muted" }, `${fmt(t.prompt_tokens)} token vào / ${fmt(t.completion_tokens)} ra · ${t.calls || 0} lượt gọi`),
+      h("span", { class: "muted" }, `${fmt(t.prompt_tokens)} token vào / ${fmt(t.completion_tokens)} ra`
+        + (t.cached_tokens > 0 ? ` · cache ${fmt(t.cached_tokens)} (${totalCachePct}%)` : "")
+        + ` · ${t.calls || 0} lượt gọi`),
       h("span", { class: "spacer" }),
       live ? h("button", { class: "bad small", disabled: stopPending, onclick: stopJob }, stopPending ? "Đang dừng…" : "⏹ Dừng") : null,
       canContinue ? h("button", { class: "small",

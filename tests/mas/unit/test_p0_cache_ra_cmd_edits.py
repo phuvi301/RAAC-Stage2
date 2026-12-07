@@ -193,15 +193,16 @@ async def test_prefix_stays_100_percent_frozen_across_coder_turns_with_memory_an
     assert len({call["messages"][1]["content"] for call in seen}) == 1
     assert seen[0]["messages"][1]["content"].startswith('{"immutable_contract":')
 
-    # Không có seconds_left hay Deadline is near ở bất kỳ đâu; Runtime progress + Active working_notes nằm ở cuối!
-    for call in seen:
+    # Không có seconds_left hay Deadline is near ở bất kỳ đâu; các lượt thường không chèn Harness note làm vỡ prefix!
+    for idx, call in enumerate(seen):
         assert "seconds_left" not in json.dumps(call)
         assert "Runtime progress: {" not in call["messages"][0]["content"]
         assert "Deadline is near" not in call["messages"][-1]["content"]
-        assert call["messages"][-1]["role"] == "user"
-        assert call["messages"][-1]["content"].startswith("[Harness note]")
-    # update_memory đã bị gỡ (trả ToolNotAllowed), prefix vẫn bất biến 100% giữa mọi lượt gọi.
-    assert "ToolNotAllowed" in seen[2]["messages"][-2]["content"]
+        if idx > 0:
+            prev_msgs = seen[idx - 1]["messages"]
+            assert call["messages"][:len(prev_msgs)] == prev_msgs
+    # update_memory đã bị gỡ (trả ToolNotAllowed), prefix bất biến 100% giữa mọi lượt gọi.
+    assert "ToolNotAllowed" in seen[2]["messages"][-1]["content"]
     assert "apply_patch" not in [t["function"]["name"] for t in seen[0]["tools"]]
 
 
