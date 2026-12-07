@@ -21,9 +21,16 @@ How to split the work:
   Verify by following the guide from a clean setup with safe example values and record the outcome;
   if a later task changes these steps, update and recheck the guide in that task.
 - Use the fewest tasks such that each one is a coherent slice that one agent session can implement and test on its
-  own. A small project can be one or two tasks. Do not create a task only to set up the project, write
-  documentation or "harden" things: project setup belongs to the first task that needs it, and README or
-  documentation updates belong to the task that delivers what they describe.
+  own (typically 4–8 automated ACs per backend task, unless a single FR already has more). A small project can be one
+  or two tasks. Do not create a task only to set up the project, write documentation or "harden" things: project setup
+  belongs to the first task that needs it, and README or documentation updates belong to the task that delivers what
+  they describe.
+- Testability at task time (critical — avoids impossible scope deadlocks): every automated AC assigned to task `Ti`
+  **must be verifiable end-to-end using only the modules and API contracts already implemented in `Ti` and its
+  `depends_on` ancestors**. Never assign a cross-cutting AC (for example an authorization/denial check spanning
+  multiple endpoint groups such as tables, QR, menu/pricing, orders, or reports) to an early foundation/auth task like
+  `T1` before those business endpoints exist; assign such cross-cutting ACs to a later backend task once all referenced
+  endpoints have been built.
 - A task with no acceptance criteria is allowed only when it is truly needed (for example a brownfield migration
   step the requirements depend on, or a paired frontend UI task whose automated ACs are all owned by its corresponding
   backend task); explain why in its `goal`.

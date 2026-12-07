@@ -73,6 +73,19 @@ Write:
   short `purpose`, its owning `module_id` (empty for root files such as package.json or README.md) and its `kind`
   (source, test, config, resource, script, doc). The purpose describes the final project; tasks build it step by
   step. Do not list generated files and do not write code.
+  - **Idiomatic test directory structure (mandatory when planning `kind: "test"` files)**: design the unit and
+    integration test directory layout according to the mainstream convention of the chosen language, framework, and
+    architecture (for example: Java/Maven/Spring Boot → mirrored packages under `backend/src/test/java/<pkg>/{controller,service,repository,...}/*Test.java`
+    plus `backend/src/test/resources/application-test.yml`; Python/pytest → `tests/unit/` and `tests/integration/` with `test_*.py`;
+    React/Vite/Vitest/Jest → colocated `*.test.tsx`/`*.test.jsx`/`*.test.ts` beside screens/shared client or mirrored `src/__tests__/`;
+    Go → colocated `*_test.go` in each package; .NET → separate `*.Tests/` project mirroring folders;
+    Rust → unit `#[cfg(test)]` modules plus `tests/` integration directory).
+    For **backend**, do NOT abbreviate to only a couple of controller tests under "Smallest design": explicitly plan
+    unit/integration test files mirroring each architectural layer that carries logic (e.g. `service/*ServiceTest`,
+    `repository/*RepositoryTest` for custom queries/constraints, `controller/*ControllerTest`, and shared test config).
+    For **frontend**, keep planned test files lightweight and focused on core user flows and the shared API client
+    rather than exhaustive per-widget test suites. Record the test layout convention in a concise `CON-n` so Coder and
+    Tester place tests consistently.
 - `modules` (MOD-n): clear boundaries, `path`, `responsibility`, the `feature_ids` they serve and `depends_on`
   (no cycles). Every feature is owned by a module; every module has at least one file.
 - `data_models` (DM-n) and `api_contracts` (API-n): only shared models (covering the business `key_entities` ENT-n

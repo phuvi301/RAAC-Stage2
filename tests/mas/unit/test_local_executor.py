@@ -222,3 +222,23 @@ gc.collect()
         self.assertEqual(result["error_kind"], "FileNotFoundError")
         self.assertEqual(result["command"][0], str(self.root / "nested/tools/launcher"))
         self.assertIn("Cannot start command", result["summary"])
+
+    async def test_run_tests_forwards_windows_java_defaults_to_runner_spec(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows Java defaults only apply on win32")
+        captured = {}
+
+        async def fake_run_command(root, *, command, cwd=".", env=None, **kwargs):
+            captured["spec"] = json.loads(command[-1])
+            return {"status": "completed", "exit_code": 0, "stdout": "", "stderr": "", "summary": "ok"}
+
+        orig = self.executor.run_command
+        self.executor.run_command = fake_run_command
+        try:
+            await self.executor.run_tests(self.root, command=["mvn", "-f", "backend/pom.xml", "test"], env={})
+        finally:
+            self.executor.run_command = orig
+        spec_env = captured["spec"]["env"]
+        self.assertIn("-Duser.timezone=UTC", spec_env.get("JAVA_TOOL_OPTIONS", ""))
+        self.assertIn("-Dapi.version=1.44", spec_env.get("JAVA_TOOL_OPTIONS", ""))
+        self.assertEqual(spec_env.get("DOCKER_API_VERSION"), "1.44")

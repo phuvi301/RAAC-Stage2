@@ -278,15 +278,19 @@ class LocalExecutor:
         command, report_path = normalize_pytest_report(command, report_path)
         # Run the trusted report helper in a separate local process so imports,
         # sys.path and test code cannot corrupt the MAS Python process itself.
-        environment = {**os.environ, **(env or {})}
+        effective_env = dict(env or {})
+        environment = {**os.environ, **effective_env}
         self._apply_windows_java_defaults(environment, command)
+        for key in ("JAVA_TOOL_OPTIONS", "DOCKER_API_VERSION"):
+            if key in environment and environment[key] != os.environ.get(key):
+                effective_env[key] = environment[key]
         command = self.resolve_command(command, Path(root), environment, cwd=cwd)
         if report_path is not None:
             safe_report_path(report_path)
         with tempfile.TemporaryDirectory(prefix="raac-local-report-") as temporary:
             observed_report = Path(temporary) / "observed-report.json"
             specification = {"observed_report_path": str(observed_report), "workspace_root": str(Path(root).resolve()), "command": command,
-                             "cwd": cwd, "env": env or {}, "report_path": report_path,
+                             "cwd": cwd, "env": effective_env, "report_path": report_path,
                              "default_report_path": str(Path(temporary) / "junit.xml"),
                              "allow_skipped_tests": self.policy.allow_skipped_tests,
                              "allow_exit_code_fallback": bool(allow_exit_code_fallback)}
