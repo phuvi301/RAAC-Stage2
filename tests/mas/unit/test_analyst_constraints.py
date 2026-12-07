@@ -14,7 +14,7 @@ SPEC = {
 }
 
 
-def run_analyst(*, inherited_constraints=(), spec=SPEC):
+def run_analyst(*, inherited_constraints=(), criteria=(), spec=SPEC):
     nodes = ChainNodes(runner=None)
 
     async def fake_call(state, node, role, incoming, artifacts):
@@ -22,7 +22,7 @@ def run_analyst(*, inherited_constraints=(), spec=SPEC):
 
     nodes._call = fake_call
     work = WorkItem(run_id="run-1", task_id="t", work_id="t", scope="task", requirement="x", baseline_ref="base",
-                    constraints=list(inherited_constraints))
+                    constraints=list(inherited_constraints), acceptance_criteria=list(criteria))
     state = initial_chain_state(
         work, ChainLimits(max_rounds=1, hard_max_rounds=1, timeout_seconds=10.0, agent_timeout_seconds=2.0), "chain")
     return asyncio.run(nodes.analyst(state))
@@ -31,6 +31,12 @@ def run_analyst(*, inherited_constraints=(), spec=SPEC):
 def test_a_spec_without_constraints_goes_on_to_the_planner():
     update = run_analyst()  # used to raise KeyError: 'constraints'
     assert update["next_node"] == "planner" and update["ac_catalog"] == {"AC1": SPEC["acceptance_criteria"][0]}
+
+
+def test_setup_only_handoff_keeps_the_functional_criteria():
+    checks = [{"id": "AC-SETUP-1", "description": "Start frontend from its guide"}]
+    catalog = run_analyst(criteria=checks)["ac_catalog"]
+    assert catalog == {"AC1": SPEC["acceptance_criteria"][0], "AC-SETUP-1": checks[0]["description"]}
 
 
 def test_inherited_constraints_are_checked_against_the_non_functional_requirements():

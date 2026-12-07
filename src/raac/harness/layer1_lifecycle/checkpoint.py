@@ -36,6 +36,10 @@ class InvocationState(BaseModel):
     ]
     phase: Literal["reason", "decide", "act", "observe", "finalize", "done"]
     turn: int = Field(ge=0)
+    call_budget: int | None = Field(default=None, ge=1)
+    call_extensions: int = Field(default=0, ge=0)
+    last_extension_edit_count: int = Field(default=0, ge=0)
+    initial_memory_revision: int = Field(default=0, ge=0)
     output_recoveries: int = Field(default=0, ge=0, le=1)
     completion_error: Literal["empty_completion", "truncated_completion"] | None = None
     messages: list[dict[str, Any]]
@@ -53,7 +57,7 @@ class InvocationState(BaseModel):
     memory: dict[str, Any] | None
     message: dict[str, Any] | None = None
     call_context: dict[str, Any] | None = None
-    calls: list[dict[str, Any]] = Field(default_factory=list, max_length=4)
+    calls: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     tool_index: int = Field(default=0, ge=0)
     observation: dict[str, Any] | None = None
     validated_output: dict[str, Any] | None = None

@@ -3,7 +3,7 @@ provider: 9router
 base_url: http://127.0.0.1:20128/v1
 # Shared model for reasoning (and default override for decision when decision.model is empty); CLI/LLM_MODEL can override it.
 # Do not put API keys here.
-model: "cc/claude-opus-5-5"
+model: "cd/gpt-6.2-astra"
 temperature: 0.0
 max_tokens: 100000
 timeout_seconds: 400.0
@@ -21,18 +21,16 @@ decision:
 # Named profiles for role.model.ref; all use the shared endpoint/auth above unless overridden per tier.
 # The reserved ref "default" uses top-level/tier model/temperature/max_tokens.
 profiles:
-  environment:
-    model: "cc/claude-opus-5-5"
   analyst:
-    model: "cc/claude-opus-5-5"
+    model: "cd/gpt-6.2-astra"
   planner:
-    model: "cc/claude-opus-5-5"
+    model: "cd/gpt-6.2-astra"
   coder:
-    model: "cc/claude-opus-5-5"
+    model: "cd/gpt-6.2-sol"
   tester:
-    model: "cc/claude-opus-5-5"
+    model: "cd/gpt-6.2-sol"
   reviewer:
-    model: "cc/claude-opus-5-5"
+    model: "cd/gpt-6.2-sol"
 #cx/gpt-6-astra
 #cc/claude-opus-5-5
 #ds/deepseek-v4.1-flash

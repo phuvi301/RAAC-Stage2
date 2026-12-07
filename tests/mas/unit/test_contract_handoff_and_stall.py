@@ -1,5 +1,5 @@
 """Hợp đồng toàn cục gửi thẳng cho Planner/Coder/Tester/Reviewer, Reviewer không nhận lại requirement,
-Tester vòng sau chỉ nhận tóm tắt vòng trước, và dừng sớm khi Coder không đổi patch."""
+Tester vòng sau nhận tóm tắt vòng trước và có thể bổ sung bằng chứng cho cùng patch."""
 
 import unittest
 from copy import deepcopy
@@ -108,15 +108,113 @@ class ContractAndStallTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(previous["generated_tests"], ["tests/test_app.py"])
         self.assertEqual([item["test"] for item in previous["failed_results"]], ["test_empty"])
 
-    async def test_coder_without_new_edits_goes_straight_to_reviewer(self):
+    async def test_coder_without_new_edits_stops_with_coder_no_progress(self):
         agents = Agents(pass_on_round=100, same_patch=True)
         output = await self.run_graph(agents, make_state(rounds=3))
         self.assertEqual([role for role, _ in agents.calls],
-                         ["Analyst", "Planner", "Coder", "Tester", "Coder", "Reviewer"])
+                         ["Analyst", "Planner", "Coder", "Tester", "Coder", "Tester", "Reviewer"])
         self.assertEqual(output["stop_reason"], "coder_no_progress")
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["rounds_completed"], 2)
-        self.assertIn("test_skipped_no_changes", [event["event"] for event in output["events"]])
+        self.assertEqual([event["event"] for event in output["events"]].count("coder_no_progress"), 1)
+
+    async def test_review_loop_uses_remaining_budget_when_coder_stalls_on_feedback(self):
+        from raac.collaboration.levels.l3_collaboration import ChainLimits, WorkItem, initial_chain_state
+        from raac.collaboration.topologies import get_topology
+
+        class StallingLoopAgents(Agents):
+            async def __call__(self, role, request):
+                result = await super().__call__(role, request)
+                if role == "Reviewer":
+                    return RoleHandoff({
+                        "decision": "request_changes",
+                        "summary": "Needs local code fix",
+                        "comments": [{"file": "app.py", "line": 1,
+                                      "severity": "blocker",
+                                      "message": "Still missing required behavior"}],
+                        "covered_ac_ids": [],
+                    }, {"patch_hash": request["artifacts"]["patch_hash"]})
+                return result
+
+        agents = StallingLoopAgents(same_patch=True)
+        state = initial_chain_state(
+            WorkItem(run_id="run-1", task_id="task-1", work_id="task-1", scope="task",
+                     requirement="Return zero for empty input", baseline_ref="base-commit"),
+            ChainLimits(max_rounds=3, hard_max_rounds=4, max_review_rounds=2,
+                        timeout_seconds=10.0, agent_timeout_seconds=2.0),
+            "chain_review_loop",
+        )
+        graph = build_chain_graph(ChainNodes(agents), topology=get_topology("chain_review_loop"))
+        output = await graph.ainvoke(state, {"recursion_limit": 40})
+        self.assertEqual([role for role, _ in agents.calls],
+                         ["Analyst", "Planner", "Coder", "Tester", "Reviewer",
+                          "Coder", "Tester", "Reviewer", "Coder", "Tester", "Reviewer"])
+        self.assertEqual(output["verdict"], "REJECT")
+        self.assertEqual(output["stop_reason"], "reviewer_rejected")
+        self.assertEqual(output["rounds_completed"], 3)
+        self.assertEqual(output["review_rounds"], 2)
+
+    async def test_review_loop_allows_planner_replan_even_after_coder_stall(self):
+        from raac.collaboration.levels.l3_collaboration import ChainLimits, WorkItem, initial_chain_state
+        from raac.collaboration.topologies import get_topology
+
+        class ReplanAfterStallAgents(Agents):
+            async def __call__(self, role, request):
+                if role == "Coder":
+                    line = "v1" if request["round"] in (1, 2) else "v3"
+                    self.calls.append((role, deepcopy(request)))
+                    return RoleHandoff(
+                        {"summary": line, "blockers": []},
+                        {"patch": f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+{line}\n"},
+                    )
+                result = await super().__call__(role, request)
+                if role == "Reviewer":
+                    if request["round"] == 1:
+                        return RoleHandoff({
+                            "decision": "request_changes",
+                            "summary": "Local fix needed",
+                            "comments": [{"file": "app.py", "line": 1,
+                                          "severity": "blocker",
+                                          "message": "Fix local logic"}],
+                            "covered_ac_ids": [],
+                        }, {"patch_hash": request["artifacts"]["patch_hash"]})
+                    if request["round"] == 2:
+                        return RoleHandoff({
+                            "decision": "request_changes",
+                            "summary": "Needs architecture replan",
+                            "comments": [{"file": None, "line": None,
+                                          "severity": "blocker",
+                                          "message": "Replan module boundary"}],
+                            "covered_ac_ids": [],
+                        }, {"patch_hash": request["artifacts"]["patch_hash"]})
+                return result
+
+        agents = ReplanAfterStallAgents()
+        state = initial_chain_state(
+            WorkItem(run_id="run-1", task_id="task-1", work_id="task-1", scope="task",
+                     requirement="Return zero for empty input", baseline_ref="base-commit"),
+            ChainLimits(max_rounds=3, hard_max_rounds=4, max_review_rounds=2,
+                        timeout_seconds=10.0, agent_timeout_seconds=2.0),
+            "chain_review_loop",
+        )
+        graph = build_chain_graph(ChainNodes(agents), topology=get_topology("chain_review_loop"))
+        output = await graph.ainvoke(state, {"recursion_limit": 40})
+        self.assertEqual([role for role, _ in agents.calls],
+                         ["Analyst", "Planner", "Coder", "Tester", "Reviewer",
+                          "Coder", "Tester", "Reviewer", "Planner", "Coder", "Tester", "Reviewer"])
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["stop_reason"], "tests_and_review_passed")
+
+    async def test_star_hub_terminates_on_final_reject_or_stop(self):
+        from raac.collaboration.levels.l3_collaboration.hub_policy import hub_options
+
+        star_state = {
+            "limits": {"max_rounds": 3, "max_review_rounds": 2},
+            "round_number": 1, "review_rounds": 0, "ac_catalog": {"AC1": "x"},
+            "spec": {"ok": True}, "plan": {"ok": True}, "patch": "diff", "test_report": {"ok": True},
+            "review_report": {"decision": "reject_final", "verdict": "REJECT"}, "verdict": "REJECT",
+        }
+        self.assertEqual(hub_options(star_state, tests_passed=True), (["finish"], "finish"))
 
 
 def test_previous_test_summary_keeps_only_failures_and_generated_tests():
@@ -140,3 +238,27 @@ def test_previous_test_summary_falls_back_to_blocking_issues_when_notes_missing(
     summary = previous_test_summary(report)
     assert summary["notes"] == ["missing dep"]
     assert "blocking_issues" not in summary
+
+
+def test_agent_contracts_empty_defaults_round_trip_safely():
+    """Omitted optional fields with default='' must survive model_validate_json() -> model_dump() -> model_validate()."""
+    import json
+    from pydantic import BaseModel
+    from raac.common import agent_contracts as ac
+
+    for name in dir(ac):
+        obj = getattr(ac, name)
+        if isinstance(obj, type) and issubclass(obj, BaseModel) and obj is not BaseModel:
+            for field_name, field_info in obj.model_fields.items():
+                if field_info.default == "":
+                    for meta in field_info.metadata:
+                        assert getattr(meta, "min_length", None) in (None, 0), (
+                            f"{name}.{field_name} has default='' but min_length={meta.min_length}"
+                        )
+
+    raw = json.dumps({
+        "steps": [{"id": 1, "description": "Implement fix", "files": ["app.py"], "ac_ids": ["AC1"]}],
+    })
+    dumped = ac.parse_role_output("Planner", raw).model_dump()
+    reparsed = ac.parse_role_output("Planner", dumped)
+    assert reparsed.steps[0].id == 1

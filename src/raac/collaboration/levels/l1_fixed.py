@@ -207,10 +207,15 @@ def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
         return "finish"
     catalog = state_ac_catalog(state)
     patch_hash = state.get("patch_hash")
+    review = state.get("review")
     tests_ok = tests_passed(state.get("test_results"), ac_catalog=catalog, patch_hash=patch_hash)
-    approved = review_approved(state.get("review"), ac_catalog=catalog, patch_hash=patch_hash)[0] == "PASS"
+    approved = review_approved(review, ac_catalog=catalog, patch_hash=patch_hash)[0] == "PASS"
     if tests_ok and approved:
         return "finish"  # early stop: the Code Reviewer accepted a passing patch
+    if isinstance(review, Mapping) and (
+        review.get("stop") is True or str(review.get("decision", "")).lower() == "reject_final"
+    ):
+        return "finish"
     if is_test_side_failure(state.get("test_results")) and approved:
         return "finish"
     return "developer" if state.get("rounds", 0) < settings.max_rounds else "finish"

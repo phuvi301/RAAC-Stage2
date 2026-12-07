@@ -48,18 +48,21 @@ def describe(record: dict) -> str | None:
 
 # Danh sách cần so cho từng flow: tên trường -> (nhãn, trường dùng để hiện tên mục).
 CHANGE_FIELDS = {
-    "business_analyst": {"features": ("chức năng", "name"), "functional_requirements": ("yêu cầu", "description"),
+    "business_analyst": {"features": ("chức năng", "name"), "success_criteria": ("tiêu chí thành công", "outcome"),
+                         "key_entities": ("thực thể", "name"), "user_flows": ("user flow", "name"),
+                         "functional_requirements": ("yêu cầu", "description"),
                          "non_functional_requirements": ("NFR", "requirement"),
                          "external_integrations": ("tích hợp ngoài", "name"), "open_questions": ("câu hỏi mở", "text")},
     "solution_architect": {"modules": ("module", "name"), "data_models": ("data model", "name"),
-                           "api_contracts": ("API", "signature"), "global_constraints": ("ràng buộc", "rule"),
-                           "decisions": ("quyết định", "topic")},
+                           "api_contracts": ("API", "signature"),
+                           "external_integrations": ("tích hợp ngoài", "provider"),
+                           "global_constraints": ("ràng buộc", "rule"), "decisions": ("quyết định", "topic")},
     "project_manager": {"tasks": ("task", "title")},
 }
 # Trường không có id: chỉ báo "~ <trường>" khi đổi.
-DEFAULT_TOP_LEVEL = ("overview", "assumptions", "out_of_scope", "open_questions")
+DEFAULT_TOP_LEVEL = ("overview", "constraints", "out_of_scope", "open_questions")
 TOP_LEVEL_FIELDS = {
-    "business_analyst": ("overview", "assumptions", "out_of_scope"),
+    "business_analyst": ("overview", "constraints", "out_of_scope"),
     "solution_architect": ("summary", "tech_stack", "files", "security_architecture", "runtime_contract",
                            "open_assumptions"),
     "project_manager": ("summary", "execution_order", "open_questions"),
@@ -72,8 +75,10 @@ def summarize_changes(old: dict | None, new: dict, flow: str) -> list[str]:
         return []
     lines = []
     for field, (label, name_key) in CHANGE_FIELDS.get(flow, {}).items():
-        before = {item["id"]: item for item in old.get(field, []) if isinstance(item, dict) and "id" in item}
-        after = {item["id"]: item for item in new.get(field, []) if isinstance(item, dict) and "id" in item}
+        before = {item.get("id") or item.get("integration_id"): item for item in old.get(field, [])
+                  if isinstance(item, dict) and (item.get("id") or item.get("integration_id"))}
+        after = {item.get("id") or item.get("integration_id"): item for item in new.get(field, [])
+                 if isinstance(item, dict) and (item.get("id") or item.get("integration_id"))}
         for key in after:
             if key not in before:
                 lines.append(f"+ {label} {key} {_short(after[key].get(name_key, ''), 70)}")

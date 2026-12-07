@@ -145,7 +145,8 @@ async def test_repaired_tool_call_still_enforces_allowlist(tmp_path):
     ])
     try:
         await runner("Analyst", request())
-        assert json.loads(seen[2]["messages"][-1]["content"])["error_kind"] == "ToolNotAllowed"
+        tool_msg = next(m for m in reversed(seen[2]["messages"]) if m.get("role") == "tool")
+        assert json.loads(tool_msg["content"])["error_kind"] == "ToolNotAllowed"
         assert (runner.tools.workspace.root / "value.py").exists()
     finally:
         await client.aclose()
@@ -187,10 +188,11 @@ async def test_coder_prefix_stays_byte_identical_across_turns_and_final_call(tmp
         assert seen[0]["messages"][0] == seen[1]["messages"][0] == seen[2]["messages"][0]
         assert seen[0]["messages"][1] == seen[1]["messages"][1] == seen[2]["messages"][1]
         assert "Runtime progress:" not in seen[0]["messages"][0]["content"]
-        assert seen[0]["tools"] and seen[1]["tools"]
-        assert not seen[2].get("tools")
+        assert seen[0]["tools"] and seen[0].get("tool_choice") == "auto"
+        assert seen[1]["tools"] and seen[1].get("tool_choice") == "auto"
+        assert seen[2]["tools"] == seen[0]["tools"] and seen[2].get("tool_choice") == "none"
         assert seen[2]["messages"][-1]["role"] == "user"
-        assert "Tools are unavailable on this handoff turn" in seen[2]["messages"][-1]["content"]
+        assert "tool_choice=none" in seen[2]["messages"][-1]["content"]
     finally:
         await client.aclose()
 

@@ -2,61 +2,87 @@
 
 Vào:  request + Clarification đã chốt (clarification.json) + coverage.json + workspace_mode + góp ý; khi revise thêm
       bản nháp hiện tại.
-Ra:   ba_spec.json (+ ba_spec.md): overview, features F-n (chỉ để gom), functional_requirements FR-n có `source`
-      {ref, quote} + AC FR-n.ACm (Given/When/Then, automated|manual; edge case và business rule viết thành AC),
-      NFR-n và INT-n có `source`, assumptions (mặc định tự chọn, không phải yêu cầu), out_of_scope, open_questions.
-Luật (bằng code, chỉ cấu trúc và căn cứ): id duy nhất; feature_id/feature_ids trỏ F-n có thật; AC của FR-k đặt tên
-FR-k.ACm; mỗi FR/NFR/INT trích nguyên văn từ request hoặc câu trả lời clarify; mỗi feature có FR; câu clarify giữ
-khuyến nghị nằm trong assumptions; clarification_id có thật; tối đa 5 câu hỏi mở.
+Ra:   ba_spec.json (+ ba_spec.md để đọc): đặc tả nghiệp vụ đầy đủ, mô tả WHAT (không chọn công nghệ):
+      overview (gồm platforms), features F-n, success_criteria SC-n, key_entities ENT-n, NFR-n, external_integrations
+      INT-n, user_flows UF-n, functional_requirements FR-n + AC FR-n.ACm (Given/When/Then, automated|manual; business
+      rule và edge case viết thành AC), constraints, out_of_scope, open_questions OQ-n. Không dùng trường assumptions.
+      NFR/INT/OQ gắn `feature_ids` (rỗng = toàn hệ thống) để PM cắt context_slice đúng phạm vi từng task.
+Luật (bằng code): id F/SC/ENT/NFR/INT/UF/FR/AC/OQ duy nhất; tên chức năng và thực thể không trùng; mỗi chức năng
+có lý do ưu tiên + cách kiểm độc lập; có ít nhất một success criterion và không nêu tên công nghệ/vendor; căn cứ
+`sources` trên feature chỉ là "request" hoặc Qn có thật; tối đa 5 câu hỏi mở; mọi feature_id/feature_ids trỏ F-n
+có thật; AC của FR-k đặt tên FR-k.ACm; mỗi chức năng có FR; chức năng ưu tiên cao có user flow.
 """
+
+import re
 
 from .. import gate
 from ..artifacts import Artifacts
 from ..contracts import MAX_OPEN_QUESTIONS, BusinessAnalystOutput
 from ..events import summarize_changes
 from ..render import render_ba_spec
-from ._checks import check_source, duplicates, source_texts, workspace_mode
+from ._checks import duplicates, workspace_mode
 from .base import run_role
 
 FLOW = "business_analyst"
 ROLE = "BusinessAnalyst"
 OUTPUT_FILE = "ba_spec.json"
 
-def check_against(clarification: list[dict], request: str = ""):
+# Chỉ chặn tên công nghệ/framework/vendor cụ thể trong success criteria; không chặn "api", "endpoint", "cli",
+# "server" vì sản phẩm có thể chính là một REST API hay công cụ dòng lệnh.
+TECH_VENDOR_WORDS = re.compile(
+    r"\b(react|vue|angular|svelte|nextjs|django|fastapi|flask|laravel|spring|express|nestjs|"
+    r"postgres|postgresql|mysql|sqlite|mongodb|redis|kafka|rabbitmq|elasticsearch|"
+    r"docker|kubernetes|k8s|aws|gcp|azure|graphql|grpc)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalized(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()
+
+
+def check_against(clarification: list[dict]):
     known = {item["id"] for item in clarification}
-    assumed = {item["id"] for item in clarification if item.get("assumed")}
-    texts = source_texts(request, clarification)
 
     def check(output: BusinessAnalystOutput) -> list[str]:
         acceptance = [ac.id for fr in output.functional_requirements for ac in fr.acceptance_criteria]
         problems = []
         for label, ids in (("feature id", [f.id for f in output.features]),
-                           ("functional requirement id", [fr.id for fr in output.functional_requirements]),
-                           ("acceptance criterion id", acceptance),
+                           ("success criterion id", [s.id for s in output.success_criteria]),
+                           ("entity id", [e.id for e in output.key_entities]),
                            ("NFR id", [n.id for n in output.non_functional_requirements]),
                            ("integration id", [i.id for i in output.external_integrations]),
+                           ("user flow id", [u.id for u in output.user_flows]),
+                           ("functional requirement id", [fr.id for fr in output.functional_requirements]),
+                           ("acceptance criterion id", acceptance),
                            ("open question id", [q.id for q in output.open_questions])):
             problems += duplicates(label, ids)
+        problems += duplicates("feature name", [_normalized(f.name) for f in output.features])
+        problems += duplicates("entity name", [_normalized(e.name) for e in output.key_entities])
 
-        for item in [*output.functional_requirements, *output.non_functional_requirements,
-                     *output.external_integrations]:
-            problems += check_source(item.id, item.source, texts)
+        problems += [f"{f.id} needs why_priority and independent_test" for f in output.features
+                     if not f.why_priority.strip() or not f.independent_test.strip()]
+        if not output.success_criteria:
+            problems.append("add at least one measurable success criterion (SC-1 ...)")
+        for sc in output.success_criteria:
+            found = TECH_VENDOR_WORDS.search(sc.outcome + " " + sc.metric)
+            if found:
+                problems.append(f"{sc.id} names a technology ({found.group(0)}); state a user or business outcome")
 
-        cited = {item.clarification_id for item in output.assumptions if item.clarification_id}
-        problems += [f"assumption cites unknown clarification id {value}" for value in sorted(cited - known)]
-        problems += [f"answer {value} kept the suggested default: record it in assumptions with clarification_id"
-                     for value in sorted(assumed - cited)]
+        for feature in output.features:
+            unknown = [source for source in feature.sources if source != "request" and source not in known]
+            if unknown:
+                problems.append(f"{feature.id} cites unknown sources {unknown}; use \"request\" or clarification ids")
         if len(output.open_questions) > MAX_OPEN_QUESTIONS:
-            problems.append(f"at most {MAX_OPEN_QUESTIONS} open questions: keep the ones that change scope, security "
-                            "or integration and record sensible defaults as assumptions")
+            problems.append(f"at most {MAX_OPEN_QUESTIONS} open questions: keep only the ones that change scope, "
+                            "security or integration")
 
-        features = {f.id for f in output.features}
-        scoped = ([("functional requirement", fr.id, [fr.feature_id]) for fr in output.functional_requirements]
+        features = {f.id: f for f in output.features}
+        scoped = ([("user flow", u.id, u.feature_ids) for u in output.user_flows]
+                  + [("functional requirement", fr.id, [fr.feature_id]) for fr in output.functional_requirements]
                   + [("NFR", n.id, n.feature_ids) for n in output.non_functional_requirements]
                   + [("integration", i.id, i.feature_ids) for i in output.external_integrations]
-                  + [("open question", q.id, q.feature_ids) for q in output.open_questions]
-                  + [("assumption", f"#{index}", a.feature_ids)
-                     for index, a in enumerate(output.assumptions, start=1)])
+                  + [("open question", q.id, q.feature_ids) for q in output.open_questions])
         for label, item_id, feature_ids in scoped:
             unknown = [fid for fid in feature_ids if fid not in features]
             if unknown:
@@ -65,9 +91,13 @@ def check_against(clarification: list[dict], request: str = ""):
             wrong = [ac.id for ac in fr.acceptance_criteria if not ac.id.startswith(fr.id + ".")]
             if wrong:
                 problems.append(f"{fr.id} has acceptance criteria named {wrong}; use {fr.id}.AC1, {fr.id}.AC2 ...")
+
         covered = {fr.feature_id for fr in output.functional_requirements}
-        problems += [f"feature {fid} has no functional requirement: merge it into another feature or drop it"
-                     for fid in sorted(features - covered)]
+        problems += [f"feature {fid} has no functional requirement" for fid in sorted(set(features) - covered)]
+        in_flows = {fid for flow in output.user_flows for fid in flow.feature_ids}
+        for fid, feature in features.items():
+            if feature.priority == "high" and fid not in in_flows:
+                problems.append(f"high-priority feature {fid} appears in no user flow")
         return problems
     return check
 
@@ -84,8 +114,7 @@ async def run(artifacts: Artifacts, runtime, config, *, note: str | None = None)
                "user_feedback": artifacts.feedback_history(FLOW)}
     if note and current:
         payload["current_draft"] = current  # sửa tiếp trên bản nháp theo góp ý, không viết lại từ đầu
-    check = check_against(clarification, artifacts.request() or "")
-    output = await run_role(runtime, FLOW, ROLE, BusinessAnalystOutput, payload, check,
+    output = await run_role(runtime, FLOW, ROLE, BusinessAnalystOutput, payload, check_against(clarification),
                             retries=config.max_flow_retries)
     data = output.model_dump()
     artifacts.write_json(OUTPUT_FILE, data)
@@ -98,6 +127,7 @@ async def run(artifacts: Artifacts, runtime, config, *, note: str | None = None)
             "acceptance_criteria": criteria,
             "message": (f"business_analyst: bản nháp {len(data['features'])} chức năng, "
                         f"{len(data['functional_requirements'])} yêu cầu chi tiết, {criteria} AC, "
+                        f"{len(data['user_flows'])} user flow, {len(data['key_entities'])} thực thể, "
                         f"{len(data['non_functional_requirements'])} NFR, "
                         f"{len(data['external_integrations'])} tích hợp ngoài, "
                         f"{len(data['open_questions'])} câu hỏi mở. Xem: {path}\n"

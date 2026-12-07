@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+OptionalText = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class StructuredOutput(BaseModel):
@@ -110,20 +111,6 @@ class ReviewerOutput(StructuredOutput):
         return self
 
 
-class EnvironmentOutput(StructuredOutput):
-    status: Literal["ready", "blocked"]
-    summary: Text
-    blocking_issues: list[Text] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def consistent_status(self):
-        if self.status == "ready" and self.blocking_issues:
-            raise ValueError("Ready environment cannot have blockers")
-        if self.status == "blocked" and not self.blocking_issues:
-            raise ValueError("Blocked environment must explain its blockers")
-        return self
-
-
 class HubOutput(StructuredOutput):
     """Hub routing decision. The framework validates it against the allowed set before use."""
 
@@ -172,7 +159,6 @@ JSON_OUTPUT_MODELS = {
     "tester": TesterOutput,
     "reviewer": ReviewerOutput,
     "security reviewer": ReviewerOutput,  # same wire contract, security-only scope
-    "environment": EnvironmentOutput,
     "hub": HubOutput,
     "router": RouterOutput,
 }

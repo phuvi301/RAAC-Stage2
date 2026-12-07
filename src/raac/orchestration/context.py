@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from raac.harness.layer3_execution.tools.paths import excluded_directory, is_secret_file
 
 from .controller import LevelDecision
+from .gate import describe_task_test_command
 from .store import HandoffNote, utc_now_iso
 
 
@@ -100,8 +102,23 @@ def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024)
     return digests
 
 
+def _sort_nested(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _sort_nested(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [_sort_nested(item) for item in value]
+    return value
+
+
 def _dump_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2)
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def _dump_ordered_top_json(value: Mapping[str, Any]) -> str:
+    """Giữ đúng thứ tự khóa cấp 1 (global trước, task-scoped sau để tối đa tiền tố chung KV-cache),
+    nhưng sắp xếp khóa đệ quy bên trong từng phần tử để đảm bảo tính tất định."""
+    ordered = {k: _sort_nested(v) for k, v in value.items()}
+    return json.dumps(ordered, ensure_ascii=False, indent=2)
 
 
 VERSION_FLAGS = {"java": "java -version", "maven": "mvn -v", "gradle": "gradle -v", "node": "node --version",
@@ -131,13 +148,19 @@ def check_command(resolved: dict[str, Any]) -> list[str] | None:
     return ["cmd", "/c", joined] if os.name == "nt" else ["sh", "-c", joined]
 
 
-def machine_environment_section(resolved: dict[str, Any]) -> list[str]:
+def machine_environment_section(
+    resolved: dict[str, Any],
+    *,
+    workspace: Path | None = None,
+    repo_snapshot: dict[str, Any] | None = None,
+    target_paths: Sequence[str] | None = None,
+) -> list[str]:
     """Môi trường dò trên máy (raac.toolchains.resolve): công cụ đã nạp vào môi trường chạy lệnh; kèm `env` và
     `check_command` cho role Environment nếu có."""
     lines = ["", "## Môi trường trên máy này (đã dò sẵn bằng code)", "",
-             "Dùng đúng các bản đã cài dưới đây; không tự tìm hay tải bản khác khi đã có bản dùng được. Chỉ kiểm "
-             "phiên bản (một lần run_commands), KHÔNG chạy bộ test hay build đầy đủ: việc đó của Tester và Task Gate. "
-             "Đặt biến môi trường chỉ qua tham số `env`, không dùng `cmd /c set ...` hay `set \"PATH=...\"`."]
+             "Các công cụ dưới đây đã được nạp sẵn vào `PATH` và biến môi trường (`JAVA_HOME`, `MAVEN_HOME`...) "
+             "của phiên chạy; dùng trực tiếp, không tự tìm hay tải bản khác khi đã có bản dùng được. "
+             "Đặt biến môi trường bổ sung chỉ qua tham số `env`, không dùng `cmd /c set ...` hay `set \"PATH=...\"`."]
     for tool, item in (resolved.get("selected") or {}).items():
         state = {True: "khớp", False: "LỆCH", None: "chưa so được"}[item.get("matches")]
         required = f", hợp đồng yêu cầu {item['required']} ({state})" if item.get("required") else ""
@@ -149,17 +172,25 @@ def machine_environment_section(resolved: dict[str, Any]) -> list[str]:
                      f"{item['required']}: dùng bản có sẵn nếu vẫn chạy được, nếu không thì báo lại.")
     command = (resolved.get("commands") or {}).get("test_command")
     if command:
-        lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
-                      "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
-    env = configure_env(resolved)
-    if env:
-        lines += ["", "Gọi `configure_environment` một lần với `env` dưới đây, chép nguyên (PATH đã gồm thư mục công cụ "
-                      "ở đầu và PATH hiện có của máy; harness thay cả PATH bằng giá trị này):", "", "```json",
-                  json.dumps(env, ensure_ascii=False, indent=2), "```"]
-        check = check_command(resolved)
-        if check:
-            lines += ["", "`check_command` gợi ý (chỉ kiểm phiên bản):", "", "```json",
-                      json.dumps(check, ensure_ascii=False), "```"]
+        effective_cmd, skipped_dirs = describe_task_test_command(
+            command,
+            workspace=workspace,
+            existing_paths=(repo_snapshot or {}).get("tree"),
+            target_paths=target_paths,
+        )
+        if skipped_dirs:
+            skipped_label = ", ".join(f"`{d}`" for d in skipped_dirs)
+            lines += [
+                "",
+                f"Lệnh test hiệu lực cho task này: `{effective_cmd}` "
+                f"(hợp đồng toàn dự án là `{command}`, nhưng gói {skipped_label} chưa tồn tại và nằm ngoài "
+                "`target_paths` của task này nên Task Gate và harness tự động bỏ qua bước của gói đó). "
+                "Dùng đúng lệnh hiệu lực này cho task hiện tại; không gắn nhãn `REQUIRED`, không chặn review chỉ vì "
+                "gói chưa tạo kia chưa tồn tại và không tạo gói giả ngoài phạm vi task.",
+            ]
+        else:
+            lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
+                          "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
     return lines
 
 
@@ -174,13 +205,56 @@ def required_env_section(env_check: dict[str, Any] | None) -> list[str]:
             *[f"- `{name}`: " + ("đã có" if name in provided else "CHƯA CÓ") for name in env_check["required"]]]
 
 
-def macro_acceptance_criteria(task: dict[str, Any]) -> list[dict[str, str]]:
+def _verification_scopes(task: dict[str, Any]) -> tuple[str, str]:
+    local = task.get("verification_scope") or ""
+    retry = task.get("retry_verification") or ""
+    if task.get("prerequisite_for"):
+        # Older Reviewer proposals embedded the downstream check at the end of the same field.
+        match = re.search(r"(?:^|(?<=[.!?])\s+)(?:on retry of the [\w -]+ task|on the [\w -]+ task retry)\s*,", local, re.I)
+        if match:
+            legacy_retry = local[match.start():].strip()
+            local = local[:match.start()].strip()
+            retry = " ".join(dict.fromkeys(filter(None, [legacy_retry, retry])))
+    return local, retry
+
+
+def _retry_checks(task: dict[str, Any], tasks_data: dict[str, Any]) -> dict[str, str]:
+    return {
+        item["id"]: check for item in tasks_data.get("tasks", [])
+        if item.get("prerequisite_for") == task["id"] and (check := _verification_scopes(item)[1])
+    }
+
+
+def _setup_checks(task: dict[str, Any]) -> list[str]:
+    checks = [
+        f"Verify {path} documents {name}, its purpose and a safe example or placeholder consistent with "
+        "the implemented configuration. Keep real credentials out of the example."
+        for name, path in task.get("env_examples", {}).items()
+    ]
+    for component, guide in task.get("startup_guides", {}).items():
+        checks.append(
+            f"Follow {guide} for {component} from a clean setup using the documented prerequisites, directory, "
+            "installation, configuration and start command. Report the observed readiness check and stop the test "
+            "process afterwards. Record any unavailable external dependency and the unverified step."
+        )
+    return checks
+
+
+def macro_acceptance_criteria(task: dict[str, Any], tasks_data: dict[str, Any] | None = None) -> list[dict[str, str]]:
     """AC automated mà Macro giao cho task (đúng id FR-n.ACm), dùng làm ac_catalog cố định của tầng Micro."""
     criteria = []
     for fr in (task.get("context_slice") or {}).get("functional_requirements") or []:
         for ac in fr.get("acceptance_criteria") or []:
             criteria.append({"id": ac["id"], "description": f"{fr.get('description', '')} Cho {ac.get('given', '')}, "
                                                              f"khi {ac.get('when', '')}, thì {ac.get('then', '')}"})
+    if task.get("prerequisite_for"):
+        local, _ = _verification_scopes(task)
+        criteria.append({"id": "AC-LOCAL", "description": local or task["goal"]})
+    if criteria and tasks_data:
+        for source, check in _retry_checks(task, tasks_data).items():
+            criteria.append({"id": f"AC-RETRY-{source}", "description": check})
+    for index, check in enumerate(_setup_checks(task), 1):
+        criteria.append({"id": f"AC-SETUP-{index}", "description": check})
     return criteria
 
 
@@ -194,50 +268,65 @@ def build_micro_prompt(
     profile_entry: dict[str, Any] | None = None,
     toolchain: dict[str, Any] | None = None,
     env_check: dict[str, Any] | None = None,
+    workspace: Path | None = None,
 ) -> str:
     """Dựng prompt cô đọng cho L1/L2/L3 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
     ctx = task.get("context_slice") or {}
+    # Đặt trường toàn dự án (global_tech_stack, global_runtime_contract, global_constraints) lên đầu
+    # để tối đa hóa tiền tố byte trùng nhau giữa các task liên tiếp (cross-task KV-cache).
     immutable_contract = {
         "global_tech_stack": tasks_data.get("global_tech_stack") or {},
         "global_runtime_contract": tasks_data.get("global_runtime_contract") or {},
         "global_constraints": ctx.get("global_constraints") or [],
-        "api_contracts": ctx.get("api_contracts") or [],
-        "data_models": ctx.get("data_models") or [],
-        "modules": ctx.get("modules") or [],
-        "files": ctx.get("files") or [],
         "security_architecture": ctx.get("security_architecture"),
+        "external_integration_specs": ctx.get("external_integration_specs") or [],
+        "modules": ctx.get("modules") or [],
+        "data_models": ctx.get("data_models") or [],
+        "api_contracts": ctx.get("api_contracts") or [],
+        "files": ctx.get("files") or [],
     }
     scoped_requirements = {
         "features": ctx.get("features") or [],
         "functional_requirements": ctx.get("functional_requirements") or [],
+        "user_flows": ctx.get("user_flows") or [],
         "manual_checks": ctx.get("manual_checks") or [],
         "non_functional_requirements": ctx.get("non_functional_requirements") or [],
         "external_integrations": ctx.get("external_integrations") or [],
+        "constraints": ctx.get("constraints") or [],
         "relevant_assumptions": ctx.get("relevant_assumptions") or [],
         "relevant_open_questions": ctx.get("relevant_open_questions") or [],
     }
     handoffs_payload = [note.model_dump(mode="json") for note in dependency_handoffs]
 
+    # Đặt khối hợp đồng bất biến lên đầu prompt (trước phần biến thiên theo task) để tái sử dụng KV-cache
+    # giữa các role trong cùng task và tối đa hóa tiền tố chung giữa nhiều task liên tiếp.
     sections = [
+        "## Immutable Global Contract (READ-ONLY)",
+        (
+            "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
+            "`DM-n` (data_models), `external_integration_specs` (chosen external provider/protocol), "
+            "`global_tech_stack`, or `global_runtime_contract`. "
+            "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
+            "`files[].purpose`, `modules[].responsibility`, and multi-package `global_runtime_contract` commands "
+            "(e.g. `backend && frontend`) describe the final project; implement only what this task's scoped "
+            "requirements need. When `test_command` chains multiple packages and another package directory does not "
+            "exist yet and is outside this task's `target_paths`, Task Gate and the test harness automatically skip "
+            "that uncreated package — run only the active package's test step and do NOT mark the uncreated package "
+            "as a REQUIRED check or blocker."
+        ),
+        "```json",
+        _dump_ordered_top_json(immutable_contract),
+        "```",
+        "",
         f"# Task {task['id']}: {task.get('title', '')}",
         f"- Kind: `{task.get('kind', '')}`",
         f"- Goal: {task.get('goal', '')}",
         f"- Depends on: {', '.join(task.get('depends_on') or []) or '(none)'}",
-        f"- Target paths: {', '.join(task.get('target_paths') or []) or '(none)'}",
-        f"- Verification scope: {task.get('verification_scope', '')}",
+        f"- Target paths (reference / primary focus; related wiring/config/shared files may also be edited when needed): {', '.join(task.get('target_paths') or []) or '(none)'}",
+        f"- Verification scope: {_verification_scopes(task)[0]}",
+        *[f"- Required retry check (after {source}): {check}" for source, check in _retry_checks(task, tasks_data).items()],
+        *[f"- Required setup acceptance criterion: {check}" for check in _setup_checks(task)],
         f"- Integration notes: {task.get('integration_notes', '') or '(none)'}",
-        "",
-        "## Immutable Global Contract (READ-ONLY)",
-        (
-            "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
-            "`DM-n` (data_models), `global_tech_stack`, or `global_runtime_contract`. "
-            "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
-            "`files[].purpose` and `modules[].responsibility` describe the final project; implement only what this "
-            "task's scoped requirements need."
-        ),
-        "```json",
-        _dump_json(immutable_contract),
-        "```",
         "",
         "## Scoped Requirements & Acceptance Criteria",
         ("Only functional_requirements with their acceptance criteria (plus Goal and Verification scope) are "
@@ -255,11 +344,16 @@ def build_micro_prompt(
         "```json",
         _dump_json(handoffs_payload),
         "```",
-        *(machine_environment_section(toolchain) if toolchain else []),
+        *(machine_environment_section(
+            toolchain,
+            workspace=workspace,
+            repo_snapshot=repo_snapshot,
+            target_paths=task.get("target_paths"),
+        ) if toolchain else []),
         *required_env_section(env_check),
         "",
         "## Requirement Profile & Adaptivity Decision",
-        f"- Profile (C,T,S,A): {decision.profile}",
+        f"- Profile (C,T,S,A): {decision.profile or '(skipped — force_level)'}",
         f"- Decision: {decision.level}" + (f" (topology={decision.topology})" if decision.topology else ""),
         f"- Rationale: {decision.rationale}",
     ]
@@ -312,6 +406,14 @@ def build_micro_task_artifact(
         for fr in frs
         for ac in fr.get("acceptance_criteria") or []
     ]
+    if task.get("prerequisite_for"):
+        local, _ = _verification_scopes(task)
+        acceptance_criteria.append({"id": "AC-LOCAL", "description": local or task.get("goal", "")})
+    if acceptance_criteria and tasks_data:
+        for source, check in _retry_checks(task, tasks_data).items():
+            acceptance_criteria.append({"id": f"AC-RETRY-{source}", "description": check})
+    for index, check in enumerate(_setup_checks(task), 1):
+        acceptance_criteria.append({"id": f"AC-SETUP-{index}", "description": check})
     functional_requirements = [
         {"id": fr["id"], "description": fr["description"], "priority": fr.get("priority", "medium")}
         for fr in frs

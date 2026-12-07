@@ -27,9 +27,11 @@ from raac.harness.layer2_core.context_manager import (
     RoleContextPolicy,
     compact_tools,
     compact_transcript_message,
+    find_active_read_in_messages,
+    mask_old_observations,
     prepare_messages,
 )
-from raac.harness.layer2_core.context_metrics import request_metrics
+from raac.harness.layer2_core.context_metrics import estimate_tokens, request_metrics
 from raac.harness.layer2_core.memory.short_term import (
     ShortTermMemory,
     ShortTermMemoryPolicy,
@@ -60,8 +62,12 @@ class AgentRunner:
         approval_handler=None,
         approval_tools: frozenset[str] | None = None,
         role_model_refs: dict[str, str] | None = None,
+        l3_coder_max_extra_calls: int = 10,
+        l3_coder_extension_step: int = 5,
     ):
         self.role_model_refs = dict(role_model_refs or {})
+        self.l3_coder_max_extra_calls = max(0, int(l3_coder_max_extra_calls))
+        self.l3_coder_extension_step = max(1, int(l3_coder_extension_step))
         client.config.resolve_role_models(
             {role.id: self._model_ref(role) for role in registry.roles.values()}
         )
@@ -78,9 +84,112 @@ class AgentRunner:
         self._active_states = {}
         # (run, work, role) -> the role's most recent turn, handed to its next turn as previous_attempt.
         self._last_transcripts = {}
+        # (run_id, task_id, work_id) -> saved Coder conversation for append-only continuation across retry rounds.
+        self._coder_sessions = {}
 
     def _model_ref(self, role_spec) -> str:
         return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
+
+    def _excluded_tools(self, role) -> set[str]:
+        return set()
+
+    @staticmethod
+    def _coder_session_key(request: dict) -> tuple:
+        return (request.get("run_id"), request.get("task_id"), request.get("work_id"))
+
+    @staticmethod
+    def _coder_plan_hashes(request: dict) -> tuple[str, str]:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        return digest(artifacts.get("plan")), digest(artifacts.get("spec"))
+
+    @staticmethod
+    def _coder_followup_message(request: dict) -> dict:
+        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
+        payload = {
+            "session_continuation": (
+                "Continuing your previous Coder session in the same run (plan unchanged). "
+                "Address the new feedback below directly without re-reading unchanged files unnecessarily."
+            ),
+            "round": request.get("round"),
+            "max_rounds": request.get("max_rounds"),
+        }
+        if request.get("round_in_cycle") is not None:
+            payload["round_in_cycle"] = request["round_in_cycle"]
+        incoming = request.get("incoming_message")
+        if incoming:
+            payload["incoming_message"] = incoming
+        for key in ("test_report", "review_report", "hub_note"):
+            if artifacts.get(key) is not None:
+                payload[key] = artifacts[key]
+        if request.get("repository_changes"):
+            payload["repository_changes"] = request["repository_changes"]
+        return {
+            "role": "user",
+            "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+        }
+
+    def _build_initial_messages(self, role, request: dict, context: dict) -> list[dict]:
+        if role.spec.name == "Coder":
+            key = self._coder_session_key(request)
+            saved = self._coder_sessions.get(key)
+            if saved:
+                plan_hash, spec_hash = self._coder_plan_hashes(request)
+                model_name = self._model_name(role.spec)
+                msgs = saved.get("messages") or []
+                valid_tail = len(msgs) >= 2 and msgs[-1].get("role") == "assistant" and not msgs[-1].get("tool_calls")
+                if (
+                    valid_tail
+                    and saved.get("plan_hash") == plan_hash
+                    and saved.get("spec_hash") == spec_hash
+                    and saved.get("prompt_hash") == context.get("prompt_hash")
+                    and saved.get("model") == model_name
+                ):
+                    continued = [*deepcopy(msgs), self._coder_followup_message(request)]
+                    self.client.trace_event(
+                        context,
+                        "coder_session_continued",
+                        previous_messages=len(msgs),
+                        previous_round=saved.get("round"),
+                        new_round=request.get("round"),
+                    )
+                    return continued
+                # Plan/spec/model changed: drop stale session and start fresh.
+                self._coder_sessions.pop(key, None)
+        return hydrate_messages(role, request, compact=False)
+
+    def _save_coder_session(self, result: dict) -> None:
+        context = result.get("context") or {}
+        if context.get("role") != "Coder":
+            return
+        request = result.get("request") or {}
+        msgs = deepcopy(result.get("messages") or [])
+        if len(msgs) < 2:
+            return
+        final_msg = result.get("message") if isinstance(result.get("message"), dict) else None
+        if (
+            final_msg is not None
+            and not final_msg.get("tool_calls")
+            and (msgs[-1].get("role") != "assistant" or msgs[-1].get("tool_calls"))
+        ):
+            msgs.append({"role": "assistant", "content": str(final_msg.get("content") or "")})
+        if msgs[-1].get("role") != "assistant" or msgs[-1].get("tool_calls"):
+            return
+        plan_hash, spec_hash = self._coder_plan_hashes(request)
+        role_spec = self.registry.get("Coder").spec
+        self._coder_sessions[self._coder_session_key(request)] = {
+            "messages": msgs,
+            "plan_hash": plan_hash,
+            "spec_hash": spec_hash,
+            "prompt_hash": context.get("prompt_hash"),
+            "model": self._model_name(role_spec),
+            "round": request.get("round"),
+        }
+
+    def _model_name(self, role_spec) -> str | None:
+        try:
+            return self.client.config.resolve_model(self._model_ref(role_spec)).model
+        except ValueError:
+            return None
 
     def role_timeout(self, name, default):
         timeout = self.registry.get(name).spec.timeout_seconds
@@ -159,9 +268,10 @@ class AgentRunner:
             )
             for msg in history
         ]
+        model_name = self._model_name(self.registry.get(role_name).spec) if role_name in self.registry.roles or any(r.role == role_name for r in self.registry.roles.values()) else None
         kept, used = [], 0
         for message in reversed(compacted):
-            size = len(json.dumps(message, ensure_ascii=False)) // 4 + 1
+            size = estimate_tokens(message, model=model_name)
             if used + size > budget:
                 break
             kept.append(message)
@@ -200,7 +310,8 @@ class AgentRunner:
     async def _perform_tool(self, role, name, arguments, *, context, **kwargs):
         try:
             observation = await self.tools.execute(
-                role, name, arguments, context=context, **kwargs
+                role, name, arguments, context=context,
+                exclude_tools=self._excluded_tools(role), **kwargs
             )
         except (Exception, asyncio.CancelledError) as exc:
             self._remember(
@@ -212,43 +323,14 @@ class AgentRunner:
                 observation={"ok": False, "error_kind": type(exc).__name__},
             )
             raise
-        if name in {"read_files", "run_commands"}:
-            batch = observation.get("result", {})
-            children = batch.get("results", [])
-            for item in children:
-                self._remember(
-                    context,
-                    "tool",
-                    tool="read_file" if name == "read_files" else "run_command",
-                    tool_call_id=item.get("tool_call_id"),
-                    arguments=item.get("request"),
-                    observation=item.get("observation"),
-                )
-            if not children or batch.get("skipped"):
-                self._remember(
-                    context,
-                    "tool",
-                    tool=name,
-                    arguments=arguments,
-                    observation={
-                        "ok": observation.get("ok"),
-                        "error_kind": observation.get("error_kind"),
-                        "result": {
-                            key: batch[key]
-                            for key in ("status", "stop_reason", "skipped")
-                            if key in batch
-                        },
-                    },
-                )
-        else:
-            self._remember(
-                context,
-                "tool",
-                tool=name,
-                tool_call_id=kwargs.get("tool_call_id"),
-                arguments=arguments,
-                observation=observation,
-            )
+        self._remember(
+            context,
+            "tool",
+            tool=name,
+            tool_call_id=kwargs.get("tool_call_id"),
+            arguments=arguments,
+            observation=observation,
+        )
         return observation
 
     def _file_matches(self, path, digest):
@@ -293,7 +375,7 @@ class AgentRunner:
             "topology": request.get("topology"),
             "topology_version": request.get("topology_version"),
             "agent_call_id": uuid.uuid4().hex,
-            "unlimited_timeout": role.spec.id == "environment",
+            "unlimited_timeout": False,
         }
         try:
             listing = self.tools.workspace.list_files(limit=200)
@@ -335,14 +417,62 @@ class AgentRunner:
                 "never edits baseline tests or implementation. All roles may read existing tests. "
                 "Coder candidate excludes Tester development tests. This benchmark contract overrides local demo test-edit guidance."
             )
-        if name == "Environment":
-            request["execution_environment"]["python_candidates"] = (
-                self.tools.workspace.python_candidates()
+        if name == "Coder" and self.memory_policy.enabled:
+            identity = {
+                key: context[key]
+                for key in (
+                    "run_id",
+                    "task_id",
+                    "work_id",
+                    "scope",
+                    "agent_id",
+                    "registry_version",
+                    "prompt_version",
+                    "prompt_hash",
+                )
+            }
+            identity["baseline_ref"] = request.get(
+                "baseline_ref", self.tools.workspace.baseline_ref
+            )
+            memory = ShortTermMemory(
+                self.client.log_path.parent / "memory",
+                identity,
+                self.memory_policy,
+                redact=self.client.trace.redact,
+            )
+            if memory.revision:
+                request["role_memory"] = memory.view()
+                self.client.trace.emit(
+                    context,
+                    event="memory_loaded",
+                    path=str(memory.path),
+                    revision=memory.revision,
+                    memory=request["role_memory"],
+                )
+            self._memory_sessions[context["agent_call_id"]] = memory
+            if self.context_policy.enabled:
+                self.tools.bind_memory(
+                    context,
+                    lambda notes, call_context: self._write_working_notes(
+                        call_context, notes
+                    ),
+                )
+            report = request.get("artifacts", {}).get("test_report") or {}
+            self._remember(
+                context,
+                "round_started",
+                feedback={
+                    key: report[key]
+                    for key in ("status", "tests_run", "failed", "blocking_issues")
+                    if key in report
+                },
             )
         artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
-        # Tester có previous_test_round (test đã sinh + ca fail): không gửi lặp transcript vòng trước.
-        summarized = name == "Tester" and artifacts.get("previous_test_round")
-        if name not in {"Hub", "Environment"} and self.memory_policy.enabled and not summarized:
+        # Coder có role_memory + previous_coder_report, Tester có previous_test_round (test đã sinh + ca fail):
+        # không gửi lặp transcript vòng trước.
+        summarized = ((name == "Coder" and request.get("role_memory"))
+                      or (name == "Tester" and artifacts.get("previous_test_round")))
+        if name != "Hub" and self.memory_policy.enabled and not summarized:
             previous = self._previous_attempt(request, name)
             if previous is not None:
                 request["previous_attempt"] = previous
@@ -479,9 +609,10 @@ class AgentRunner:
                 if memory.view() != saved_memory:
                     raise LifecycleError("resume_memory_mismatch")
                 self._memory_sessions[invocation_id] = memory
-                self.tools.bind_memory(
-                    context, lambda notes, ctx: self._write_working_notes(ctx, notes)
-                )
+                if self.context_policy.enabled:
+                    self.tools.bind_memory(
+                        context, lambda notes, ctx: self._write_working_notes(ctx, notes)
+                    )
             try:
                 if approval is not None:
                     if not approval.approve:
@@ -578,9 +709,10 @@ class AgentRunner:
             "status": "IDLE",
             "phase": "reason",
             "turn": 0,
-            "messages": hydrate_messages(
-                role, request, compact=False
-            ),
+            "call_budget": role.spec.max_llm_calls,
+            "call_extensions": 0,
+            "last_extension_edit_count": self.tools.workspace.code_edit_count,
+            "messages": self._build_initial_messages(role, request, context),
             "code_edits_before": self.tools.workspace.code_edit_count,
             "environment_revision": self.tools.workspace.environment.revision,
             "compatibility": self._compatibility(),
@@ -604,15 +736,20 @@ class AgentRunner:
                 if state["deadline_at"] is None
                 else max(0, state["deadline_at"] - time.time())
             )
+            role_spec = self.registry.get(state["context"]["role"]).spec
+            max_possible_calls = role_spec.max_llm_calls + (
+                self.l3_coder_max_extra_calls
+                if role_spec.name == "Coder" and state["context"].get("level") == "L3"
+                else 0
+            )
             async with asyncio.timeout(timeout):
                 result = await build_event_loop(self).ainvoke(
                     state,
                     {
-                        "recursion_limit": 16
-                        * self.registry.get(state["context"]["role"]).spec.max_llm_calls
-                        + 32
+                        "recursion_limit": 16 * max_possible_calls + 32
                     },
                 )
+            self._save_coder_session(result)
             stored = result["result"]
             return (
                 RoleHandoff(stored["output"], stored["runtime"])
@@ -655,49 +792,157 @@ class AgentRunner:
             self._save(state)
         return state
 
+    def _effective_call_budget(self, state, role, call_context) -> int:
+        """Trần lượt gọi hiện tại; riêng Coder ở L3 được gia hạn tối đa +l3_coder_max_extra_calls nếu có tiến triển ghi file mới."""
+        effective_max = int(state.get("call_budget", role.spec.max_llm_calls))
+        if (
+            role.spec.name == "Coder"
+            and call_context.get("level") == "L3"
+            and self.l3_coder_max_extra_calls > 0
+            and state["turn"] >= effective_max
+        ):
+            edits = self.tools.workspace.code_edit_count
+            prev_edits = int(state.get("last_extension_edit_count", state.get("code_edits_before", 0)))
+            used_extra = int(state.get("call_extensions", 0))
+            if edits > prev_edits and used_extra < self.l3_coder_max_extra_calls:
+                grant = min(self.l3_coder_extension_step, self.l3_coder_max_extra_calls - used_extra)
+                effective_max += grant
+                state["call_budget"] = effective_max
+                state["call_extensions"] = used_extra + grant
+                state["last_extension_edit_count"] = edits
+                self.client.trace_event(
+                    call_context,
+                    "coder_budget_extended",
+                    added_calls=grant,
+                    new_max_llm_calls=effective_max,
+                    total_extra_calls=state["call_extensions"],
+                    code_edit_count=edits,
+                    previous_edit_count=prev_edits,
+                )
+        return effective_max
+
     async def _reason(self, state):
         role, context = (
             self.registry.get(state["context"]["role"]),
             state["context"],
         )
         turn = state["turn"] + 1
-        if turn > role.spec.max_llm_calls:
-            raise AgentExecutionError("agent_call_limit")
         state["turn"] = turn
         call_context = state["call_context"] = {**context, "turn": turn}
+        effective_max = self._effective_call_budget(state, role, call_context)
+        if turn > effective_max:
+            raise AgentExecutionError("agent_call_limit")
         messages = state["messages"]
+        tail_notes: list[str] = []
+        # Giữ messages[0] (system) và messages[1] (user_init) bất biến 100% suốt vòng đời activation để giữ KV-cache.
+        # Mọi trạng thái động (working_notes mới cập nhật, cảnh báo gần hết lượt, tiến độ Coder, gần deadline <120s)
+        # chỉ được nối vào tin nhắn `[Harness note]` ở cuối `prepared` (không sửa prefix).
+        memory = self._memory_sessions.get(state["invocation_id"])
+        if memory:
+            notes = next(
+                (
+                    item
+                    for item in memory.entries
+                    if item.get("kind") == "working_notes"
+                ),
+                None,
+            )
+            initial_rev = state.setdefault("initial_memory_revision", memory.revision if turn == 1 else 0)
+            if notes and memory.revision > initial_rev:
+                tail_notes.append(
+                    "Active working_notes (updated in this activation, rev "
+                    f"{memory.revision}): "
+                    + json.dumps(notes["notes"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+                )
         preparation_started = time.perf_counter()
-        raw_declarations = self.tools.declarations(role)
+        raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
         prepared, metrics = prepare_messages(
             messages, self.context_policy, file_validator=self._file_matches
         )
         if metrics["after_chars"] < metrics["before_chars"]:
             self.client.trace_event(call_context, "context_compacted", **metrics)
-        max_calls = role.spec.max_llm_calls
-        remaining = max_calls - turn
-        handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
+        remaining = effective_max - turn
+        handoff_turn = effective_max - 1 if effective_max >= 3 else effective_max
+        tool_turns_left = max(0, handoff_turn - turn)
+        if 0 < tool_turns_left <= 2:
+            tail_notes.append(
+                f"Prepare to hand off: {tool_turns_left} tool-enabled model call(s) remain including this call. "
+                f"Tools will be unavailable starting at call {handoff_turn}. "
+                "Stop broad exploration. Use remaining tools only for essential missing evidence, "
+                "then return the required handoff from observed results. Report uncertainties and "
+                "unfinished checks as blockers; do not invent results. Do not emit DSML to bypass unavailable tools."
+            )
+        if role.spec.name == "Tester" and tool_turns_left > 0:
+            if self.tools.workspace.test_spec is None:
+                tail_notes.append(
+                    "No test suite has been selected. Prioritize identifying the repository's native test command "
+                    "and calling run_tests(command=[...], cwd='.', env={}) while tools are available. "
+                    "run_command probes and Coder evidence do not select your test suite. "
+                    "Choose a focused suite covering the acceptance criteria before optional exploration; "
+                    "do not guess a framework or weaken assertions to obtain a pass."
+                )
+            elif tool_turns_left <= 2:
+                tail_notes.append(
+                    "A test suite is selected. Prioritize running it on any updated tests via run_tests, "
+                    "then hand off observed failures, coverage gaps and blockers. Avoid unrelated probes."
+                )
+        if role.spec.name == "Coder":
+            seconds = None if state["deadline_at"] is None else max(0, int(state["deadline_at"] - time.time()))
+            deadline_near = seconds is not None and seconds < 120
+            # Chỉ đính kèm Runtime progress khi sắp hết lượt (<= 3 lượt còn lại) hoặc sắp chạm deadline (<120s)
+            # để tránh chèn message tạm ở cuối mọi lượt làm vỡ prefix cache của Coder.
+            if remaining <= 2 or deadline_near:
+                progress = {
+                    "calls_left_including_this": remaining + 1,
+                    "max_llm_calls": effective_max,
+                    "evidence": self.tools.coder_progress(context),
+                    "code_edit_count": self.tools.workspace.code_edit_count,
+                }
+                if context.get("level") == "L3" and self.l3_coder_max_extra_calls > 0:
+                    used_extra = int(state.get("call_extensions", 0))
+                    progress["extra_calls_used"] = used_extra
+                    progress["extra_calls_available"] = max(0, self.l3_coder_max_extra_calls - used_extra)
+                if deadline_near:
+                    progress["deadline_near"] = True
+                progress_line = (
+                    "Runtime progress: "
+                    + json.dumps(progress, ensure_ascii=False, sort_keys=True)
+                    + " Hand off after adequate successful smoke checks. Expand checks or reverse an edit only for new failure, feedback or concrete risk."
+                )
+                if deadline_near:
+                    progress_line += " Deadline is near (<120s remaining): prioritize a truthful handoff and state unfinished checks."
+                tail_notes.append(progress_line)
+        if remaining <= 1:
+            tail_notes.append(
+                f"You have {remaining + 1} model call(s) left including this call. "
+                "Prioritize a truthful structured handoff. Report unfinished work and blockers."
+            )
         final_call = turn >= handoff_turn
         if final_call:
             if not state.get("output_recoveries"):
-                prepared = [
-                    *prepared,
-                    {
-                        "role": "user",
-                        "content": "Tools are unavailable on this handoff turn. Return one complete JSON object matching output_schema using observed evidence only.",
-                    },
-                ]
+                tail_notes.append(
+                    f"This {'final' if remaining == 0 else 'handoff'} call has no tools (tool_choice=none). "
+                    "Return one concise complete JSON object matching output_schema using observed evidence only; "
+                    "avoid repeated explanations and do not claim unexecuted tests passed."
+                )
             self.client.trace_event(
                 call_context,
                 "agent_final_call",
-                max_llm_calls=max_calls,
+                max_llm_calls=effective_max,
                 repair_call_reserved=remaining > 0,
             )
+        if tail_notes:
+            prepared.append({"role": "user", "content": "[Harness note]\n" + "\n".join(tail_notes)})
         declarations = raw_declarations
         if self.context_policy.enabled:
             declarations = compact_tools(declarations)
+        # Giữ nguyên `tools_schema` cả ở lượt final_call (chỉ tắt bằng tool_choice="none") để bảo toàn KV-cache.
+        effective_tools = declarations
+        effective_tool_choice = "none" if (final_call and effective_tools) else "auto"
+        model_name = self._model_name(role.spec)
         call_context["context_metrics"] = {
-            "before": request_metrics(messages, [] if final_call else raw_declarations),
-            "after": request_metrics(prepared, [] if final_call else declarations),
+            "before": request_metrics(messages, raw_declarations, model=model_name),
+            "after": request_metrics(prepared, effective_tools, model=model_name),
             "preparation_ms": round((time.perf_counter() - preparation_started) * 1000, 3),
             "policy": self.context_policy.model_dump(),
             "concise_version": CONCISE_VERSION if self.context_policy.concise_output else None,
@@ -708,7 +953,8 @@ class AgentRunner:
             completion = await self.client.complete(
                 prepared,
                 context=call_context,
-                tools=[] if final_call else declarations,
+                tools=effective_tools,
+                tool_choice=effective_tool_choice,
                 allow_empty=False,
                 model_ref=self._model_ref(role.spec),
             )
@@ -725,7 +971,7 @@ class AgentRunner:
     def _validate_contract(
         self, role_name: str, content: str, state: dict
     ) -> tuple[dict | None, tuple[str, str] | None]:
-        max_calls = self.registry.get(role_name).spec.max_llm_calls
+        max_calls = int(state.get("call_budget", self.registry.get(role_name).spec.max_llm_calls))
         handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
         try:
             model = parse_role_output(role_name, content)
@@ -779,7 +1025,7 @@ class AgentRunner:
 
     async def _decide(self, state):
         message, context = state["message"], state["call_context"]
-        max_calls = self.registry.get(context["role"]).spec.max_llm_calls
+        max_calls = int(state.get("call_budget", self.registry.get(context["role"]).spec.max_llm_calls))
         handoff_turn = max_calls - 1 if max_calls >= 3 else max_calls
         completion_error = state.pop("completion_error", None)
         if completion_error:
@@ -831,7 +1077,7 @@ class AgentRunner:
         context = state["call_context"]
         detail = self.client.trace.redact(detail)[:1200]
         self.client.trace_event(context, "output_invalid", code=code, detail=detail)
-        if state.get("output_recoveries", 0) or state["turn"] >= self.registry.get(context["role"]).spec.max_llm_calls:
+        if state.get("output_recoveries", 0) or state["turn"] >= int(state.get("call_budget", self.registry.get(context["role"]).spec.max_llm_calls)):
             self.client.trace_event(context, "output_recovery_failed", code=code)
             raise AgentExecutionError(code)
         state["output_recoveries"] = 1
@@ -958,11 +1204,43 @@ class AgentRunner:
 
     async def _observe(self, state):
         call = state["calls"][state["tool_index"]]
+        observation = state.pop("observation")
+        fn = call.get("function") if isinstance(call, dict) else None
+        if (
+            self.context_policy.enabled
+            and isinstance(fn, dict)
+            and fn.get("name") == "read_file"
+            and isinstance(observation, dict)
+            and observation.get("ok")
+        ):
+            data = observation.get("result")
+            if isinstance(data, dict) and isinstance(data.get("content"), str) and len(data["content"]) > 240:
+                try:
+                    req_args = json.loads(fn.get("arguments") or "{}")
+                except (ValueError, TypeError):
+                    req_args = {}
+                path = data.get("path") or req_args.get("path")
+                start_line = int(req_args.get("start_line") or 1)
+                end_line = req_args.get("end_line")
+                sha = hashlib.sha256(data["content"].encode("utf-8")).hexdigest()
+                if path and find_active_read_in_messages(state["messages"], path, start_line, end_line, sha):
+                    observation = {
+                        "ok": True,
+                        "result": {
+                            "path": path,
+                            "start_line": start_line,
+                            **({"end_line": end_line} if end_line is not None else {}),
+                            "unchanged": True,
+                            "already_in_context": True,
+                            "sha256": sha,
+                            "note": "File content is unchanged and already present in an earlier message above.",
+                        },
+                    }
         state["messages"].append(
             {
                 "role": "tool",
                 "tool_call_id": call["id"],
-                "content": json.dumps(state.pop("observation"), ensure_ascii=False),
+                "content": json.dumps(observation, ensure_ascii=False, sort_keys=True),
             }
         )
         state["tool_index"] += 1
@@ -1030,27 +1308,6 @@ class AgentRunner:
                     ],
                 },
             )
-        if name == "Environment":
-            environment = self.tools.workspace.environment
-            verified = environment.ready and environment.revision > environment_revision
-            if output["status"] == "ready" and not verified:
-                output = {
-                    "status": "blocked",
-                    "summary": "No successful environment verification in this role invocation",
-                    "blocking_issues": [
-                        "Call configure_environment successfully before reporting ready."
-                    ],
-                }
-            return RoleHandoff(
-                output,
-                {
-                    "verified": verified,
-                    "configuration": deepcopy(environment.configuration),
-                    "verification": deepcopy(environment.verification),
-                    "smoke_report": deepcopy(environment.smoke_report),
-                    "observation_ref": getattr(environment, "observation_ref", None),
-                },
-            )
         if name == "Tester":
             last = state.get("last_test_run")
             fresh = (
@@ -1093,7 +1350,7 @@ class AgentRunner:
             runtime.update(
                 {
                     key: observed[key]
-                    for key in ("skipped", "expected_failures")
+                    for key in ("skipped", "expected_failures", "report_mode")
                     if key in observed
                 }
             )

@@ -178,10 +178,15 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertNotIn("requirement", request)
                 if role in {"Coder", "Tester", "Reviewer"}:
-                    self.assertEqual(request["artifacts"]["spec"], output["spec"])
+                    spec = request["artifacts"]["spec"]
+                    self.assertEqual(spec["code_context"], output["spec"]["code_context"])
+                    if role == "Reviewer":
+                        self.assertEqual(spec, output["spec"])
                     self.assertEqual(request["artifacts"]["ac_catalog"], output["ac_catalog"])
                 if role == "Tester":
-                    self.assertEqual(request["artifacts"]["plan"], {"interface_contracts": {}})
+                    self.assertEqual(request["artifacts"]["plan"], {
+                        "interface_contracts": output["plan"]["interface_contracts"],
+                    })
                     self.assertNotIn("patch", request["artifacts"])
                     self.assertEqual(request["incoming_message"]["patch_ref"], "artifacts.patch_context")
                     self.assertEqual(request["repository_changes"], [{"path": "app.py", "deleted": False}])
@@ -249,16 +254,11 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coders[0]["incoming_message"]["from"], "Planner")
         self.assertEqual(coders[1]["incoming_message"]["from"], "Tester")
         self.assertEqual(coders[1]["artifacts"]["test_report"]["failed"], 1)
-        for role, request in agents.calls:
-            if role in {"Analyst", "Planner", "Coder", "Tester"}:
-                self.assertEqual(request["environment_report"], output["environment_report"])
-            if role == "Environment":
-                self.assertIsNone(request["environment_report"])
         self.assertEqual([role for role, _ in agents.calls].count("Environment"), 0)
         self.assertEqual(output["rounds_completed"], 2)
         self.assertEqual(output["result"]["verdict"], "PASS")
 
-    async def test_always_fail_stops_at_cap_and_overrules_false_review_pass(self):
+    async def test_review_approval_at_cap_passes_even_when_tests_fail(self):
         agents = FakeAgents(pass_on_round=100)
         output = await self.run_graph(agents, make_state(rounds=3))
         roles = [role for role, _ in agents.calls]
@@ -290,6 +290,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                 output = await self.run_graph(agents, make_state(rounds=1))
                 self.assertEqual(output["verdict"], "REJECT")
                 self.assertFalse(output["tests_passed"])
+                self.assertEqual(output["stop_reason"], "max_rounds_reached")
 
         # Passing real run_tests wins even if Tester omits covered_ac_ids or records notes.
         agents_ok = FakeAgents(overrides={
@@ -478,18 +479,42 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         return await graph.ainvoke(state, {"recursion_limit": 6 * rounds + 16})
 
     @staticmethod
-    def reject_until(round_number):
+    def reject_until(round_number, *, comments=None, blocking_issues=None):
         def override(output, request):
             rejected = request["round"] < round_number
             return {
                 **output,
                 "decision": "request_changes" if rejected else "approve",
-                "comments": [{"severity": "blocker", "message": "Handle None too"}] if rejected else [],
+                "comments": (comments if comments is not None else [{"severity": "blocker", "message": "Handle None too"}]) if rejected else [],
             }
         return override
 
-    async def test_reviewer_rejection_sends_feedback_back_to_planner(self):
-        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2)})
+    async def test_reviewer_local_code_rejection_sends_feedback_directly_to_coder(self):
+        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
+            "file": "app/controller.py", "line": 42,
+            "severity": "blocker", "message": "Check ADMIN role before validating request body",
+        }])})
+        output = await self.run_loop(agents)
+        self.assertEqual([role for role, _ in agents.calls], [
+            "Analyst", "Planner", "Coder", "Tester", "Reviewer",
+            "Coder", "Tester", "Reviewer",
+        ])
+        second_coder = [request for role, request in agents.calls if role == "Coder"][1]
+        self.assertEqual(second_coder["incoming_message"]["from"], "Reviewer")
+        self.assertEqual(second_coder["artifacts"]["review_report"]["verdict"], "REJECT")
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["rounds_completed"], 2)
+        self.assertEqual(output["result"]["topology"], "chain_review_loop")
+        sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
+        self.assertEqual([(e["target"], e["topology"]) for e in sent], [("coder", "chain_review_loop")])
+        self.assertEqual(sent[0]["routing_reason"], "local_code_fix")
+        self.assertIsNone(output["review_feedback"])
+
+    async def test_reviewer_architecture_rejection_sends_feedback_back_to_planner(self):
+        agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
+            "file": None, "line": None,
+            "severity": "blocker", "message": "Files placed in wrong module boundary; replan file layout",
+        }])})
         output = await self.run_loop(agents)
         self.assertEqual([role for role, _ in agents.calls], [
             "Analyst", "Planner", "Coder", "Tester", "Reviewer",
@@ -502,24 +527,26 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_coder["incoming_message"]["from"], "Planner")
         self.assertEqual(output["verdict"], "PASS")
         self.assertEqual(output["rounds_completed"], 2)
-        self.assertEqual(output["result"]["topology"], "chain_review_loop")
         sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
         self.assertEqual([(e["target"], e["topology"]) for e in sent], [("planner", "chain_review_loop")])
+        self.assertTrue(sent[0]["routing_reason"].startswith("replan_signal:"))
         self.assertIsNone(output["review_feedback"])
 
-    async def test_loop_is_bounded_by_max_rounds(self):
+    async def test_review_feedback_budget_resets_coder_round_cap(self):
         agents = FakeAgents(verdict="REJECT")
-        output = await self.run_loop(agents, rounds=2)
+        output = await self.run_loop(agents, rounds=2, review_rounds=2)
         roles = [role for role, _ in agents.calls]
-        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (2, 2, 2))
+        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 3, 3))
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
+        self.assertEqual(output["rounds_completed"], 3)
+        self.assertEqual(output["review_rounds"], 2)
 
     async def test_review_feedback_rounds_have_their_own_cap(self):
         agents = FakeAgents(verdict="REJECT")
         output = await self.run_loop(agents, rounds=4, review_rounds=1)
         roles = [role for role, _ in agents.calls]
-        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (2, 2, 2))
+        self.assertEqual((roles.count("Planner"), roles.count("Coder"), roles.count("Reviewer")), (1, 2, 2))
         self.assertEqual(output["review_rounds"], 1)
         sent = [e for e in output["events"] if e["event"] == "review_feedback_sent"]
         self.assertEqual([(e["review_round"], e["max_review_rounds"]) for e in sent], [(1, 1)])
@@ -538,6 +565,31 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         roles = [role for role, _ in agents.calls]
         self.assertEqual(roles.count("Reviewer"), 1)
         self.assertEqual(output["stop_reason"], "max_rounds_reached")
+
+    async def test_test_side_failure_loops_to_coder_when_reviewer_requests_changes(self):
+        tester_calls = {"n": 0}
+
+        def harness_then_pass(output, request):
+            tester_calls["n"] += 1
+            if tester_calls["n"] == 1:
+                return {**output, "status": "failed", "failed": 1, "failure_scope": "test_harness",
+                        "notes": ["PostgreSQL rejected JVM timezone"]}
+            return {**output, "status": "passed", "failed": 0, "failure_scope": "none", "notes": []}
+
+        agents = FakeAgents(overrides={
+            "Tester": harness_then_pass,
+            "Reviewer": self.reject_until(2, comments=[{
+                "file": "backend/pom.xml", "line": None,
+                "severity": "blocker", "message": "Set -Duser.timezone=UTC in surefire argLine",
+            }]),
+        })
+        output = await self.run_loop(agents, rounds=2, review_rounds=2)
+        self.assertEqual([role for role, _ in agents.calls], [
+            "Analyst", "Planner", "Coder", "Tester", "Reviewer",
+            "Coder", "Tester", "Reviewer",
+        ])
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["stop_reason"], "tests_and_review_passed")
 
     async def test_plain_chain_never_loops_back_from_reviewer(self):
         agents = FakeAgents(verdict="REJECT")

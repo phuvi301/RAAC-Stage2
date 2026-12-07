@@ -46,7 +46,7 @@ def test_live_status_tokens_and_incremental_reading(tmp_path):
     nodes = {n["id"]: n for n in snap["nodes"]}
     assert nodes["planner"]["calls"] == 1 and nodes["planner"]["status"] == "done"
     assert snap["status"] == "completed" and snap["stop_reason"] == "tests_and_review_passed"
-    assert snap["totals"] == {"prompt_tokens": 140, "completion_tokens": 7, "calls": 2}
+    assert snap["totals"] == {"prompt_tokens": 140, "completion_tokens": 7, "cached_tokens": 0, "calls": 2}
     assert snap["sequence"] == ["analyst", "planner"]
 
 

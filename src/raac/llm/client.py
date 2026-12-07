@@ -176,6 +176,7 @@ class LLMClient:
         *,
         context: dict,
         tools: list[dict] | None = None,
+        tool_choice: str = "auto",
         allow_empty: bool = False,
         model_ref: str = "default",
         model_kind: ModelKind | None = None,
@@ -185,6 +186,7 @@ class LLMClient:
             messages,
             context=context,
             tools=tools,
+            tool_choice=tool_choice,
             allow_empty=allow_empty,
             model_ref=model_ref,
         )

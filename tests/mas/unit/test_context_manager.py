@@ -1,319 +1,211 @@
-"""Context reduction preserves task contracts, tool errors and protocol pairs."""
+"""Unit tests for Compact Context v2: Append-only below threshold + Batch Observation Masking + read_file dedup."""
 
-from copy import deepcopy
-import json
 import hashlib
-import unittest
+import json
+
+import pytest
+from test_lifecycle_loop import make_runner, tool
 
 from raac.harness.layer2_core.context_manager import (
-    RoleContextPolicy, compact_request, compact_schema, prepare_messages, trim_checkpoint_receipts,
+    RoleContextPolicy,
+    compact_request,
+    compact_schema,
+    compact_tools,
+    find_active_read_in_messages,
+    mask_old_observations,
+    prepare_messages,
 )
 
 
-def exchange(name, args, observation, identifier="call-1"):
-    return [{"role": "assistant", "content": None, "tool_calls": [
-        {"id": identifier, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]},
-        {"role": "tool", "tool_call_id": identifier, "content": json.dumps(observation)}]
+def exchange(name, args, observation, call_id="c1"):
+    return [
+        {
+            "role": "assistant",
+            "content": f"calling {name}",
+            "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": call_id, "content": json.dumps(observation)},
+    ]
 
 
-class RoleContextTests(unittest.TestCase):
-    def setUp(self):
-        self.base = [{"role": "system", "content": "Role instructions"},
-                     {"role": "user", "content": json.dumps({"requirement": "Keep every AC", "artifacts": {"patch_hash": "sha"}})}]
-        self.policy = RoleContextPolicy()
-
-    def test_only_identical_handoff_fields_become_references(self):
-        spec = {"acceptance_criteria": [{"id": "AC1", "description": "Preserve exact contract"}]}
-        request = {"requirement": "Full user request", "artifacts": {"spec": spec, "patch": "actual diff", "patch_hash": "sha"},
-                   "incoming_message": {"from": "Coder", "content": spec, "patch": "actual diff", "patch_hash": "sha", "other": "retain me"}}
-        original = deepcopy(request)
-        reduced = compact_request(request)
-        self.assertEqual(reduced["artifacts"], request["artifacts"])
-        self.assertEqual(reduced["requirement"], request["requirement"])
-        self.assertEqual(reduced["incoming_message"]["content_ref"], "artifacts.spec")
-        self.assertEqual(reduced["incoming_message"]["patch_ref"], "artifacts.patch")
-        self.assertEqual(reduced["incoming_message"]["other"], "retain me")
-        self.assertEqual(request, original)
-        analyst = compact_request({"requirement": "Full task", "incoming_message": {"from": "caller", "requirement": "Full task"}})
-        self.assertEqual(analyst["incoming_message"]["requirement_ref"], "requirement")
-
-    def test_hydrator_and_compaction_preserve_the_supplied_role_view(self):
-        from pathlib import Path
-        from raac.registry.loader import load_registry
-        from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
-        registry = load_registry(Path(__file__).resolve().parents[3] / "registry")
-        request = {"requirement": "Caller-selected raw text", "artifacts": {
-            "plan": {"steps": [{"id": 1, "description": "Caller-selected implementation detail"}]},
-            "patch": "Caller-selected full diff" * 200},
-            "repository_changes": [{"path": "app.py", "deleted": False}]}
-        original = deepcopy(request)
-        for recipient in ("Analyst", "Planner", "Coder", "Tester", "Reviewer"):
-            for enabled in (True, False):
-                with self.subTest(role=recipient, compact=enabled):
-                    payload = json.loads(hydrate_messages(registry.get(recipient), request, compact=enabled)[1]["content"])
-                    self.assertEqual(payload, request)
-        self.assertEqual(compact_request(request), request)
-        self.assertEqual(request, original)
-
-    def test_schema_removes_annotations_but_keeps_title_property_and_constraints(self):
-        schema = {"title": "Work", "type": "object", "properties": {
-            "title": {"title": "Title", "type": "string", "minLength": 1},
-            "settings": {"type": "object", "default": {"title": "user data"}}},
-            "required": ["title"], "additionalProperties": False}
-        result = compact_schema(schema)
-        self.assertNotIn("title", result)
-        self.assertIn("title", result["properties"])
-        self.assertEqual(result["properties"]["title"]["minLength"], 1)
-        self.assertEqual(result["properties"]["settings"]["default"], {"title": "user data"})
-        self.assertEqual(result["required"], ["title"])
+def test_append_only_below_threshold_preserves_prefix_byte_for_byte():
+    base = [
+        {"role": "system", "content": "System rules"},
+        {"role": "user", "content": json.dumps({"task": "demo"})},
+    ]
+    msgs = base + exchange(
+        "read_file",
+        {"path": "a.py"},
+        {"ok": True, "result": {"path": "a.py", "content": "line\n" * 200, "total_lines": 200}},
+        "c1",
+    )
+    policy = RoleContextPolicy(enabled=True, trigger_chars=50000, recent_tool_turns=1)
+    prepared, metrics = prepare_messages(msgs, policy)
+    assert metrics["compacted_turns"] == 0
+    assert prepared == msgs
 
 
-    def test_write_receipt_does_not_repeat_code_or_claim_failed_write_succeeded(self):
-        code = "unique_source_marker\n" * 800
-        messages = self.base + exchange("edit_file", {"path": "src/app.py", "content": code},
-                                        {"ok": False, "error_kind": "PermissionError", "error": "denied"})
-        original = deepcopy(messages)
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0))
-        serialized = json.dumps(prepared)
-        self.assertNotIn("unique_source_marker", serialized)
-        self.assertIn("PermissionError", serialized)
-        self.assertIn("src/app.py", serialized)
-        self.assertIn("content_sha256", serialized)
-        self.assertLess(metrics["after_chars"], metrics["before_chars"] // 3)
-        self.assertEqual(prepared[:2], self.base)
-        self.assertEqual(messages, original)
-
-    def test_old_reads_are_shortened_and_recent_protocol_pairs_stay_complete(self):
-        messages = self.base + exchange("read_file", {"path": "old.py"},
-            {"ok": True, "result": {"path": "old.py", "content": "old content\n" * 2000}}, "old")
-        messages += exchange("read_file", {"path": "current.py"},
-            {"ok": True, "result": {"path": "current.py", "content": "needed current code"}}, "new")
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
-        self.assertEqual(prepared[:2], self.base)
-        self.assertIn("Context shortened", json.dumps(prepared))
-        self.assertEqual(prepared[-2]["tool_calls"][0]["id"], "new")
-        self.assertEqual(prepared[-1]["tool_call_id"], "new")
-        self.assertIn("needed current code", json.dumps(prepared))
-        self.assertIn("content_ref", prepared[-1]["content"])
-        self.assertGreater(metrics["compacted_turns"], 0)
-
-    def test_execution_report_copy_is_removed_but_failure_details_remain(self):
-        observation = {"ok": True, "result": {"status": "failed", "tests_run": 3, "failed": 1,
-            "test_cases": ["case.a", "case.b", "case.c"], "summary": "AssertionError: expected 5, got 4",
-            "execution": {"mode": "local", "exit_code": 1, "stdout": "duplicate report\n" * 1000, "stderr": ""}}}
-        messages = self.base + exchange("run_tests", {"command": ["python", "-m", "unittest"]}, observation)
-        prepared, _ = prepare_messages(messages, self.policy)
-        report = json.loads(prepared[-1]["content"])["result"]
-        self.assertEqual(report["status"], "failed")
-        self.assertEqual(report["failed"], 1)
-        self.assertEqual(report["tests_run"], 3)
-        self.assertEqual(report["summary"], observation["result"]["summary"])
-        self.assertNotIn("stdout", report["execution"])
-        self.assertEqual(report["execution"]["exit_code"], 1)
-        self.assertIn("stdout", observation["result"]["execution"])
-
-    def test_disabled_and_incomplete_protocol_preserve_input(self):
-        messages = self.base + exchange("edit_file", {"path": "x.py", "content": "x" * 10000}, {"ok": True})
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(enabled=False))
-        self.assertEqual(prepared, messages)
-        incomplete = messages[:-1]
-        self.assertEqual(prepare_messages(incomplete, self.policy)[0], incomplete)
-
-    def test_recent_file_content_is_marked_when_larger_than_the_limit(self):
-        messages = self.base + exchange("read_file", {"path": "large.py"},
-            {"ok": True, "result": {"path": "large.py", "content": "start\n" + "x" * 30000 + "\nend", "total_lines": 3}})
-        prepared, _ = prepare_messages(messages, self.policy)
-        result = json.loads(prepared[-1]["content"])["result"]
-        self.assertTrue(result["context_shortened"])
-        self.assertLessEqual(len(result["content"]), self.policy.max_tool_output_chars)
-        self.assertTrue(result["content"].startswith("start"))
-        self.assertTrue(result["content"].endswith("end"))
-
-    def test_context_has_no_memory_between_role_calls(self):
-        prior = self.base + exchange("edit_file", {"path": "old.py", "content": "x" * 10000}, {"ok": True})
-        prepare_messages(prior, self.policy)
-        next_role = [{"role": "system", "content": "Next role"}, {"role": "user", "content": "New task"}]
-        self.assertEqual(prepare_messages(next_role, self.policy)[0], next_role)
-
-    def test_latest_file_version_is_present_once_even_after_repeated_reads(self):
-        old = "old_source_marker\n" * 100
-        new = "current_source_marker\n" * 100
-        messages = self.base + exchange("edit_file", {"path": "app.py", "content": old},
-            {"ok": True, "result": {"path": "app.py"}}, "write-old")
-        messages += exchange("edit_file", {"path": "app.py", "content": new},
-            {"ok": True, "result": {"path": "app.py"}}, "write-new")
-        for index in range(3):
-            messages += exchange("read_file", {"path": "app.py"},
-                {"ok": True, "result": {"path": "app.py", "content": new, "truncated": False}}, f"read-{index}")
-        prepared, _ = prepare_messages(messages, self.policy)
-        text = json.dumps(prepared)
-        self.assertNotIn("old_source_marker", text)
-        self.assertEqual(text.count("current_source_marker"), 100)
-        self.assertIn("role_file_context", text)
-
-    def test_changed_file_is_not_pinned_when_disk_validator_rejects_its_hash(self):
-        messages = self.base + exchange("edit_file", {"path": "app.py", "content": "cached code\n" * 200},
-            {"ok": True, "result": {"path": "app.py"}})
-        seen = []
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0),
-            file_validator=lambda path, digest: seen.append((path, digest)) or False)
-        self.assertEqual(seen[0][0], "app.py")
-        self.assertNotIn("role_file_context", json.dumps(prepared))
-        self.assertNotIn("cached code", json.dumps(prepared))
-
-    def test_langchain_trims_whole_receipts_to_budget_and_keeps_latest_failure(self):
-        failure = {"tool": "run_tests", "observation": {
-            "ok": True, "result": {"failed": 1, "summary": "AssertionError: unresolved AC1"}}}
-        receipts = [{"tool": "read_file", "observation": "old source " * 100}, failure]
-        receipts += [{"tool": "run_command", "observation": f"recent-{i} " + "x" * 160} for i in range(10)]
-        original = deepcopy(receipts)
-        kept, metrics = trim_checkpoint_receipts(receipts, 256)
-        self.assertIn(failure, kept)
-        self.assertEqual(kept[-1], receipts[-1])
-        self.assertNotIn(receipts[0], kept)
-        self.assertLessEqual(metrics["checkpoint_estimated_tokens"], 256)
-        self.assertGreater(metrics["checkpoint_receipts_dropped"], 0)
-        self.assertEqual(metrics["history_backend"], "langchain_core")
-        self.assertFalse(metrics["checkpoint_protected_over_budget"])
-        self.assertEqual(receipts, original)
-
-    def test_latest_test_outcome_is_bounded_without_losing_failure(self):
-        older = {"tool": "run_tests", "observation": {"summary": "old passing report"}}
-        latest = {"tool": "run_tests", "observation": {"failed": 1, "summary": "failure " * 300}}
-        kept, metrics = trim_checkpoint_receipts([older, latest], 256)
-        self.assertEqual(kept[-1]["observation"]["result"]["failed"], 1)
-        self.assertIn("failure", kept[-1]["observation"]["result"]["summary"])
-        self.assertFalse(metrics["checkpoint_protected_over_budget"])
-        self.assertLessEqual(metrics["checkpoint_estimated_tokens"], 256)
-        self.assertEqual(latest["observation"]["summary"], "failure " * 300)
-        self.assertEqual(trim_checkpoint_receipts([], 256)[0], [])
-
-    def test_history_budget_preserves_requirement_and_recent_tool_protocol(self):
-        messages = deepcopy(self.base)
-        for index in range(15):
-            messages += exchange("run_command", {"command": ["python", "--version"]},
-                {"ok": True, "result": {"stdout": f"output-{index} " + "x" * 1000}}, str(index))
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(max_checkpoint_tokens=256))
-        self.assertEqual(prepared[:2], self.base)
-        self.assertEqual(prepared[-2:][0]["tool_calls"][0]["id"], "14")
-        self.assertEqual(prepared[-1]["tool_call_id"], "14")
-        checkpoint = json.loads(prepared[2]["content"])
-        self.assertGreater(checkpoint["older_receipts_omitted"], 0)
-        self.assertEqual(checkpoint["older_receipts_omitted"], metrics["checkpoint_receipts_dropped"])
-        self.assertLessEqual(metrics["checkpoint_estimated_tokens"], 256)
-
-    def test_explicit_read_range_covering_whole_file_is_cached_once(self):
-        source = "".join(f"unique_line_{i}\n" for i in range(167))
-        messages = self.base + exchange("read_file", {"path": "app.py", "start_line": 1, "end_line": 500},
-            {"ok": True, "result": {"path": "app.py", "content": source,
-                                    "total_lines": 167, "truncated": False}}, "full")
-        messages += exchange("read_file", {"path": "app.py", "start_line": 1, "end_line": 2},
-            {"ok": True, "result": {"path": "app.py", "content": "unique_line_0\nunique_line_1\n",
-                                    "total_lines": 167, "truncated": False}}, "partial")
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1),
-                                       file_validator=lambda path, digest: True)
-        cache = json.loads(prepared[2]["content"])["role_file_context"]
-        self.assertEqual(cache[0]["content"], source)
-        self.assertEqual(json.dumps(prepared).count("unique_line_0"), 1)
-        self.assertNotIn("content", json.loads(prepared[-1]["content"])["result"])
-
-    def test_partial_read_is_never_treated_as_complete_file(self):
-        messages = self.base + exchange("read_file", {"path": "app.py", "start_line": 1, "end_line": 2},
-            {"ok": True, "result": {"path": "app.py", "content": "line1\nline2\n",
-                                    "total_lines": 3, "truncated": False}})
-        prepared, _ = prepare_messages(messages, self.policy)
-        self.assertNotIn("role_file_context", json.dumps(prepared))
-        self.assertEqual(json.loads(prepared[-1]["content"])["result"]["content"], "line1\nline2\n")
-
-    def test_batch_read_pins_full_files_once_and_preserves_native_parent_pair(self):
-        reads = [{"path": "a.py"}, {"path": "b.py"}]
-        results = [{"index": index + 1, "request": request, "observation": {"ok": True, "result": {
-            "path": request["path"], "content": marker * 100, "total_lines": 100, "truncated": False}}}
-            for index, (request, marker) in enumerate(zip(reads, ("source_a\n", "source_b\n")))]
-        messages = self.base + exchange("list_files", {}, {"ok": True, "result": {"files": ["a.py", "b.py"]}}, "ls")
-        messages += exchange("read_files", {"files": reads}, {"ok": True, "result": {"results": results}}, "batch")
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
-        rendered = json.dumps(prepared)
-        self.assertEqual(rendered.count("source_a"), 100)
-        self.assertEqual(rendered.count("source_b"), 100)
-        self.assertEqual(prepared[-1]["tool_call_id"], "batch")
-        observations = json.loads(prepared[-1]["content"])["result"]["results"]
-        self.assertTrue(all("content_ref" in item["observation"]["result"] for item in observations))
-
-    def test_exact_edit_updates_cached_source_without_another_read(self):
-        before = "old_marker\n" + "unchanged\n" * 100
-        after = before.replace("old_marker", "new_marker")
-        messages = self.base + exchange("edit_file", {"path": "a.py", "content": before},
-            {"ok": True, "result": {"path": "a.py"}}, "write")
-        messages += exchange("replace_text", {"path": "a.py", "old_text": "old_marker", "new_text": "new_marker"},
-            {"ok": True, "result": {"path": "a.py", "before_sha256": hashlib.sha256(before.encode()).hexdigest(),
-                                    "sha256": hashlib.sha256(after.encode()).hexdigest()}}, "replace")
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=0))
-        rendered = json.dumps(prepared)
-        self.assertNotIn("old_marker", rendered)
-        self.assertEqual(rendered.count("new_marker"), 1)
-        self.assertIn(after, json.loads(prepared[2]["content"])["role_file_context"][0]["content"])
-
-    def test_batch_command_payloads_are_shortened_but_failure_and_exit_code_remain(self):
-        commands = [{"command": ["python", "-c", "long-script\n" * 1000]}]
-        observed = {"ok": True, "result": {"results": [{"request": commands[0], "observation": {
-            "ok": True, "result": {"status": "completed", "exit_code": 3, "stdout": "output\n" * 5000,
-                                    "stderr": "AssertionError: AC1"}}}], "failed": 1}}
-        messages = self.base + exchange("run_commands", {"commands": commands}, observed)
-        messages += exchange("list_files", {}, {"ok": True, "result": {"files": []}}, "recent")
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1))
-        serialized = json.dumps(prepared)
-        self.assertIn("AssertionError: AC1", serialized)
-        self.assertIn('"exit_code":3', serialized.replace(" ", "").replace('\\"', '"'))
-        self.assertLess(metrics["after_chars"], metrics["before_chars"] // 3)
-
-    def test_prefix_append_only_for_recent_turns_keeps_edits_visible(self):
-        self.assertEqual(self.policy.recent_tool_turns, 3)
-        turns = [
-            exchange("read_file", {"path": "app.py"}, {"ok": True, "result": {"path": "app.py", "content": "old_line\n", "total_lines": 1, "truncated": False}}, "t1"),
-            exchange("edit_file", {"path": "app.py", "content": "edit_payload_marker\n" * 20}, {"ok": True, "result": {"path": "app.py"}}, "t2"),
-            exchange("replace_text", {"path": "app.py", "old_text": "edit_payload_marker", "new_text": "replaced_marker"}, {"ok": True, "result": {"path": "app.py"}}, "t3"),
+def test_threshold_masks_old_tool_observations_and_write_payloads_while_preserving_protocol_and_continuation():
+    base = [
+        {"role": "system", "content": "System rules"},
+        {"role": "user", "content": json.dumps({"task": "demo"})},
+    ]
+    big_file = "code_line = 1\n" * 400
+    big_cmd = "stdout line\n" * 400
+    msgs = (
+        base
+        + exchange(
+            "read_file",
+            {"path": "old.py", "start_line": 1, "end_line": 400},
+            {"ok": True, "result": {"path": "old.py", "content": big_file, "total_lines": 400}},
+            "c1",
+        )
+        + exchange(
+            "edit_file",
+            {"path": "old.py", "content": big_file},
+            {"ok": True, "result": {"path": "old.py", "sha256": "abc"}},
+            "c2",
+        )
+        + exchange(
+            "run_command",
+            {"command": ["pytest", "-q"]},
+            {"ok": True, "result": {"status": "completed", "exit_code": 0, "stdout": big_cmd, "observation_ref": "ref-1"}},
+            "c3",
+        )
+        # Coder session continuation boundary (assistant handoff + user feedback) MUST be preserved!
+        + [
+            {"role": "assistant", "content": "STEP S1 | done | finished round 1"},
+            {"role": "user", "content": json.dumps({"session_continuation": "round 2", "test_report": {"failed": 1}})},
         ]
-        messages = deepcopy(self.base)
-        prev_prepared = None
-        for turn in turns:
-            messages += turn
-            prepared, metrics = prepare_messages(messages, self.policy)
-            self.assertEqual(metrics["compacted_turns"], 0)
-            self.assertEqual(prepared, messages)
-            if prev_prepared is not None:
-                self.assertEqual(prepared[:len(prev_prepared)], prev_prepared)
-            prev_prepared = prepared
-        rendered = json.dumps(prev_prepared)
-        self.assertNotIn("role_file_context", rendered)
-        self.assertNotIn("context_checkpoint", rendered)
-        self.assertIn("edit_payload_marker", rendered)
-        self.assertIn("replaced_marker", rendered)
+        + exchange(
+            "read_file",
+            {"path": "recent.py"},
+            {"ok": True, "result": {"path": "recent.py", "content": "recent_code = 2\n" * 100, "total_lines": 100}},
+            "c4",
+        )
+    )
+    policy = RoleContextPolicy(enabled=True, trigger_chars=2000, recent_tool_turns=1)
+    masked, metrics = mask_old_observations(msgs, policy)
 
-    def test_turn_four_compacts_turn_one_while_keeping_turns_two_to_four_native(self):
-        messages = deepcopy(self.base)
-        messages += exchange("read_file", {"path": "old.py"}, {"ok": True, "result": {"path": "old.py", "content": "old\n", "total_lines": 1, "truncated": False}}, "t1")
-        messages += exchange("edit_file", {"path": "app.py", "content": "kept_recent_edit\n"}, {"ok": True, "result": {"path": "app.py"}}, "t2")
-        messages += exchange("replace_text", {"path": "app.py", "old_text": "kept_recent_edit", "new_text": "kept_recent_replace"}, {"ok": True, "result": {"path": "app.py"}}, "t3")
-        messages += exchange("list_files", {}, {"ok": True, "result": {"files": ["app.py"]}}, "t4")
-        prepared, metrics = prepare_messages(messages, self.policy)
-        self.assertEqual(metrics["compacted_turns"], 1)
-        rendered = json.dumps(prepared)
-        self.assertIn("context_checkpoint", rendered)
-        # Turns 2..4 remain native assistant/tool messages (6 messages at the tail)
-        self.assertEqual([m.get("role") for m in prepared[-6:]], ["assistant", "tool", "assistant", "tool", "assistant", "tool"])
-        self.assertEqual([m["tool_calls"][0]["id"] for m in prepared[-6::2]], ["t2", "t3", "t4"])
-        self.assertIn("kept_recent_edit", json.dumps(prepared[-6]))
-        self.assertIn("kept_recent_replace", json.dumps(prepared[-4]))
+    assert metrics["after_chars"] < metrics["before_chars"]
+    assert metrics["compacted_turns"] == 3
+    assert metrics["masked_tool_messages"] == 2
+    # Roles & structure preserved 100% (no role_file_context, no context_checkpoint user blobs)
+    assert [m["role"] for m in masked] == [m["role"] for m in msgs]
+    assert "role_file_context" not in json.dumps(masked)
+    assert "context_checkpoint" not in json.dumps(masked)
 
-    def test_split_zero_only_compacts_oversized_tool_output(self):
-        messages = self.base + exchange("read_file", {"path": "small.py"}, {"ok": True, "result": {"path": "small.py", "content": "small"}}, "t1")
-        messages += exchange("read_file", {"path": "big.py"}, {"ok": True, "result": {"path": "big.py", "content": "x" * 15000}}, "t2")
-        prepared, metrics = prepare_messages(messages, self.policy)
-        self.assertEqual(metrics["compacted_turns"], 0)
-        self.assertEqual(prepared[:4], messages[:4])
-        self.assertEqual(prepared[4], messages[4])
-        compacted_result = json.loads(prepared[5]["content"])["result"]
-        self.assertTrue(compacted_result["context_shortened"])
-        self.assertLessEqual(len(compacted_result["content"]), self.policy.max_tool_output_chars)
-        self.assertLess(len(prepared[5]["content"]), len(messages[5]["content"]))
+    # Old read_file masked with recoverable placeholder
+    obs1 = json.loads(masked[3]["content"])
+    assert obs1["masked"] is True
+    assert obs1["result"]["path"] == "old.py"
+    assert obs1["result"]["sha256"] == hashlib.sha256(big_file.encode()).hexdigest()
+
+    # Old edit_file write payload stripped in assistant tool_calls
+    edit_args = json.loads(masked[4]["tool_calls"][0]["function"]["arguments"])
+    assert "content" not in edit_args and edit_args["content_chars"] == len(big_file)
+
+    # Old run_command masked but keeps observation_ref
+    obs3 = json.loads(masked[7]["content"])
+    assert obs3["masked"] is True and obs3["result"]["observation_ref"] == "ref-1"
+
+    # Session continuation handoff + feedback preserved verbatim
+    assert masked[8]["content"] == "STEP S1 | done | finished round 1"
+    assert json.loads(masked[9]["content"])["test_report"] == {"failed": 1}
+
+    # Recent turn (c4) preserved in full
+    obs4 = json.loads(masked[11]["content"])
+    assert "masked" not in obs4 and "recent_code = 2" in obs4["result"]["content"]
+
+    # Idempotent: masking again does not mutate anything
+    again, again_metrics = mask_old_observations(masked, policy)
+    assert again == masked and again_metrics["compacted_turns"] == 0
+
+
+def test_find_active_read_respects_masked_state():
+    content = "hello world\n" * 40
+    sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    base = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+    msgs = base + exchange(
+        "read_file",
+        {"path": "a.py", "start_line": 1},
+        {"ok": True, "result": {"path": "a.py", "content": content, "total_lines": 40}},
+        "r1",
+    )
+    assert find_active_read_in_messages(msgs, "a.py", 1, None, sha) is True
+    assert find_active_read_in_messages(msgs, "a.py", 1, None, "different-sha") is False
+    # After masking, the file is no longer active -> re-reading must return full content again
+    masked, _ = mask_old_observations(msgs, RoleContextPolicy(enabled=True, trigger_chars=100, recent_tool_turns=0))
+    assert find_active_read_in_messages(masked, "a.py", 1, None, sha) is False
+
+
+@pytest.mark.asyncio
+async def test_agent_deduplicates_unchanged_read_file_and_commits_batch_masking_statefully(tmp_path):
+    big_source = "VALUE = 1\n" * 60
+    (tmp_path / "seed.txt").write_text("ok", encoding="utf-8")
+    replies = [
+        {"tool_calls": [tool("read_file", {"path": "value.py"}, identifier="r1")]},
+        # Re-read the exact same unchanged file while r1 is still in context -> should be deduplicated
+        {"tool_calls": [tool("read_file", {"path": "value.py"}, identifier="r2")]},
+        {"content": json.dumps({"summary": "finished", "blockers": []})},
+    ]
+    runner, client, seen = make_runner(tmp_path, replies)
+    (runner.tools.workspace.root / "value.py").write_text(big_source, encoding="utf-8")
+    runner.context_policy = RoleContextPolicy(enabled=True, trigger_chars=60000, recent_tool_turns=4)
+    try:
+        await runner("Coder", {
+            "run_id": "run-dedup", "task_id": "T1", "work_id": "T1", "scope": "task", "level": "L3",
+            "round": 1, "max_rounds": 2, "baseline_ref": "base", "requirement": "Demo",
+            "incoming_message": {"from": "Planner", "content": "plan"},
+            "artifacts": {"spec": {}, "plan": {}, "ac_catalog": {}}, "output_format": "json",
+        })
+        assert len(seen) == 3
+        # Turn 2 saw full content from r1
+        t2_tool1 = json.loads(seen[1]["messages"][3]["content"])
+        assert t2_tool1["result"]["content"] == big_source
+        # Turn 3 has byte-identical prefix from Turn 2 (KV-cache preserved!) and r2 is deduplicated
+        assert seen[2]["messages"][:4] == seen[1]["messages"][:4]
+        t3_tool2 = json.loads(seen[2]["messages"][5]["content"])
+        assert t3_tool2["result"]["unchanged"] is True
+        assert t3_tool2["result"]["already_in_context"] is True
+    finally:
+        await client.aclose()
+
+
+def test_prepare_messages_never_retroactively_masks_history_even_above_trigger():
+    base = [
+        {"role": "system", "content": "System rules"},
+        {"role": "user", "content": json.dumps({"task": "demo"})},
+    ]
+    big_file = "code_line = 1\n" * 400
+    msgs = (
+        base
+        + exchange(
+            "read_file",
+            {"path": "a.py"},
+            {"ok": True, "result": {"path": "a.py", "content": big_file, "total_lines": 400}},
+            "c1",
+        )
+        + exchange(
+            "read_file",
+            {"path": "b.py"},
+            {"ok": True, "result": {"path": "b.py", "content": big_file, "total_lines": 400}},
+            "c2",
+        )
+    )
+    policy = RoleContextPolicy(enabled=True, trigger_chars=100, recent_tool_turns=0)
+    prepared, metrics = prepare_messages(msgs, policy)
+    assert metrics["masked_tool_messages"] == 0
+    assert metrics["compacted_turns"] == 0
+    assert prepared == msgs
+
+
+def test_compact_schema_request_and_tools_still_strip_titles_and_dedup():
+    schema = {"title": "Root", "type": "object", "properties": {"title": {"title": "Field", "type": "string"}}}
+    assert compact_schema(schema) == {"type": "object", "properties": {"title": {"type": "string"}}}
+    req = compact_request({"incoming_message": {"from": "Planner", "spec": {"a": 1}}, "artifacts": {"spec": {"a": 1}}})
+    assert req["incoming_message"] == {"from": "Planner", "spec_ref": "artifacts.spec"}
+    tools = compact_tools([{"type": "function", "function": {"name": "x", "parameters": schema}}])
+    assert "title" not in tools[0]["function"]["parameters"]

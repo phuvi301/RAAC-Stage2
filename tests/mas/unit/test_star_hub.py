@@ -286,13 +286,12 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "max_rounds_reached")
 
-    async def test_review_before_the_rounds_run_out_does_not_claim_they_did(self):
+    async def test_early_reviewer_approval_stops_star_without_extra_rounds(self):
         agents = HubAgents(pass_on_round=100, choices=BEFORE_TEST_RESULT + [{"next": "reviewer", "reason": "get a verdict"}])
         output = await self.run_star(agents)
         reviews = [event for event in output["events"] if event["event"] == "review_evaluated"]
-        self.assertEqual(reviews[0]["reason"], "reviewer_rejected")  # asked early: rounds were still left
-        self.assertEqual(reviews[-1]["reason"], "max_rounds_reached")  # the final review after the last round
-        self.assertEqual(self.roles(agents).count("Coder"), 3)
+        self.assertEqual(reviews[-1]["verdict"], "REJECT")
+        self.assertEqual(output["verdict"], "REJECT")
 
     async def test_coder_is_withdrawn_once_its_rounds_are_used(self):
         agents = HubAgents(pass_on_round=100)

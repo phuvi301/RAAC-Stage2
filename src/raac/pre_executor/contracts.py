@@ -1,6 +1,6 @@
 """Đầu vào/đầu ra của các flow (pydantic, extra="forbid") và đăng ký với harness.
 
-Chuỗi:  User request -> Clarification -> BA spec (ba_spec.json: F/FR/AC/NFR/INT/OQ)
+Chuỗi:  User request -> Clarification -> BA spec (ba_spec.json: F/SC/ENT/NFR/INT/UF/FR/AC/OQ)
         -> Solution Architecture (SA) -> Task Plan (PM: DAG T1..Tn, tasks.json)
 "Requirement Profile" chỉ dùng cho bộ 4 điểm (Complexity, Ambiguity, Architecture Impact, Security) của Requirement
 Analyzer ở tầng Micro (Proposal Mục 6.3), không dùng cho đặc tả BA.
@@ -11,16 +11,18 @@ Analyzer ở tầng Micro (Proposal Mục 6.3), không dùng cho đặc tả BA.
   hỏi tối đa 5 câu về nhóm partial/missing, mỗi câu là trắc nghiệm 2-5 lựa chọn có phương án khuyến nghị
   (`default_answer` là một trong `options`) hoặc trả lời ngắn có gợi ý (`options` rỗng).
   Bản chốt: Clarification = [{id, category, question, answer, assumed}] + coverage.json (độ phủ cuối).
-- BusinessAnalystOutput (flow business_analyst): overview; features (F-n, chỉ để gom); functional_requirements
-  (FR-n, có `source` {ref, quote}) + acceptance_criteria (FR-n.ACm Given/When/Then, `verification` automated|manual;
-  edge case và business rule viết thành AC); NFR-n và INT-n (có `source`, gắn feature_ids); assumptions (mặc định tự
-  chọn, không phải yêu cầu); out_of_scope; open_questions (OQ-n, tối đa 5).
+- BusinessAnalystOutput (flow business_analyst, role BusinessAnalyst), theo Spec Kit spec-template + ISO/IEC 25010 +
+  EARS + Gherkin: overview (gồm platforms); features (F-n có lý do ưu tiên, cách kiểm độc lập, căn cứ);
+  success_criteria (SC-n đo được, không nêu tên công nghệ); key_entities (ENT-n); non_functional_requirements (NFR-n
+  theo ISO/IEC 25010, có metric, gắn feature_ids, automated|manual); external_integrations (INT-n, gắn feature_ids);
+  user_flows (UF-n); functional_requirements (FR-n câu chỉ thị) + acceptance_criteria (FR-n.ACm Given/When/Then,
+  automated|manual; quy tắc nghiệp vụ và trường hợp biên viết thành AC); constraints; out_of_scope; open_questions
+  (OQ-n, tối đa 5, gắn feature_ids). Không dùng trường assumptions.
 - SolutionArchitectureOutput (flow solution_architect): tech stack, file (FileSpec, trạng thái cuối), module MOD-n,
-  data model DM-n, hợp đồng API-n, kiến trúc bảo mật, runtime/test contract, ràng buộc CON-n (chỉ quyết định mới, có
-  `basis`), quyết định ADR-n.
+  data model DM-n, hợp đồng API-n, đặc tả tích hợp ngoài (ExternalIntegrationSpec cho từng INT-n), kiến trúc bảo mật,
+  runtime/test contract, ràng buộc CON-n (chỉ quyết định mới, có `basis`), quyết định ADR-n.
 - ProjectManagerOutput (flow project_manager): DAG các task T1..Tn, mỗi task giữ một nhóm AC automated; FR/feature,
   execution_order và context_slice do code suy ra (flows/project_manager.py), không qua model.
-Nguyên tắc chung: mọi yêu cầu có căn cứ; mỗi sự thật một chỗ; luật code chỉ kiểm cấu trúc; đầu ra tương xứng.
 
 register(): đăng ký schema theo tên role vào agent_contracts, vì AgentRunner/parse_role_output tra schema theo tên
 role. Gọi trước khi chạy role (runtime.open_runtime đã gọi).
@@ -93,23 +95,35 @@ class ClarifyOutput(Strict):
 class Overview(Strict):
     summary: Text  # vài câu tổng quan sản phẩm
     product_goal: Text
-    target_users: list[Text] = Field(default_factory=list)
+    target_users: list[Text] = Field(min_length=1)
+    platforms: list[str] = Field(default_factory=list)  # web, mobile web, admin ...
     scope: str = ""  # phạm vi bản đầu tiên
 
 
-class Source(Strict):
-    """Căn cứ của một yêu cầu: `ref` là "request" hoặc id câu hỏi clarify (Q3); `quote` là đoạn nguyên văn trong đó.
-    Code kiểm quote có thật trong text được trỏ tới (chống tự đặt yêu cầu)."""
-    ref: Text
-    quote: Text
-
-
 class Feature(Strict):
-    """Nhóm chức năng; chỉ để gom FR và cắt context, không mang yêu cầu riêng."""
+    """Một chức năng cốt lõi; như user story của Spec Kit: tự nó mang lại giá trị và kiểm được độc lập."""
     id: str = Field(pattern=r"^F-\d+$")
     name: Text
-    description: Text
+    description: Text  # người dùng làm được gì, bằng ngôn ngữ nghiệp vụ
     priority: Literal["high", "medium", "low"]
+    why_priority: str = ""  # vì sao mức ưu tiên này
+    independent_test: str = ""  # kiểm riêng chức năng này thế nào, nó mang lại giá trị gì
+    sources: list[str] = Field(default_factory=list)  # căn cứ: "request" hoặc id câu hỏi clarify (Q3)
+
+
+class SuccessCriterion(Strict):
+    """Kết quả đo được từ góc nhìn người dùng/kinh doanh, không nói tới công nghệ (Spec Kit success criteria)."""
+    id: str = Field(pattern=r"^SC-\d+$")
+    outcome: Text
+    metric: Text
+
+
+class KeyEntity(Strict):
+    id: str = Field(pattern=r"^ENT-\d+$")
+    name: Text
+    description: Text
+    attributes: list[str] = Field(default_factory=list)
+    relations: list[str] = Field(default_factory=list)
 
 
 # Đặc tính chất lượng theo ISO/IEC 25010 (+ safety, compliance pháp lý, other).
@@ -119,7 +133,7 @@ MAX_OPEN_QUESTIONS = 5
 
 
 class AcceptanceCriterion(Strict):
-    """Kịch bản Given/When/Then; edge case và business rule cũng viết thành AC của FR tương ứng.
+    """Kịch bản Given/When/Then; business rule và edge case cũng viết thành AC của FR tương ứng.
     `manual`: chỉ người kiểm được (screen reader, nhìn layout): không giao cho task, chỉ làm tham khảo."""
     id: str = Field(pattern=r"^FR-\d+\.AC\d+$")
     given: Text
@@ -128,12 +142,19 @@ class AcceptanceCriterion(Strict):
     verification: Literal["automated", "manual"] = "automated"
 
 
+class UserFlow(Strict):
+    id: str = Field(pattern=r"^UF-\d+$")
+    name: Text
+    actor: Text
+    feature_ids: list[str] = Field(min_length=1)
+    steps: list[Text] = Field(min_length=1)
+
+
 class FunctionalRequirement(Strict):
     id: str = Field(pattern=r"^FR-\d+$")
     feature_id: Text
     description: Text
     priority: Literal["high", "medium", "low"]
-    source: Source
     acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
 
 
@@ -142,41 +163,37 @@ class NonFunctionalRequirement(Strict):
     category: Literal[NFR_CATEGORIES]
     requirement: Text
     metric: Text  # cách đo / ngưỡng cụ thể
-    source: Source
     feature_ids: list[str] = Field(default_factory=list)  # F-n; rỗng = áp dụng toàn hệ thống
     verification: Literal["automated", "manual"] = "automated"  # manual: chỉ người kiểm được, không chặn task
 
 
 class ExternalIntegration(Strict):
+    """Dịch vụ/hệ thống bên ngoài cần tích hợp (nối nhóm `integrations` của Clarifier sang SA & PM)."""
     id: str = Field(pattern=r"^INT-\d+$")
     name: Text
     purpose: Text
+    feature_ids: list[str] = Field(default_factory=list)  # F-n; rỗng = dùng chung toàn hệ thống
     failure_behavior: str = ""  # hệ thống xử lý thế nào khi dịch vụ ngoài lỗi/timeout
-    source: Source
-    feature_ids: list[str] = Field(default_factory=list)
-
-
-class Assumption(Strict):
-    """Mặc định do BA tự chọn hoặc người dùng giữ khuyến nghị; KHÔNG phải yêu cầu."""
-    text: Text
-    clarification_id: str | None = None
-    feature_ids: list[str] = Field(default_factory=list)  # rỗng = toàn cục
 
 
 class OpenQuestion(Strict):
+    """Điểm chưa chốt, giữ có cấu trúc để PM cắt lát vào task (tín hiệu Ambiguity cho Requirement Analyzer)."""
     id: str = Field(pattern=r"^OQ-\d+$")
     text: Text
     feature_ids: list[str] = Field(default_factory=list)
 
 
 class BusinessAnalystOutput(Strict):
-    """Business Analyst: đặc tả nghiệp vụ `ba_spec.json`; mỗi sự thật một chỗ, mỗi yêu cầu có căn cứ."""
+    """Business Analyst: đặc tả nghiệp vụ đầy đủ `ba_spec.json` (không assumptions; rule/edge case viết thành AC)."""
     overview: Overview
     features: list[Feature] = Field(min_length=1)
-    functional_requirements: list[FunctionalRequirement] = Field(min_length=1)
+    success_criteria: list[SuccessCriterion] = Field(default_factory=list)
+    key_entities: list[KeyEntity] = Field(default_factory=list)
     non_functional_requirements: list[NonFunctionalRequirement] = Field(default_factory=list)
     external_integrations: list[ExternalIntegration] = Field(default_factory=list)
-    assumptions: list[Assumption] = Field(default_factory=list)
+    user_flows: list[UserFlow] = Field(min_length=1)
+    functional_requirements: list[FunctionalRequirement] = Field(min_length=1)
+    constraints: list[str] = Field(default_factory=list)
     out_of_scope: list[str] = Field(default_factory=list)
     open_questions: list[OpenQuestion] = Field(default_factory=list)
 
@@ -242,6 +259,20 @@ class ApiContract(Strict):
     fr_ids: list[str] = Field(default_factory=list)  # FR-n
 
 
+class ExternalIntegrationSpec(Strict):
+    """Đặc tả kỹ thuật cho một tích hợp ngoài (`INT-n` từ BA): nhà cung cấp cụ thể, giao thức/SDK, xác thực,
+    hợp đồng gửi/nhận, xử lý lỗi và chiến lược kiểm thử tự động không gọi mạng thật."""
+    integration_id: str = Field(pattern=r"^INT-\d+$")
+    module_id: str = Field(pattern=r"^MOD-\d+$")
+    provider: Text  # nhà cung cấp/dịch vụ cụ thể được chọn (vd. "Twilio Programmable SMS", "VNPay", "Resend", "SMTP")
+    protocol_or_sdk: Text  # giao thức/phiên bản API hoặc SDK chính thức (vd. "HTTPS REST API 2010-04-01 qua RestClient")
+    auth_method: Text  # cơ chế xác thực/ký request (vd. "HTTP Basic Auth (Account SID + Auth Token)", "Bearer token")
+    request_response_contract: Text  # method, endpoint/path, payload chính, mã HTTP/trường response xác nhận thành công
+    error_handling: Text  # timeout, xử lý 4xx/5xx/mạng lỗi/thiếu cấu hình khớp failure_behavior của BA
+    env_vars: list[str] = Field(default_factory=list)  # tên biến cấu hình (phải khai báo trong runtime_contract.env_vars)
+    test_strategy: Text  # cách test tự động không gọi mạng thật (mock HTTP server / transport stub + fake adapter)
+
+
 class SecurityArchitecture(Strict):
     auth_strategy: str = ""
     authorization_model: str = ""
@@ -256,6 +287,7 @@ class RuntimeContract(Strict):
     install_command: Text
     build_command: str = ""
     run_command: str = ""
+    runnable_components: list[Text] = Field(default_factory=list, description="Names of separately started apps, workers, servers or CLIs")
     test_framework: Text
     test_command: Text  # lệnh test chuẩn cho tầng MAS và Task Gate
     env_vars: dict[str, str] = Field(default_factory=dict)  # tên biến -> mô tả/mặc định PHI bí mật
@@ -285,6 +317,7 @@ class SolutionArchitectureOutput(Strict):
     modules: list[ModuleSpec] = Field(min_length=1)
     data_models: list[DataModel] = Field(default_factory=list)
     api_contracts: list[ApiContract] = Field(default_factory=list)
+    external_integrations: list[ExternalIntegrationSpec] = Field(default_factory=list)
     security_architecture: SecurityArchitecture = Field(default_factory=SecurityArchitecture)
     runtime_contract: RuntimeContract
     global_constraints: list[GlobalConstraint] = Field(default_factory=list)
@@ -311,6 +344,8 @@ class TaskSpec(Strict):
     constraint_ids: list[str] = Field(default_factory=list)
     target_paths: list[Text] = Field(min_length=1)
     verification_scope: Text
+    env_examples: dict[Text, Text] = Field(default_factory=dict, description="Runtime variable introduced here -> its non-secret dotenv example path")
+    startup_guides: dict[Text, Text] = Field(default_factory=dict, description="Runnable component delivered here -> its startup guide path")
     integration_notes: str = ""
     open_assumptions: list[str] = Field(default_factory=list)
 

@@ -5,6 +5,7 @@ functions so every role receives consistent, deduplicated inputs.
 """
 
 from copy import deepcopy
+import re
 
 from raac.common.report_context import (
     clip_text,
@@ -23,14 +24,16 @@ CONTRACT_ROLES = {"Planner", "Coder", "Tester", "Reviewer"}
 
 
 def extract_immutable_contract(requirement) -> str | None:
-    """Mục hợp đồng toàn cục (tới tiêu đề `## ` kế tiếp) trong requirement markdown, None nếu không có."""
+    """Mục hợp đồng toàn cục (tới tiêu đề `# ` hoặc `## ` kế tiếp) trong requirement markdown, None nếu không có."""
     if not isinstance(requirement, str):
         return None
     for heading in IMMUTABLE_CONTRACT_HEADINGS:
         start = requirement.find(heading)
         if start >= 0:
-            end = requirement.find("\n## ", start + len(heading))
-            return requirement[start:end if end >= 0 else None].strip()
+            body_start = start + len(heading)
+            next_heading = re.search(r"\n#{1,2} ", requirement[body_start:])
+            end = body_start + next_heading.start() if next_heading else None
+            return requirement[start:end].strip()
     return None
 
 
@@ -100,7 +103,13 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
         incoming = result.get("incoming_message")
         artifacts = result.get("artifacts", {})
         _rewrite_task_incoming(incoming, requirement)
-        if artifacts["task"].get("acceptance_criteria"):
+        task_ac_ids = {
+            item["id"]
+            for item in (artifacts["task"].get("acceptance_criteria") or [])
+            if isinstance(item, dict) and item.get("id")
+        }
+        ac_catalog = artifacts.get("ac_catalog")
+        if task_ac_ids and (not isinstance(ac_catalog, dict) or set(ac_catalog).issubset(task_ac_ids)):
             artifacts.pop("ac_catalog", None)
     else:
         result = deepcopy(request) if keep_requirement else _select_task_input(request, role=role)

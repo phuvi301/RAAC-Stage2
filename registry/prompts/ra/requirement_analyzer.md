@@ -10,9 +10,9 @@ You receive in `artifacts`:
 - `dependencies`: the tasks it depends on (id and title).
 - `spec_context`: only the parts of the approved BA spec that concern this task: its feature(s), the functional
   requirements with exactly the acceptance criteria (Given/When/Then) it covers (edge cases and business rules are
-  written as acceptance criteria), manual_checks (criteria only a person can verify; not part of the task), the
-  non-functional requirements the task points to, external integrations, and assumptions and open questions of those
-  features or of the whole system.
+  written as acceptance criteria), related user flows (`UF-n`), manual_checks (criteria only a person can verify; not
+  part of the task), the non-functional requirements the task points to, external integrations, key entities (`ENT-n`),
+  constraints, and open questions of those features or of the whole system.
 - `architecture_context`: the relevant slice of the approved solution architecture already extracted for this task:
   `summary`, `tech_stack`, `runtime_contract`, `modules` (`MOD-n`), `data_models` (`DM-n`), `api_contracts` (`API-n`),
   `global_constraints` (`CON-n`), `security_architecture` (when the task touches security), and `decisions` (`ADR-n`).

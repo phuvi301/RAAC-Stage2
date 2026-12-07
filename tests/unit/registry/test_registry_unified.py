@@ -77,7 +77,7 @@ def test_extended_role_can_be_loaded_without_claiming_execution(copied_registry)
     registry = load_registry(copied_registry)
     assert [role.id for role in registry.roles_in_group(RoleGroup.EXTENDED)] == ["performance_reviewer"]
     assert registry.get("Performance Reviewer").system_prompt == "Review performance."
-    assert len(registry.roles_in_group(RoleGroup.CORE)) == 9  # five required + Environment + Hub + Router + Security Reviewer
+    assert len(registry.roles_in_group(RoleGroup.CORE)) == 8  # five required + Hub + Router + Security Reviewer
 
 
 def test_missing_catalog_and_bad_version_are_both_reported(copied_registry):
@@ -96,7 +96,7 @@ def test_real_registry_v026_snapshot_and_tool_allowlists():
     assert registry.version == "0.27.2"
     snapshot = registry.snapshot()
     assert snapshot["version"] == "0.27.2"
-    expected_caps = {"analyst": 6, "planner": 6, "coder": 24, "tester": 10, "reviewer": 8}
+    expected_caps = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     expected_counts = {"analyst": 3, "planner": 3, "coder": 8, "tester": 8, "reviewer": 3}
     for role_id in REQUIRED_CORE_ROLES:
         role = registry.get_role(role_id)

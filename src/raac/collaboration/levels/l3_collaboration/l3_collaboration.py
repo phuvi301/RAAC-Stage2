@@ -42,6 +42,16 @@ class CoordinatorDecision(StructuredOutput):
     max_dispatches: int | None = Field(default=None, ge=1)  # only set for star
     source: Literal["fixed_default"] = "fixed_default"
 
+    def graph_recursion_limit(self) -> int:
+        """Allow the longest path through the configured role and routing limits."""
+        if self.topology == "star":
+            # Each dispatch can execute a role and return to Hub.
+            return 2 * (self.max_dispatches or 12) + 4
+        feedback_rounds = self.max_review_rounds or 0
+        # A failed test visits Coder, Tester, Check and Limit. Each cycle ends
+        # at Reviewer and feedback can add a Planner step before the next cycle.
+        return 5 + (1 + feedback_rounds) * (4 * self.max_rounds + 1) + feedback_rounds
+
 
 def coordinate_chain(config: dict, *, max_rounds: int | None = None, topology: str | None = None,
                      max_review_rounds: int | None = None, hub_mode: str | None = None,
@@ -73,13 +83,20 @@ def coordinate_chain(config: dict, *, max_rounds: int | None = None, topology: s
     )
 
 
-def build_collaboration_graph(decision: CoordinatorDecision, nodes, *, checkpointer=None):
+def build_collaboration_graph(
+    decision: CoordinatorDecision,
+    nodes,
+    *,
+    checkpointer=None,
+    entry_node: str | None = None,
+):
     """Dispatch only to implemented graph factories after the coordinator runs."""
     topology = get_topology(decision.topology)
     if decision.topology_version != topology.version:
         raise ValueError("Coordinator topology version does not match implementation")
+    extra = {"entry_node": entry_node} if entry_node is not None else {}
     if decision.topology == "chain":
-        return build_chain_graph(nodes, checkpointer=checkpointer)
+        return build_chain_graph(nodes, checkpointer=checkpointer, **extra)
     if decision.topology in {"chain_review_loop", "star"}:
-        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology)
+        return build_chain_graph(nodes, checkpointer=checkpointer, topology=topology, **extra)
     raise ValueError(f"No graph factory for topology {decision.topology!r}")

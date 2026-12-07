@@ -55,6 +55,50 @@ def _tests_pass(state: ChainState) -> bool:
     )
 
 
+_PLANNER_REPLAN_PHRASES = (
+    "replan", "re-plan", "architecture", "module boundary", "module boundaries",
+    "wrong file layout", "file layout", "scope decision", "plan step", "missing module",
+    "target_paths", "contract mismatch", "wrong directory", "wrong package",
+)
+
+
+def choose_review_feedback_target(
+    review_report: dict[str, Any],
+    allowed_targets: tuple[str, ...],
+) -> tuple[str, str]:
+    """Chọn đích phản hồi Reviewer trong `chain_review_loop`:
+    - `planner`: chỉ khi lệch kiến trúc, phạm vi/hợp đồng cấp kế hoạch hoặc cần lập lại plan;
+    - `coder`: mặc định cho lỗi code, bảo mật, test, xử lý biên cục bộ."""
+    if not allowed_targets:
+        raise ValueError("allowed_targets must not be empty")
+    if len(allowed_targets) == 1:
+        return allowed_targets[0], "single_target"
+    explicit = review_report.get("route_to")
+    if isinstance(explicit, str) and explicit in allowed_targets:
+        return explicit, "explicit_route"
+    if "planner" in allowed_targets:
+        comments = [c for c in (review_report.get("comments") or []) if isinstance(c, dict)]
+        critical = [c for c in comments if c.get("severity") in {"blocker", "major"}] or comments
+        for item in critical:
+            cat = str(item.get("category") or "")
+            if cat == "architecture_consistency":
+                return "planner", "architecture_consistency"
+            if cat == "requirement_coverage" and not item.get("file"):
+                return "planner", "project_wide_requirement_gap"
+        texts = [
+            *(str(item.get("message") or "") for item in critical),
+            *(str(x) for x in (review_report.get("blocking_failures") or [])),
+            *(str(x) for x in (review_report.get("blocking_issues") or [])),
+        ]
+        blob = " ".join(texts).lower()
+        for phrase in _PLANNER_REPLAN_PHRASES:
+            if phrase in blob:
+                return "planner", f"replan_signal:{phrase}"
+    if "coder" in allowed_targets:
+        return "coder", "local_code_fix"
+    return allowed_targets[0], "fallback"
+
+
 class ChainNodes:
     """Bound node functions; no mutable state is shared between invocations.
 
@@ -116,6 +160,7 @@ class ChainNodes:
         if interrupted:
             return None, interrupted, []
         round_number = state["round_number"] + (node == "coder")
+        review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"]) + (node == "coder")
         request_artifacts = {"ac_catalog": state["ac_catalog"], **artifacts}
         task_artifact = state["work"].get("task_artifact")
         if isinstance(task_artifact, dict):
@@ -123,29 +168,21 @@ class ChainNodes:
         request = prepare_role_request({
             **state["work"], "topology": get_topology(state.get("topology_id", "chain")).topology_id,
             "topology_version": get_topology(state.get("topology_id", "chain")).version,
-            "round": round_number, "max_rounds": state["limits"]["max_rounds"],
+            "round": round_number, "round_in_cycle": review_cycle_rounds,
+            "max_rounds": state["limits"]["max_rounds"],
             "incoming_message": incoming, "artifacts": request_artifacts,
             "repository_changes": state.get("repository_changes", []),
-            "environment_report": state.get("environment_report"),
             "output_format": "json",
             "output_schema": role_output_model(role).model_json_schema(),
         }, role=role)
         events = [self._event(state, node, "agent_started", role=role, round=round_number)]
-        started_at = time.time()
-        deadline_extension = 0.0
         try:
-            default = None if role == "Environment" else state["limits"]["agent_timeout_seconds"]
+            default = state["limits"]["agent_timeout_seconds"]
             resolver = getattr(self.runner, "role_timeout", None)
             timeout = resolver(role, default) if resolver else default
-            if role != "Environment":
-                remaining = max(0, state["deadline_at"] - time.time())
-                timeout = remaining if timeout is None else min(timeout, remaining)
+            remaining = max(0, state["deadline_at"] - time.time())
+            timeout = remaining if timeout is None else min(timeout, remaining)
             raw = await asyncio.wait_for(self.runner(role, request), timeout=timeout)
-            if role == "Environment":
-                # Environment preparation has its own clock. Preserve the time
-                # remaining for development even after a long dependency install.
-                deadline_extension = time.time() - started_at
-                state = {**state, "deadline_at": state["deadline_at"] + deadline_extension}
             runtime = deepcopy(raw.runtime) if isinstance(raw, RoleHandoff) else {}
             payload = raw.output if isinstance(raw, RoleHandoff) else raw
             output = RoleHandoff(parse_role_output(role, payload).model_dump(), runtime)
@@ -170,8 +207,6 @@ class ChainNodes:
             interrupted["events"] = events + interrupted["events"]
             return None, interrupted, []
         events.append(self._event(state, node, "agent_completed", role=role, round=round_number))
-        if deadline_extension:
-            output = RoleHandoff(output.output, {**output.runtime, "deadline_at": state["deadline_at"]})
         return output, None, events
 
     async def analyst(self, state: ChainState) -> dict:
@@ -190,8 +225,10 @@ class ChainNodes:
         inherited = state["work"]["acceptance_criteria"]
         if not task_art:
             if inherited:
-                # Inherited criteria are the contract: replace whatever the Analyst wrote, never add or drop.
-                output = {**output, "acceptance_criteria": [item["description"] for item in inherited]}
+                descriptions = [item["description"] for item in inherited]
+                if all(item["id"].startswith("AC-SETUP-") for item in inherited):
+                    descriptions = list(dict.fromkeys([*output["acceptance_criteria"], *descriptions]))
+                output = {**output, "acceptance_criteria": descriptions}
             inherited_constraints = state["work"]["constraints"]
             if inherited_constraints:
                 # The spec contract renamed constraints to non_functional_requirements; accept either.
@@ -207,8 +244,12 @@ class ChainNodes:
         return update
 
     async def planner(self, state: ChainState) -> dict:
-        rework = state.get("patch") is not None
         review_feedback = state.get("review_feedback")
+        rework = (
+            state.get("patch") is not None
+            or state.get("test_report") is not None
+            or review_feedback is not None
+        )
         output, failure, events = await self._call(
             state, "planner", "Planner",
             {"from": "Reviewer" if review_feedback else "Hub" if rework else "Analyst", "content": state["spec"]},
@@ -225,32 +266,12 @@ class ChainNodes:
         if rework:
             # A new plan makes the earlier tests/review stale; the patch stays as the Coder's baseline.
             update.update(plan_changed=True, test_report=None, review_report=None, tests_passed=False,
-                          review_feedback=None, verdict=None, stop_reason=None)
+                          review_feedback=None, coder_stalled=False, verdict=None, stop_reason=None)
         return update
 
-    async def environment(self, state: ChainState) -> dict:
-        # First node: verify the runtime before spending Analyst/Planner tokens.
-        # No spec/plan exists yet, so it selects the suite from the raw requirement and repository.
-        output, failure, events = await self._call(
-            state, "environment", "Environment",
-            {"from": "caller", "requirement": state["work"]["requirement"]}, {},
-        )
-        if failure:
-            return failure
-        report = {**output.output, "configuration": output.runtime.get("configuration"),
-                  "verification": output.runtime.get("verification", []),
-                  "smoke_report": output.runtime.get("smoke_report"),
-                  "observation_ref": output.runtime.get("observation_ref")}
-        if output.output["status"] != "ready" or output.runtime.get("verified") is not True:
-            return {**self._abort(state, "environment", "environment_setup_failed", events=events),
-                    "environment_report": report}
-        # Every topology enters the team through the Hub; in chain it only passes the run on to the Analyst.
-        return {"environment_report": report, "next_node": "hub",
-                "deadline_at": output.runtime.get("deadline_at", state["deadline_at"]),
-                "events": [*events, self._event(state, "environment", "environment_verified", target="hub")]}
-
     async def coder(self, state: ChainState) -> dict:
-        if state["round_number"] >= state["limits"]["max_rounds"]:
+        review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"])
+        if review_cycle_rounds >= state["limits"]["max_rounds"]:
             return self._abort(state, "coder", "max_rounds_reached")
         feedback = state["test_report"]
         review = state.get("review_feedback")
@@ -276,11 +297,13 @@ class ChainNodes:
         except (ValueError, TypeError, KeyError):
             return self._abort(state, "coder", "invalid_output", events=events)
         patch_hash = compute_patch_hash(code_output["patch"], state["work"]["baseline_ref"])
-        if feedback is not None and state["patch"] is not None and code_output["patch"] == state["patch"]:
+        unchanged = feedback is not None and state["patch"] is not None and code_output["patch"] == state["patch"]
+        if unchanged:
             # Vòng sửa không đổi gì code: test lại chỉ ra đúng kết quả cũ. Giữ báo cáo cũ, để Limit chuyển Reviewer.
             return {
                 "coder_evidence": code_output["execution_evidence"], "coder_summary": code_output["summary"],
                 "coder_report": coder_report, "round_number": state["round_number"] + 1,
+                "review_cycle_rounds": review_cycle_rounds + 1,
                 "coder_stalled": True, "hub_note": "", "next_node": self._next(state, "tester"),
                 "events": [*events, self._event(state, "coder", "coder_no_progress", round=state["round_number"] + 1)],
             }
@@ -291,26 +314,29 @@ class ChainNodes:
             "coder_summary": code_output["summary"],
             "coder_report": coder_report,
             "round_number": state["round_number"] + 1,
-            "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": False,
-            "test_report": None, "review_report": None, "review_feedback": None, "tests_passed": False,
+            "review_cycle_rounds": review_cycle_rounds + 1,
+            "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": unchanged,
+            "test_report": None, "review_report": None,
+            "review_feedback": (review or state.get("review_report")) if unchanged else None,
+            "tests_passed": False,
             "plan_changed": False, "hub_note": "",
             "verdict": None, "stop_reason": None,
             "next_node": self._next(state, "tester"), "events": events,
         }
 
     async def tester(self, state: ChainState) -> dict:
-        if state.get("coder_stalled") and state.get("test_report") is not None:
-            # Patch không đổi so với lần test trước: dùng lại báo cáo, không gọi model.
-            return {"rounds_completed": state["round_number"], "next_node": self._next(state, "check"),
-                    "events": [self._event(state, "tester", "test_skipped_no_changes", round=state["round_number"])]}
-        previous = previous_test_summary(state.get("previous_test_report"))
+        unchanged = state.get("coder_stalled", False)
+        previous = previous_test_summary(
+            (state.get("test_report") if unchanged else None) or state.get("previous_test_report")
+        )
+        review = state.get("review_report") or (state.get("review_feedback") if unchanged else None)
         output, failure, events = await self._call(
             state, "tester", "Tester",
             {"from": "Hub" if state.get("review_report") is not None else "Coder",
              "patch_hash": state["patch_hash"], "patch": state["patch"]},
             {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary")},
-             # A re-test after a review (star): show what the Reviewer asked for and the Hub's instruction.
-             **({"review_report": state["review_report"]} if state.get("review_report") is not None else {}),
+             # A re-test can address review feedback without changing the patch.
+             **({"review_report": review} if review is not None else {}),
              **({"previous_test_round": previous} if previous else {}),
              **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
@@ -341,6 +367,8 @@ class ChainNodes:
             # The earlier review judged the earlier test report. Keep it as feedback, but the new
             # results need a fresh verdict, so the run is not finished on (or stuck behind) the old one.
             update.update(review_report=None, review_feedback=state["review_report"], verdict=None, stop_reason=None)
+        elif unchanged:
+            update.update(review_feedback=None, stop_reason=None)
         return update
 
     async def hub(self, state: ChainState) -> dict:
@@ -397,9 +425,10 @@ class ChainNodes:
         }
 
     def limit(self, state: ChainState) -> dict:
+        review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"])
         stalled = bool(state.get("coder_stalled"))
         test_side = is_test_side_failure(state.get("test_report"))
-        repeat = state["rounds_completed"] < state["limits"]["max_rounds"] and not stalled and not test_side
+        repeat = review_cycle_rounds < state["limits"]["max_rounds"] and not stalled and not test_side
         reason = (
             "retry" if repeat
             else "test_side_failure" if test_side
@@ -409,14 +438,17 @@ class ChainNodes:
         return {
             "next_node": "coder" if repeat else "reviewer",
             "stop_reason": None if repeat else reason,
-            "events": [self._event(state, "limit", "round_limit_evaluated", repeat=repeat, reason=reason)],
+            "events": [self._event(state, "limit", "round_limit_evaluated", repeat=repeat, reason=reason,
+                                   review_cycle_rounds=review_cycle_rounds,
+                                   max_rounds=state["limits"]["max_rounds"])],
         }
 
     async def reviewer(self, state: ChainState) -> dict:
         output, failure, events = await self._call(
             state, "reviewer", "Reviewer",
             {"from": "Tester", "content": state["test_report"]},
-            {key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "test_report", "coder_evidence", "coder_summary")},
+            {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "test_report", "coder_evidence", "coder_summary")},
+             **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
         if failure:
             return failure
@@ -434,27 +466,37 @@ class ChainNodes:
             )[0] == "PASS"
         )
         verdict = "PASS" if passed else "REJECT"
-        reason = "tests_and_review_passed" if passed else (
-            state["stop_reason"] or "reviewer_rejected"
-        )
         topology = get_topology(state.get("topology_id", "chain"))
         feedback_targets = tuple(target for source, target in topology.edges if source == "reviewer" and target != "result")
-        if (not passed and state["stop_reason"] is None
-                and topology.topology_id == "chain_review_loop"
-                and feedback_targets == ("planner",)
-                and state["rounds_completed"] < state["limits"]["max_rounds"]
-                and state.get("review_rounds", 0) < state["limits"].get("max_review_rounds", 0)):
-            target = feedback_targets[0]
+        rejection = output["verdict"] == "REJECT"
+        final_reject = output.get("decision") == "reject_final" or bool(output.get("stop"))
+        retryable_stop = state["stop_reason"] in {None, "test_side_failure"}
+        can_loop = (
+            not passed and rejection and not final_reject and retryable_stop
+            and topology.topology_id == "chain_review_loop"
+            and bool(feedback_targets)
+            and state.get("review_rounds", 0) < state["limits"].get("max_review_rounds", 0)
+        )
+        if can_loop:
+            target, routing_reason = choose_review_feedback_target(output, feedback_targets)
             return {
                 "review_report": output, "review_feedback": output, "verdict": None,
                 "review_rounds": state.get("review_rounds", 0) + 1,
+                "review_cycle_rounds": 0, "coder_stalled": False,
                 "stop_reason": None, "next_node": target, "events": [*events, self._event(
                     state, "reviewer", "review_feedback_sent", target=target, reason="reviewer_rejected",
-                    rounds_completed=state["rounds_completed"], max_rounds=state["limits"]["max_rounds"],
+                    routing_reason=routing_reason,
+                    rounds_completed=state["rounds_completed"],
+                    review_cycle_rounds=state.get("review_cycle_rounds", state["round_number"]),
+                    max_rounds=state["limits"]["max_rounds"],
                     review_round=state.get("review_rounds", 0) + 1,
                     max_review_rounds=state["limits"]["max_review_rounds"],
                 )],
             }
+        if passed:
+            reason = "tests_and_review_passed"
+        else:
+            reason = state["stop_reason"] or "reviewer_rejected"
         return {
             "review_report": output, "verdict": verdict, "stop_reason": reason,
             "next_node": self._next(state, "result"), "events": [*events, self._event(
@@ -474,7 +516,7 @@ class ChainNodes:
                 "completed" if state["verdict"] == "PASS" else "rejected"
             ),
             **{key: deepcopy(state[key]) for key in (
-                "environment_report", "spec", "ac_catalog", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary", "coder_report", "repository_changes", "test_report", "review_report",
+                "spec", "ac_catalog", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary", "coder_report", "repository_changes", "test_report", "review_report",
                 "verdict", "stop_reason", "error", "round_number", "rounds_completed",
             )},
         }

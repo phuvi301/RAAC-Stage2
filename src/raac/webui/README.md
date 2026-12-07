@@ -29,7 +29,7 @@ Lệnh tự mở trình duyệt ở `http://127.0.0.1:8780/`. Thêm `--port` đ�
    - Bảng task theo thứ tự thực thi, có điểm C/T/S/A (đánh dấu "cũ" khi đầu vào đổi) và trạng thái MAS.
    - Nút "Chấm" gọi Requirement Analyzer.
    - Chọn level L1/L2/L3 rồi "Chạy MAS". Nút "Chạy cả chuỗi" chạy lần lượt mọi task chưa passed ở level đã chọn,
-     dừng khi có task fail.
+     dừng khi có task fail. Nếu file cấu hình thay đổi giữa các lần chạy, Web UI giữ kết quả đã passed và dùng cấu hình hiện tại cho các task còn lại.
    - Tuỳ chọn: tự duyệt mọi lệnh của agent, bật/tắt Task Gate, cho chạy khi task phụ thuộc chưa passed.
    - Bấm một task để xem: requirement gửi MAS, Requirement Profile (bằng chứng từng trục), các lần chạy (verdict,
      file đã đổi, output test của Task Gate, nút mở trace viewer của MAS).
@@ -46,9 +46,7 @@ linear-routed, L3 chain/star/...):
   mỗi lần role đó chạy xong, hoặc lỗi), mỗi trường là một mục
   mở/đóng, kèm JSON gốc.
 
-Khối **Biến môi trường bắt buộc** liệt kê biến dự án cần (placeholder không có mặc định), báo đã có hay thiếu, và có
-ô nhập (ô mật khẩu với biến bí mật). Bấm "Lưu vào .env" để ghi giá trị vào `.env` của workspace. Còn thiếu biến thì
-nút Chạy MAS bị từ chối kèm thông báo tên biến.
+Khối **Biến môi trường** và nút **Env** trên thanh trên cùng liệt kê biến bắt buộc của dự án (placeholder không có mặc định trong `application*.yml`/`.properties`, `docker-compose*.yml`, `.env.example`/`.sample`/`.template`), biến khai báo trong hợp đồng kiến trúc (`env_vars` kèm mô tả) và biến tuỳ chỉnh trong `.env`, có ô nhập ẩn/hiện cho biến bí mật và nút thêm/xoá. Giá trị được ghi vào `.env` của workspace (tự thêm `.env` vào `.gitignore`), không bao giờ trả lại qua API hay ghi vào requirement/log. Khi còn thiếu biến bắt buộc lúc bấm chạy (hoặc khi task trước vừa tạo thêm placeholder mới giữa chuỗi `Chạy cả chuỗi`), web tự bật hộp thoại và form trực tiếp để người dùng điền ngay rồi chạy tiếp.
 
 Lần chạy cũ xem lại bằng nút "Xem graph" ở tab "Lần chạy". Khối **Môi trường trên máy** cho biết toolchain đã dò
 (bản nào, ở đâu, khớp hay lệch hợp đồng) mà requirement sẽ gửi kèm cho MAS.

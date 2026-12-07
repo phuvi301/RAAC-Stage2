@@ -31,7 +31,7 @@ def test_real_registry_loads():
     registry = load_registry(REAL_REGISTRY)
     assert set(REQUIRED_CORE_ROLES) <= set(registry.roles)
     assert {r.id for r in registry.roles_in_group(RoleGroup.CORE)} == (
-        set(REQUIRED_CORE_ROLES) | {"environment", "hub", "router", "security_reviewer"}
+        set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
     assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.2"
@@ -192,7 +192,7 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
         "tester": "chain-v15",
         "reviewer": "chain-v10",
     }
-    expected_calls = {"analyst": 6, "planner": 6, "coder": 24, "tester": 10, "reviewer": 8}
+    expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     read_only_tools = {"list_files", "read_file", "search_repo"}
     dev_tools = read_only_tools | {"edit_file", "replace_text", "delete_file", "run_command", "run_tests"}
     expected_tools = {
@@ -250,3 +250,43 @@ def test_compacted_coder_tool_declarations_fit_footprint_budget():
     serialized = json.dumps(decls, ensure_ascii=False, separators=(",", ":"))
     assert len(decls) == 8
     assert len(serialized) <= 3800, len(serialized)
+
+
+def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
+    registry = load_registry(REAL_REGISTRY)
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v12"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v11"
+
+    sa_prompt = " ".join(registry.prompts["solution_architect"].split())
+    assert "Separate frontend UI and backend system packages" in sa_prompt
+    assert "two separate top-level packages/directories" in sa_prompt
+    assert "never combine backend and frontend files in the same `MOD-n`" in sa_prompt
+    assert "External provider selection & integration specification" in sa_prompt
+    assert "concrete external provider/service" in sa_prompt
+    assert "`external_integrations`" in sa_prompt
+
+    pm_prompt = " ".join(registry.prompts["project_manager"].split())
+    assert "Separate backend and frontend tasks" in pm_prompt
+    assert "never mix backend implementation and frontend UI implementation in the same task" in pm_prompt
+    assert "Pair each frontend task with its corresponding backend task(s)" in pm_prompt
+    assert "every `automated` AC belongs to **exactly one** task" in pm_prompt
+    assert "never assign a server-algorithm AC to a frontend-only task" in pm_prompt
+    assert "shared API/HTTP client" in pm_prompt
+    assert "`PATCH`, `PUT`, `DELETE`" in pm_prompt
+    assert "shared API client paths in subsequent frontend tasks' `target_paths`" in pm_prompt
+
+
+def test_pre_executor_clarifier_and_ba_restored_without_assumptions():
+    registry = load_registry(REAL_REGISTRY)
+    assert registry.get_role("clarifier").prompt_version == "pre-executor-v8"
+    assert registry.get_role("business_analyst").prompt_version == "pre-executor-v9"
+
+    clarifier_prompt = " ".join(registry.prompts["clarifier"].split())
+    assert "user flows, functional requirements and acceptance criteria" in clarifier_prompt
+    assert "Do not suggest features" not in clarifier_prompt
+
+    ba_prompt = " ".join(registry.prompts["business_analyst"].split())
+    assert "`user_flows`" in ba_prompt and "`key_entities`" in ba_prompt and "`success_criteria`" in ba_prompt
+    assert "One place per fact" in ba_prompt
+    assert "assumptions" not in ba_prompt.lower()
+    assert "`business_rules`" not in ba_prompt and "`edge_cases`" not in ba_prompt

@@ -29,39 +29,50 @@ def _ac(frid, number, verification="automated"):
             "then": f"kết quả {frid}.AC{number}", "verification": verification}
 
 
-def src(quote, ref="request"):
-    return {"ref": ref, "quote": quote}
-
-
 BA_SPEC = {
     "overview": {"summary": "Website bán quần áo", "product_goal": "Bán online", "target_users": ["khách lẻ"],
-                 "scope": ""},
+                 "platforms": ["web"], "scope": "giỏ hàng và đặt hàng COD"},
     "features": [
-        {"id": "F-1", "name": "Giỏ hàng", "description": "thêm, sửa, xoá", "priority": "high"},
-        {"id": "F-2", "name": "Đặt hàng", "description": "đặt và thanh toán COD", "priority": "medium"},
-        {"id": "F-3", "name": "Quản lý đơn", "description": "admin xử lý đơn", "priority": "low"},
+        {"id": "F-1", "name": "Giỏ hàng", "description": "thêm, sửa, xoá", "priority": "high",
+         "why_priority": "khách cần chọn món trước khi đặt", "independent_test": "thêm và xoá món trong giỏ",
+         "sources": ["request"]},
+        {"id": "F-2", "name": "Đặt hàng", "description": "đặt và thanh toán COD", "priority": "medium",
+         "why_priority": "tạo đơn để giao", "independent_test": "đặt một đơn COD thành công",
+         "sources": ["request"]},
+        {"id": "F-3", "name": "Quản lý đơn", "description": "admin xử lý đơn", "priority": "low",
+         "why_priority": "xử lý đơn sau khi khách đặt", "independent_test": "admin đổi trạng thái đơn",
+         "sources": ["request"]},
+    ],
+    "success_criteria": [
+        {"id": "SC-1", "outcome": "khách hoàn tất đặt hàng COD nhanh", "metric": "dưới 3 phút mỗi đơn"},
+    ],
+    "key_entities": [
+        {"id": "ENT-1", "name": "Order", "description": "đơn đặt hàng COD",
+         "attributes": ["id", "status", "total"], "relations": ["chứa nhiều mặt hàng"]},
     ],
     "functional_requirements": [
-        {"id": "FR-1", "feature_id": "F-1", "description": "thêm món", "priority": "high", "source": src("giỏ hàng"),
+        {"id": "FR-1", "feature_id": "F-1", "description": "thêm món", "priority": "high",
          "acceptance_criteria": [_ac("FR-1", 1), _ac("FR-1", 2)]},
-        {"id": "FR-2", "feature_id": "F-1", "description": "xoá món", "priority": "high", "source": src("giỏ hàng"),
+        {"id": "FR-2", "feature_id": "F-1", "description": "xoá món", "priority": "high",
          "acceptance_criteria": [_ac("FR-2", 1), _ac("FR-2", 2, "manual")]},
         {"id": "FR-3", "feature_id": "F-2", "description": "đặt hàng", "priority": "medium",
-         "source": src("đặt hàng COD"), "acceptance_criteria": [_ac("FR-3", 1)]},
+         "acceptance_criteria": [_ac("FR-3", 1)]},
         {"id": "FR-4", "feature_id": "F-3", "description": "đổi trạng thái đơn", "priority": "low",
-         "source": src("admin quản lý đơn"), "acceptance_criteria": [_ac("FR-4", 1)]},
+         "acceptance_criteria": [_ac("FR-4", 1)]},
     ],
     "non_functional_requirements": [
         {"id": "NFR-1", "category": "performance_efficiency", "requirement": "nhanh", "metric": "p95 < 2 s",
-         "source": src("website"), "feature_ids": []},
+         "feature_ids": []},
         {"id": "NFR-2", "category": "security", "requirement": "chỉ admin xử lý đơn", "metric": "100% route admin",
-         "source": src("admin quản lý đơn"), "feature_ids": ["F-3"]},
+         "feature_ids": ["F-3"]},
     ],
     "external_integrations": [{"id": "INT-1", "name": "Dịch vụ giao hàng", "purpose": "tính phí ship",
-                               "failure_behavior": "dùng phí cố định", "source": src("đặt hàng COD"),
-                               "feature_ids": ["F-2"]}],
-    "assumptions": [{"text": "giao hàng toàn quốc", "clarification_id": None, "feature_ids": []},
-                    {"text": "admin là nhân viên nội bộ", "clarification_id": None, "feature_ids": ["F-3"]}],
+                               "failure_behavior": "dùng phí cố định", "feature_ids": ["F-2"]}],
+    "user_flows": [
+        {"id": "UF-1", "name": "Mua hàng", "actor": "khách lẻ", "feature_ids": ["F-1", "F-2"],
+         "steps": ["thêm món vào giỏ", "xác nhận đặt hàng COD"]},
+    ],
+    "constraints": ["chỉ hỗ trợ COD ở bản đầu"],
     "out_of_scope": ["app mobile"],
     "open_questions": [{"id": "OQ-1", "text": "admin có cần xuất báo cáo?", "feature_ids": ["F-3"]},
                        {"id": "OQ-2", "text": "có voucher?", "feature_ids": []}],
@@ -93,11 +104,25 @@ def sa_output(**changes):
                            "purpose": "thêm món", "fr_ids": ["FR-1"]},
                           {"id": "API-2", "module_id": "MOD-3", "kind": "http", "signature": "POST /orders",
                            "purpose": "đặt hàng", "fr_ids": ["FR-3"]}],
+        "external_integrations": [{
+            "integration_id": "INT-1",
+            "module_id": "MOD-3",
+            "provider": "Giao Hàng Nhanh (GHN) Shipping API",
+            "protocol_or_sdk": "HTTPS REST API v2 qua httpx",
+            "auth_method": "Header Token (GHN_API_TOKEN) và ShopId (GHN_SHOP_ID)",
+            "request_response_contract": "POST /shiip/public-api/v2/shipping-order/fee (JSON to_district_id, weight) -> HTTP 200 code=200 trả data.total",
+            "error_handling": "Timeout 3 s; lỗi 4xx/5xx/mạng hoặc thiếu cấu hình thì rơi về phí ship cố định theo BA",
+            "env_vars": ["GHN_API_TOKEN", "GHN_SHOP_ID"],
+            "test_strategy": "Dùng httpx.MockTransport cho adapter GHN và fake shipping client trong unit test đơn hàng",
+        }],
         "security_architecture": {"auth_strategy": "session cookie cho admin", "authorization_model": "role admin",
                                   "nfr_ids": ["NFR-2"]},
         "runtime_contract": {"runtime_versions": {"python": ">=3.11"}, "package_manager": "pip",
                              "install_command": "pip install -e .[dev]", "test_framework": "pytest",
-                             "test_command": "python -m pytest -q", "env_vars": {"SHOP_DB": "đường dẫn file SQLite"}},
+                             "test_command": "python -m pytest -q",
+                             "env_vars": {"SHOP_DB": "đường dẫn file SQLite",
+                                          "GHN_API_TOKEN": "Token API của Giao Hàng Nhanh (không ghi giá trị thật)",
+                                          "GHN_SHOP_ID": "Mã cửa hàng trên GHN"}},
         "global_constraints": [{"id": "CON-1", "category": "architecture", "rule": "module chỉ gọi nhau qua API công khai",
                                 "basis": "ADR-1"},
                                {"id": "CON-2", "category": "security", "rule": "route admin phải kiểm quyền",
@@ -120,13 +145,14 @@ def task(tid, kind="feature", deps=(), **fields):
 
 def pm_tasks():
     return [
-        task("T1", "bootstrap", module_ids=["MOD-1"], target_paths=["src/shop/core", "tests"], constraint_ids=["CON-3"]),
+        task("T1", "bootstrap", module_ids=["MOD-1"], target_paths=["src/shop/core", "tests"], constraint_ids=["CON-3"],
+             env_examples={"SHOP_DB": ".env.example"}),
         task("T2", deps=["T1"], acceptance_criteria_ids=["FR-1.AC1", "FR-1.AC2", "FR-2.AC1"],
              module_ids=["MOD-2"], api_contract_ids=["API-1"], target_paths=["src/shop/cart"],
              open_assumptions=["giới hạn 10 món áp dụng mỗi giỏ"]),
         task("T3", deps=["T2"], acceptance_criteria_ids=["FR-3.AC1"],
              nfr_ids=["NFR-1"], module_ids=["MOD-3"], api_contract_ids=["API-2"], data_model_ids=["DM-1"],
-             target_paths=["src/shop/orders"]),
+             target_paths=["src/shop/orders"], env_examples={"GHN_API_TOKEN": ".env.example", "GHN_SHOP_ID": ".env.example"}),
         task("T4", deps=["T3"], acceptance_criteria_ids=["FR-4.AC1"],
              nfr_ids=["NFR-2"], module_ids=["MOD-3"], constraint_ids=["CON-2"], target_paths=["src/shop/orders"]),
     ]

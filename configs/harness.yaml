@@ -5,11 +5,10 @@ timeout_seconds: 900000.0
 agent_timeout_seconds: 1200000
 context:
   enabled: true
-  recent_tool_turns: 3
+  trigger_chars: 60000
+  recent_tool_turns: 4
   max_tool_output_chars: 8000
   max_old_tool_output_chars: 1200
-  max_file_context_chars: 12000
-  max_checkpoint_tokens: 2000
 memory:
   enabled: false
   max_tokens: 6000

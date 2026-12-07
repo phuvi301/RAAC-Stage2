@@ -370,7 +370,10 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
+            elif system.startswith("You are the Coder") and not any(
+                m.get("role") == "tool"
+                for m in messages[max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=1) + 1:]
+            ):
                 output = None
                 content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
                 wrote_code = True
@@ -455,7 +458,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(environment_calls), 0)
         self.assertEqual(decision["topology_version"], "8")
         self.assertTrue(record["test_report"]["observation_ref"])
-        self.assertIsNone(record["environment_report"])
+        self.assertIsNone(record.get("environment_report"))
         self.assertEqual([event["sequence"] for event in trace], list(range(1, len(trace) + 1)))
         planner = next(event for event in trace if event["event"] == "agent_started" and event["agent_id"] == "planner")
         self.assertEqual(planner["request"]["incoming_message"]["from"], "Analyst")
@@ -532,7 +535,10 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
+            elif system.startswith("You are the Coder") and not any(
+                m.get("role") == "tool"
+                for m in messages[max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=1) + 1:]
+            ):
                 output = None
                 content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
                 wrote_code = True
@@ -634,7 +640,10 @@ class ServiceTests(unittest.TestCase):
                             "python_executable": sys.executable, "cwd": ".",
                             "test_command": ["python", "-m", "unittest", "discover"],
                             "check_command": ["python", "-c", "import unittest"]})}}]
-            elif system.startswith("You are the Coder") and not any(m.get("role") == "tool" for m in messages[2:]):
+            elif system.startswith("You are the Coder") and not any(
+                m.get("role") == "tool"
+                for m in messages[max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=1) + 1:]
+            ):
                 output = None
                 content = implementation if not wrote_code else implementation + "# addressed review feedback\n"
                 wrote_code = True

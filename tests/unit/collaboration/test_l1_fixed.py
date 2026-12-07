@@ -169,6 +169,44 @@ def test_test_side_failure_routes_to_reviewer_and_only_retries_developer_when_re
     ) == "finish"
 
 
+def test_review_passed_and_routing_handle_approve_with_known_failures():
+    from raac.collaboration.role_verdicts import review_approved
+
+    settings = validate_l1_config({})
+    passing_tests = {
+        "status": "passed",
+        "verdict": "pass",
+        "tests_run": 1,
+        "failed": 0,
+        "skipped": 0,
+        "results": [{"status": "passed"}],
+        "blocking_issues": [],
+    }
+
+    approved = {
+        "decision": "approve",
+        "comments": [{"file": "README.md", "severity": "minor", "message": "Update README later."}],
+        "covered_ac_ids": ["AC1"],
+    }
+    assert review_approved(approved, ac_catalog={"AC1": "ok"}) == ("PASS", "tests_and_review_passed")
+    assert route_after_reviewer({"test_results": passing_tests, "review": approved, "rounds": 1}, settings) == "finish"
+
+    rejected = {
+        "decision": "request_changes",
+        "comments": [{"file": "app.py", "severity": "blocker", "message": "Must fix."}],
+        "covered_ac_ids": ["AC1"],
+    }
+    assert review_approved(rejected, ac_catalog={"AC1": "ok"}) == ("REJECT", "reviewer_rejected")
+    assert route_after_reviewer({"test_results": passing_tests, "review": rejected, "rounds": 1}, settings) == "developer"
+
+    final_rejected = {
+        "decision": "reject_final",
+        "comments": [{"file": "app.py", "severity": "blocker", "message": "Out of scope."}],
+        "covered_ac_ids": ["AC1"],
+    }
+    assert route_after_reviewer({"test_results": passing_tests, "review": final_rejected, "rounds": 1}, settings) == "finish"
+
+
 @pytest.mark.asyncio
 async def test_pass_in_round_one_stops_early_after_review():
     runner = ScriptedRunner()
@@ -777,7 +815,11 @@ async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tm
                 })
             }
         elif role_id == "coder":
-            if len(body["messages"]) == 2:
+            last_msg = body["messages"][-1]
+            if len(body["messages"]) == 2 or (
+                last_msg.get("role") == "user"
+                and "session_continuation" in str(last_msg.get("content", ""))
+            ):
                 coder_round["n"] += 1
                 coder_round["turns"] = 0
             coder_round["turns"] += 1
@@ -889,7 +931,7 @@ async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tm
     coder_bodies = [body for role_id, body in captured if role_id == "coder"]
     r1_coder = coder_bodies[:coder_handoff_turn]
     assert len(r1_coder) == coder_handoff_turn
-    assert not r1_coder[-1].get("tools"), f"Turn {coder_handoff_turn} should be final_call with tools unavailable"
+    assert r1_coder[-1].get("tool_choice") == "none", f"Turn {coder_handoff_turn} should be final_call with tool_choice=none"
     for turn_idx, body in enumerate(r1_coder, 1):
         assert body["messages"][0] == r1_coder[0]["messages"][0], f"system changed on r1 turn {turn_idx}"
         assert body["messages"][1] == r1_coder[0]["messages"][1], f"task_handoff changed on r1 turn {turn_idx}"

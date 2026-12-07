@@ -5,7 +5,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from test_lifecycle_loop import FINAL, make_runner, request, tool
+from test_lifecycle_loop import make_runner, request, tool
 from test_model_profiles import call_context
 
 from raac.common.errors import RunGuardError
@@ -54,7 +54,7 @@ class Bytes(httpx.AsyncByteStream):
         self.closed = True
 
 
-def client_for(tmp_path, body, *, trace=True, error=None, pause=None):
+def client_for(tmp_path, body, *, trace=True, error=None, pause=None, invalid_stream_max_retries=0, invalid_stream_retry_delay_seconds=0.0):
     stream = Bytes(body, error=error, pause=pause)
     requests = []
 
@@ -62,8 +62,15 @@ def client_for(tmp_path, body, *, trace=True, error=None, pause=None):
         requests.append(json.loads(request.content))
         return httpx.Response(200, stream=stream)
 
-    client = LLMClient(LLMConfig(model='fixture'), log_path=tmp_path / 'llm.jsonl',
-                       stream=True, trace_content=trace, transport=httpx.MockTransport(respond))
+    client = LLMClient(
+        LLMConfig(
+            model='fixture',
+            invalid_stream_max_retries=invalid_stream_max_retries,
+            invalid_stream_retry_delay_seconds=invalid_stream_retry_delay_seconds,
+        ),
+        log_path=tmp_path / 'llm.jsonl',
+        stream=True, trace_content=trace, transport=httpx.MockTransport(respond),
+    )
     return client, stream, requests
 
 
@@ -210,8 +217,12 @@ async def test_terminal_tool_call_waits_for_clean_eof_before_execution(tmp_path,
     await client.aclose()
     gate, executed = asyncio.Event(), []
     first = Bytes(wire(event({'tool_calls': [{'index': 0, **tool()}]}, 'tool_calls', usage=USAGE), done=False), pause=gate)
+    final = {
+        'code_context': [{'path': 'value.py', 'symbol': 'VALUE', 'note': 'Read source'}],
+        'acceptance_criteria': ['The value in value.py was read'],
+    }
     replies = [httpx.Response(200, stream=first),
-               httpx.Response(200, content=wire(event({'content': json.dumps(FINAL)}, 'stop', usage=USAGE), done=False))]
+               httpx.Response(200, content=wire(event({'content': json.dumps(final)}, 'stop', usage=USAGE), done=False))]
     client.stream = True
     client._http = httpx.AsyncClient(base_url='http://fixture/', transport=httpx.MockTransport(lambda _: replies.pop(0)))
     execute = runner.tools.execute
@@ -225,7 +236,7 @@ async def test_terminal_tool_call_waits_for_clean_eof_before_execution(tmp_path,
         await asyncio.sleep(.02)
         assert not task.done() and not executed
         gate.set()
-        assert (await task)['acceptance_criteria'] == FINAL['acceptance_criteria'] and len(executed) == 1
+        assert (await task)['acceptance_criteria'] == final['acceptance_criteria'] and len(executed) == 1
     finally:
         if not task.done():
             task.cancel()
@@ -519,3 +530,127 @@ def test_tool_call_progress_is_one_entry_separate_from_output():
         state.apply({**base, 'sequence': i + 1, 'event': kind, 'text': text})
     entries = [entry for _, entry in state.agents[('run', 'activation')].entries]
     assert entries == ['Tool call [call]\nedit_file {"path":1}', 'Output [call]\ndone']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [b"", b"data: [DONE]\r\n", wire(event(finish='stop'))])
+async def test_9router_transient_upstream_banner_stream_retries_and_recovers(tmp_path, ending):
+    transient = wire(event({'content': '[Error] Upstream service temporarily unavailable'}), done=False) + ending
+    ok = wire(event({'content': 'recovered'}, 'stop', usage=USAGE), done=False)
+    bodies = [transient, ok]
+    requests = []
+
+    def respond(req):
+        requests.append(json.loads(req.content))
+        return httpx.Response(200, stream=Bytes(bodies.pop(0)))
+
+    client = LLMClient(
+        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0,
+                  invalid_stream_max_retries=3, invalid_stream_retry_delay_seconds=0.0),
+        log_path=tmp_path / 'llm.jsonl',
+        stream=True,
+        trace_content=True,
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        result = await client.complete([], context=call_context())
+        assert result.message['content'] == 'recovered'
+        assert result.usage == USAGE
+        assert len(requests) == 2
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is True
+        events = [json.loads(line) for line in client.log_path.read_text(encoding='utf-8').splitlines()]
+        failed_call = next(e for e in events if e.get('event') == 'llm_call' and e.get('error') == 'InvalidStream')
+        assert failed_call['response_error'] == 'upstream_temporarily_unavailable'
+        assert failed_call['retry_scheduled'] is True
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_9router_transient_upstream_banner_exhausts_retries_without_poisoning_usage(tmp_path):
+    transient = wire(event({'content': '[Error] Upstream service temporarily unavailable'}), done=False)
+    requests = []
+
+    def respond(req):
+        requests.append(json.loads(req.content))
+        return httpx.Response(200, stream=Bytes(transient))
+
+    client = LLMClient(
+        LLMConfig(model='fixture', max_retries=2, backoff_seconds=0.0,
+                  invalid_stream_max_retries=3, invalid_stream_retry_delay_seconds=0.0),
+        log_path=tmp_path / 'llm.jsonl',
+        stream=True,
+        trace_content=True,
+        transport=httpx.MockTransport(respond),
+    )
+    try:
+        with pytest.raises(LLMError, match='upstream_temporarily_unavailable'):
+            await client.complete([], context=call_context())
+        assert len(requests) == 4
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is True
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_stream_retries_3_times_every_15s_and_resets_after_recovery(tmp_path, monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, 'sleep', fake_sleep)
+
+    bad = wire(event({'content': 'partial'}), done=False)  # incomplete_stream
+    ok = wire(event({'content': 'ok'}, 'stop', usage=USAGE), done=False)
+    # Call 1: fail 2 times then recover -> uses 2 retries (15s each), then resets counter.
+    # Call 2: fail 3 times then recover -> gets full 3 retries again (15s each)!
+    # Call 3: fail 4 times -> exhausts 3 retries and raises LLMError.
+    bodies = [bad, bad, ok, bad, bad, bad, ok, bad, bad, bad, bad]
+    requests = []
+
+    def respond(req):
+        requests.append(json.loads(req.content))
+        return httpx.Response(200, stream=Bytes(bodies.pop(0)))
+
+    cfg = LLMConfig(model='fixture')
+    assert cfg.invalid_stream_max_retries == 3
+    assert cfg.invalid_stream_retry_delay_seconds == 15.0
+    client = LLMClient(cfg, log_path=tmp_path / 'llm.jsonl', stream=True, transport=httpx.MockTransport(respond))
+    try:
+        r1 = await client.complete([], context=call_context())
+        assert r1.message['content'] == 'ok'
+        assert sleeps == [15.0, 15.0]
+        assert 'profiles-run' not in client.upstream_errors
+
+        r2 = await client.complete([], context=call_context())
+        assert r2.message['content'] == 'ok'
+        assert sleeps == [15.0, 15.0, 15.0, 15.0, 15.0]
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is True
+
+        with pytest.raises(LLMError, match='incomplete_stream'):
+            await client.complete([], context=call_context())
+        assert len(requests) == 11
+        assert sleeps == [15.0] * 8
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is False
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    "Phân tích lỗi: [Error] Upstream service temporarily unavailable",
+    "[Error] Upstream service temporarily unavailable\nDữ liệu trả lời đang viết",
+    "[Error] Upstream service temporarily unavailable, continuing with analysis",
+])
+async def test_partial_assistant_output_mentioning_error_never_retries(tmp_path, content):
+    # Có nội dung trả lời thật hoặc có tool call -> không phải banner lỗi từ proxy, tuyệt đối không retry.
+    body = wire(event({'content': content}), done=False)
+    client, _, requests = client_for(tmp_path, body)
+    try:
+        with pytest.raises(LLMError):
+            await client.complete([], context=call_context())
+        assert len(requests) == 1
+        assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is False
+    finally:
+        await client.aclose()
