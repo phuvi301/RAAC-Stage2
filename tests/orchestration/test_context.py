@@ -437,3 +437,27 @@ def test_task_artifact_includes_setup_and_retry_acs_matching_ac_catalog():
         role="Planner",
     )
     assert req["artifacts"]["ac_catalog"] == catalog
+
+
+def test_setup_checks_group_multiple_env_vars_by_example_file():
+    from raac.orchestration.context import macro_acceptance_criteria
+
+    task = {
+        "id": "T1",
+        "title": "Backend setup",
+        "env_examples": {
+            "DB_HOST": ".env.example",
+            "DB_PORT": ".env.example",
+            "DB_PASS": ".env.example",
+            "FRONTEND_API": "frontend/.env.example",
+        },
+        "startup_guides": {"Backend": "README.md"},
+        "context_slice": {},
+    }
+    acs = macro_acceptance_criteria(task, {"tasks": [task]})
+    assert [ac["id"] for ac in acs] == ["AC-SETUP-1", "AC-SETUP-2", "AC-SETUP-3"]
+    assert "DB_HOST, DB_PORT, DB_PASS" in acs[0]["description"]
+    assert ".env.example" in acs[0]["description"]
+    assert "FRONTEND_API" in acs[1]["description"]
+    assert "frontend/.env.example" in acs[1]["description"]
+    assert "README.md" in acs[2]["description"]

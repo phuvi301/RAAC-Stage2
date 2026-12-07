@@ -480,3 +480,23 @@ def test_brownfield_root_task_does_not_require_manifest_in_target_paths(tmp_path
     runtime = FakeRuntime(pm_output(tasks_with(0, target_paths=["src/shop/core", "tests"])))
     run(project_manager.run(ready(tmp_path, architecture=arch), runtime, CONFIG))
     assert len(runtime.requests) == 1
+
+
+def test_cross_cutting_fr_ac_cannot_be_assigned_only_before_its_api_exists(tmp_path):
+    arch = sa_output()
+    # FR-1 is served by API-1 (in T2) AND API-2 (in T3). If T1 hoards FR-1.AC1 + FR-1.AC2 without API-1/API-2,
+    # check_against must flag the DAG testability violation.
+    arch["api_contracts"][1]["fr_ids"] = [*arch["api_contracts"][1].get("fr_ids", []), "FR-1"]
+    bad_tasks = pm_tasks()
+    # Move FR-1 ACs to T1 (which has no API-1 or API-2)
+    bad_tasks[0]["acceptance_criteria_ids"] = ["FR-1.AC1", "FR-1.AC2"]
+    bad_tasks[1]["acceptance_criteria_ids"] = ["FR-2.AC1"]
+    check = project_manager.check_against(BA_SPEC, arch)
+    problems = check(ProjectManagerOutput.model_validate(pm_output(bad_tasks)))
+    assert any("FR-1" in p and "API-1" in p for p in problems), problems
+
+    # Placing FR-1.AC1 on T2 (has API-1) and FR-1.AC2 on T3 (depends on T2, has API-2) satisfies DAG testability
+    good_tasks = pm_tasks()
+    good_tasks[1]["acceptance_criteria_ids"] = ["FR-1.AC1", "FR-2.AC1"]
+    good_tasks[2]["acceptance_criteria_ids"] = [*good_tasks[2]["acceptance_criteria_ids"], "FR-1.AC2"]
+    assert check(ProjectManagerOutput.model_validate(pm_output(good_tasks))) == []

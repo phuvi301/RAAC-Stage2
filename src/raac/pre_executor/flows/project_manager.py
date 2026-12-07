@@ -195,6 +195,63 @@ def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
                      if ac_id not in holders]
         covered_modules = {mid for task in tasks for mid in task.module_ids}
         problems += [f"module {mid} is not covered by any task" for mid in modules if mid not in covered_modules]
+
+        # Kiểm tra tính test được theo thứ tự DAG: API phục vụ FR của task không được chỉ xuất hiện ở task sau.
+        if not cycle and all(dep in known for task in tasks for dep in task.depends_on):
+            by_id = {task.id: task for task in tasks}
+            available_apis: dict[str, set[str]] = {}
+
+            def _apis_for(tid: str) -> set[str]:
+                if tid not in available_apis:
+                    t = by_id[tid]
+                    apis = set(t.api_contract_ids)
+                    for dep in t.depends_on:
+                        if dep != tid:
+                            apis |= _apis_for(dep)
+                    available_apis[tid] = apis
+                return available_apis[tid]
+
+            for tid in by_id:
+                _apis_for(tid)
+
+            assigned_apis = {aid for task in tasks for aid in task.api_contract_ids}
+            fr_to_apis: dict[str, set[str]] = {}
+            for api in sa_data.get("api_contracts") or []:
+                aid = api.get("id")
+                if not aid or aid not in assigned_apis:
+                    continue
+                for fr_id in api.get("fr_ids") or []:
+                    fr_to_apis.setdefault(fr_id, set()).add(aid)
+
+            fr_holders: dict[str, list[str]] = {}
+            for task in tasks:
+                task_frs = list(dict.fromkeys(
+                    acceptance[ac_id]["fr"]["id"]
+                    for ac_id in task.acceptance_criteria_ids
+                    if ac_id in acceptance and not _manual(acceptance[ac_id]["ac"])
+                ))
+                for fr_id in task_frs:
+                    fr_holders.setdefault(fr_id, []).append(task.id)
+                    apis_for_fr = fr_to_apis.get(fr_id)
+                    if apis_for_fr and not (apis_for_fr & available_apis[task.id]):
+                        problems.append(
+                            f"task {task.id} owns ACs of {fr_id}, but none of its API contracts "
+                            f"{sorted(apis_for_fr)} are available in {task.id} or its dependencies; "
+                            "move those ACs to a task after those APIs exist or add depends_on/api_contract_ids"
+                        )
+
+            for fr_id, apis_for_fr in fr_to_apis.items():
+                owner_tasks = fr_holders.get(fr_id)
+                if not owner_tasks:
+                    continue
+                reachable_for_fr = set().union(*(available_apis[tid] for tid in owner_tasks))
+                missing_apis = sorted(apis_for_fr - reachable_for_fr)
+                if missing_apis:
+                    problems.append(
+                        f"{fr_id} depends on API contracts {missing_apis} that are not available in any task "
+                        f"owning its ACs ({owner_tasks}); move cross-cutting ACs of {fr_id} to a later task "
+                        "where those APIs exist"
+                    )
         return problems
     return check
 

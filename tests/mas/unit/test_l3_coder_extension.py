@@ -26,21 +26,40 @@ class _FakeClient:
         self.events.append({"event": event, **context, **details})
 
 
-def _make_runner(tmp_path: Path, *, max_extra: int = 10, step: int = 5):
-    role_spec = SimpleNamespace(
+def _make_runner(
+    tmp_path: Path,
+    *,
+    max_extra: int = 10,
+    step: int = 5,
+    tester_max_extra: int = 6,
+    tester_step: int = 3,
+):
+    coder_spec = SimpleNamespace(
         id="coder", name="Coder", max_llm_calls=20,
         model=SimpleNamespace(ref="default"),
     )
-    role = SimpleNamespace(spec=role_spec, system_prompt="S", prompt_hash="h")
-    registry = SimpleNamespace(version="0.25.0", roles={"coder": role_spec}, get=lambda _n: role)
-    workspace = SimpleNamespace(code_edit_count=0)
+    tester_spec = SimpleNamespace(
+        id="tester", name="Tester", max_llm_calls=15,
+        model=SimpleNamespace(ref="default"),
+    )
+    roles_map = {
+        "coder": SimpleNamespace(spec=coder_spec, system_prompt="S", prompt_hash="h"),
+        "tester": SimpleNamespace(spec=tester_spec, system_prompt="S", prompt_hash="h"),
+    }
+    registry = SimpleNamespace(
+        version="0.25.0",
+        roles={"coder": coder_spec, "tester": tester_spec},
+        get=lambda name: roles_map[name.lower()],
+    )
+    workspace = SimpleNamespace(code_edit_count=0, test_edit_count=0)
     tools = SimpleNamespace(workspace=workspace)
     client = _FakeClient(tmp_path / "llm.jsonl")
     runner = AgentRunner(
         registry, client, tools, provenance={},
         l3_coder_max_extra_calls=max_extra, l3_coder_extension_step=step,
+        l3_tester_max_extra_calls=tester_max_extra, l3_tester_extension_step=tester_step,
     )
-    return runner, role, workspace, client
+    return runner, roles_map["coder"], workspace, client
 
 
 def test_l3_coder_extends_when_making_file_edits_up_to_cap(tmp_path: Path):
@@ -97,6 +116,73 @@ def test_non_l3_coder_never_extends_budget(tmp_path: Path, level: str):
 
     workspace.code_edit_count = 12
     assert runner._effective_call_budget(state, role, ctx) == 20
+    assert state["call_extensions"] == 0
+    assert client.events == []
+
+
+def test_l3_tester_extends_when_making_test_edits_up_to_cap(tmp_path: Path):
+    runner, _coder, workspace, client = _make_runner(tmp_path, tester_max_extra=6, tester_step=3)
+    tester_role = runner.registry.get("Tester")
+    state = {"turn": 14, "call_budget": 15, "call_extensions": 0, "last_extension_edit_count": 0}
+    ctx = {"level": "L3", "role": "Tester", "turn": 14}
+
+    # Before handoff turn (turn 13 of 15): does not extend early
+    state["turn"] = 13
+    workspace.test_edit_count = 2
+    assert runner._effective_call_budget(state, tester_role, ctx) == 15
+    assert state["call_extensions"] == 0
+
+    # At handoff turn (14 of 15) with test edits -> grants first +3 (15 -> 18)
+    state["turn"] = 14
+    assert runner._effective_call_budget(state, tester_role, ctx) == 18
+    assert state["call_extensions"] == 3
+    assert state["last_extension_edit_count"] == 2
+    assert len(client.events) == 1 and client.events[-1]["event"] == "tester_budget_extended"
+
+    # At next handoff turn (17 of 18) with MORE test edits -> grants second +3 (18 -> 21, hitting +6 cap)
+    state["turn"] = 17
+    workspace.test_edit_count = 4
+    assert runner._effective_call_budget(state, tester_role, ctx) == 21
+    assert state["call_extensions"] == 6
+    assert len(client.events) == 2
+
+    # At handoff turn (20 of 21) even with more edits -> cap reached, no further extension
+    state["turn"] = 20
+    workspace.test_edit_count = 6
+    assert runner._effective_call_budget(state, tester_role, ctx) == 21
+    assert state["call_extensions"] == 6
+    assert len(client.events) == 2
+
+
+def test_l3_tester_does_not_extend_when_stalled_without_new_test_edits(tmp_path: Path):
+    runner, _coder, workspace, client = _make_runner(tmp_path, tester_max_extra=6, tester_step=3)
+    tester_role = runner.registry.get("Tester")
+    state = {"turn": 14, "call_budget": 15, "call_extensions": 0, "last_extension_edit_count": 0}
+    ctx = {"level": "L3", "role": "Tester", "turn": 14}
+
+    # No test edits made -> no extension
+    workspace.test_edit_count = 0
+    assert runner._effective_call_budget(state, tester_role, ctx) == 15
+    assert state["call_extensions"] == 0
+    assert client.events == []
+
+    # After 1 extension at test_edit_count=2, if Tester makes NO new test edits -> no 2nd extension
+    workspace.test_edit_count = 2
+    assert runner._effective_call_budget(state, tester_role, ctx) == 18
+    state["turn"] = 17
+    assert runner._effective_call_budget(state, tester_role, ctx) == 18
+    assert state["call_extensions"] == 3
+
+
+@pytest.mark.parametrize("level", ["L1", "L2"])
+def test_non_l3_tester_never_extends_budget(tmp_path: Path, level: str):
+    runner, _coder, workspace, client = _make_runner(tmp_path, tester_max_extra=6, tester_step=3)
+    tester_role = runner.registry.get("Tester")
+    state = {"turn": 14, "call_budget": 15, "call_extensions": 0, "last_extension_edit_count": 0}
+    ctx = {"level": level, "role": "Tester", "turn": 14}
+
+    workspace.test_edit_count = 5
+    assert runner._effective_call_budget(state, tester_role, ctx) == 15
     assert state["call_extensions"] == 0
     assert client.events == []
 
@@ -181,58 +267,70 @@ async def test_chain_review_loop_routes_local_bug_to_coder_and_arch_bug_to_plann
             self.calls.append((role, request))
             if role == "Analyst":
                 return RoleHandoff({
-                    "product_goal": "Demo",
-                    "target_users": ["User"],
-                    "user_flows": [{"id": "UF1", "title": "Main", "actor": "User", "steps": ["Run X"]}],
-                    "functional_requirements": [{"id": "FR1", "description": "Do X", "priority": "high"}],
-                    "acceptance_criteria": ["Works"],
-                    "non_functional_requirements": [],
-                    "out_of_scope": [],
+                    "code_context": [{"path": "app.py", "symbol": "run", "note": "Do X"}],
+                    "conflicts": [],
                     "assumptions": [],
-                    "open_questions": [],
+                    "acceptance_criteria": ["Works"],
+                    "constraints": [],
                 }, {})
             if role == "Planner":
                 ac_id = next(iter(request["artifacts"]["ac_catalog"]))
                 return RoleHandoff({
-                    "steps": [{"id": 1, "phase": "core_service", "description": "Implement", "files": ["app.py"],
-                               "depends_on": [], "ac_ids": [ac_id], "verification": "pytest"}],
-                    "covered_ac_ids": [ac_id],
-                    "test_strategy": {"test_framework": "pytest", "test_command": "pytest", "working_directory": ".",
-                                      "unit_and_integration_scope": "unit", "acceptance_test_plan": [ac_id]},
+                    "steps": [{"id": 1, "description": "Implement", "files": ["app.py"], "ac_ids": [ac_id]}],
                     "interface_contracts": {},
-                    "final_deliverables": ["app.py"],
                 }, {})
             if role == "Coder":
                 rnd = request.get("round", 0)
                 return RoleHandoff(
-                    f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+v{rnd}\n",
-                    {"summary": f"round {rnd}"},
+                    {"summary": f"round {rnd}", "blockers": []},
+                    {
+                        "patch": f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+v{rnd}\n",
+                        "execution_evidence": [],
+                        "repository_changes": [],
+                    },
                 )
             if role == "Tester":
                 ph = request["artifacts"]["patch_hash"]
                 ac_id = next(iter(request["artifacts"]["ac_catalog"]))
-                return RoleHandoff({
-                    "tests_to_run": ["test_app.py"],
-                    "results": [{"test": "test_app.py::test_ok", "status": "passed", "details": ""}],
-                    "verdict": "pass",
-                    "covered_ac_ids": [ac_id],
-                    "acceptance_results": [{"ac_id": ac_id, "status": "passed", "verified_by": ["test_app.py::test_ok"], "details": ""}],
-                }, {"patch_hash": ph, "tests_run": 1, "failed": 0, "skipped": 0, "status": "passed",
-                    "test_cases": ["test_app.py::test_ok"], "summary": "1 passed"})
+                return RoleHandoff(
+                    {
+                        "covered_ac_ids": [ac_id],
+                        "failure_scope": "none",
+                        "notes": [],
+                    },
+                    {
+                        "patch_hash": ph,
+                        "status": "passed",
+                        "tests_run": 1,
+                        "failed": 0,
+                        "skipped": 0,
+                        "test_cases": ["test_app.py::test_ok"],
+                        "summary": "1 passed",
+                    },
+                )
             if role == "Reviewer":
                 self.review_count += 1
                 ph = request["artifacts"]["patch_hash"]
                 ac_id = next(iter(request["artifacts"]["ac_catalog"]))
                 if self.review_count == 1:
-                    return RoleHandoff({
-                        "decision": "request_changes", "stop": False, "completion_status": "needs_changes",
-                        "summary": "Fix issue", "blocking_failures": ["Fix issue"],
-                        "comments": self.first_review_comments, "covered_ac_ids": [ac_id],
-                    }, {"patch_hash": ph})
-                return RoleHandoff({
-                    "decision": "approve", "stop": True, "completion_status": "completed",
-                    "summary": "LGTM", "blocking_failures": [], "comments": [], "covered_ac_ids": [ac_id],
-                }, {"patch_hash": ph})
+                    return RoleHandoff(
+                        {
+                            "decision": "request_changes",
+                            "summary": "Fix issue",
+                            "comments": self.first_review_comments,
+                            "covered_ac_ids": [ac_id],
+                        },
+                        {"patch_hash": ph},
+                    )
+                return RoleHandoff(
+                    {
+                        "decision": "approve",
+                        "summary": "LGTM",
+                        "comments": [],
+                        "covered_ac_ids": [ac_id],
+                    },
+                    {"patch_hash": ph},
+                )
             raise AssertionError(f"Unexpected role: {role}")
 
     async def _run(comments):
@@ -248,7 +346,7 @@ async def test_chain_review_loop_routes_local_bug_to_coder_and_arch_bug_to_plann
 
     # Local security bug -> Reviewer goes straight to Coder (Planner called only once!)
     r_local, out_local = await _run([{
-        "file": "app.py", "line": 10, "category": "security_constraints",
+        "file": "app.py", "line": 10,
         "severity": "blocker", "message": "Check role before validating body",
     }])
     assert [role for role, _ in r_local.calls] == [
@@ -260,7 +358,7 @@ async def test_chain_review_loop_routes_local_bug_to_coder_and_arch_bug_to_plann
 
     # Architecture issue -> Reviewer routes back to Planner -> Coder
     r_arch, out_arch = await _run([{
-        "file": "app.py", "line": 1, "category": "architecture_consistency",
+        "file": "app.py", "line": 1,
         "severity": "blocker", "message": "Wrong module boundary",
     }])
     assert [role for role, _ in r_arch.calls] == [
@@ -268,5 +366,5 @@ async def test_chain_review_loop_routes_local_bug_to_coder_and_arch_bug_to_plann
     ]
     assert out_arch["verdict"] == "PASS"
     sent_arch = [e for e in out_arch["events"] if e["event"] == "review_feedback_sent"]
-    assert [(e["target"], e["routing_reason"]) for e in sent_arch] == [("planner", "architecture_consistency")]
+    assert [(e["target"], e["routing_reason"]) for e in sent_arch] == [("planner", "replan_signal:module boundary")]
 

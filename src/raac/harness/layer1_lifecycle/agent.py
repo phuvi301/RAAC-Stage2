@@ -64,10 +64,16 @@ class AgentRunner:
         role_model_refs: dict[str, str] | None = None,
         l3_coder_max_extra_calls: int = 10,
         l3_coder_extension_step: int = 5,
+        l3_tester_max_extra_calls: int = 6,
+        l3_tester_extension_step: int = 3,
+        max_tool_calls_per_turn: int = 16,
     ):
         self.role_model_refs = dict(role_model_refs or {})
         self.l3_coder_max_extra_calls = max(0, int(l3_coder_max_extra_calls))
         self.l3_coder_extension_step = max(1, int(l3_coder_extension_step))
+        self.l3_tester_max_extra_calls = max(0, int(l3_tester_max_extra_calls))
+        self.l3_tester_extension_step = max(1, int(l3_tester_extension_step))
+        self.max_tool_calls_per_turn = max(1, int(max_tool_calls_per_turn))
         client.config.resolve_role_models(
             {role.id: self._model_ref(role) for role in registry.roles.values()}
         )
@@ -711,7 +717,11 @@ class AgentRunner:
             "turn": 0,
             "call_budget": role.spec.max_llm_calls,
             "call_extensions": 0,
-            "last_extension_edit_count": self.tools.workspace.code_edit_count,
+            "last_extension_edit_count": (
+                getattr(self.tools.workspace, "test_edit_count", 0)
+                if role.spec.name == "Tester"
+                else self.tools.workspace.code_edit_count
+            ),
             "messages": self._build_initial_messages(role, request, context),
             "code_edits_before": self.tools.workspace.code_edit_count,
             "environment_revision": self.tools.workspace.environment.revision,
@@ -737,16 +747,19 @@ class AgentRunner:
                 else max(0, state["deadline_at"] - time.time())
             )
             role_spec = self.registry.get(state["context"]["role"]).spec
-            max_possible_calls = role_spec.max_llm_calls + (
+            extra_budget = (
                 self.l3_coder_max_extra_calls
                 if role_spec.name == "Coder" and state["context"].get("level") == "L3"
+                else self.l3_tester_max_extra_calls
+                if role_spec.name == "Tester" and state["context"].get("level") == "L3"
                 else 0
             )
+            max_possible_calls = role_spec.max_llm_calls + extra_budget
             async with asyncio.timeout(timeout):
                 result = await build_event_loop(self).ainvoke(
                     state,
                     {
-                        "recursion_limit": 16 * max_possible_calls + 32
+                        "recursion_limit": (2 * self.max_tool_calls_per_turn + 8) * max_possible_calls + 32
                     },
                 )
             self._save_coder_session(result)
@@ -793,32 +806,40 @@ class AgentRunner:
         return state
 
     def _effective_call_budget(self, state, role, call_context) -> int:
-        """Trần lượt gọi hiện tại; riêng Coder ở L3 được gia hạn tối đa +l3_coder_max_extra_calls nếu có tiến triển ghi file mới."""
+        """Trần lượt gọi hiện tại; Coder (+10, bước +5) và Tester (+6, bước +3) ở L3 được gia hạn nếu có tiến triển ghi file mới."""
         effective_max = int(state.get("call_budget", role.spec.max_llm_calls))
-        if (
-            role.spec.name == "Coder"
-            and call_context.get("level") == "L3"
-            and self.l3_coder_max_extra_calls > 0
-            and state["turn"] >= effective_max
-        ):
+        if call_context.get("level") != "L3":
+            return effective_max
+        handoff_turn = effective_max - 1 if effective_max >= 3 else effective_max
+        if state["turn"] < handoff_turn:
+            return effective_max
+        if role.spec.name == "Coder" and self.l3_coder_max_extra_calls > 0:
             edits = self.tools.workspace.code_edit_count
-            prev_edits = int(state.get("last_extension_edit_count", state.get("code_edits_before", 0)))
-            used_extra = int(state.get("call_extensions", 0))
-            if edits > prev_edits and used_extra < self.l3_coder_max_extra_calls:
-                grant = min(self.l3_coder_extension_step, self.l3_coder_max_extra_calls - used_extra)
-                effective_max += grant
-                state["call_budget"] = effective_max
-                state["call_extensions"] = used_extra + grant
-                state["last_extension_edit_count"] = edits
-                self.client.trace_event(
-                    call_context,
-                    "coder_budget_extended",
-                    added_calls=grant,
-                    new_max_llm_calls=effective_max,
-                    total_extra_calls=state["call_extensions"],
-                    code_edit_count=edits,
-                    previous_edit_count=prev_edits,
-                )
+            max_extra, step = self.l3_coder_max_extra_calls, self.l3_coder_extension_step
+            event_name, count_key = "coder_budget_extended", "code_edit_count"
+        elif role.spec.name == "Tester" and self.l3_tester_max_extra_calls > 0:
+            edits = getattr(self.tools.workspace, "test_edit_count", 0)
+            max_extra, step = self.l3_tester_max_extra_calls, self.l3_tester_extension_step
+            event_name, count_key = "tester_budget_extended", "test_edit_count"
+        else:
+            return effective_max
+        prev_edits = int(state.get("last_extension_edit_count", state.get("code_edits_before", 0)))
+        used_extra = int(state.get("call_extensions", 0))
+        if edits > prev_edits and used_extra < max_extra:
+            grant = min(step, max_extra - used_extra)
+            effective_max += grant
+            state["call_budget"] = effective_max
+            state["call_extensions"] = used_extra + grant
+            state["last_extension_edit_count"] = edits
+            self.client.trace_event(
+                call_context,
+                event_name,
+                added_calls=grant,
+                new_max_llm_calls=effective_max,
+                total_extra_calls=state["call_extensions"],
+                previous_edit_count=prev_edits,
+                **{count_key: edits},
+            )
         return effective_max
 
     async def _reason(self, state):
@@ -1053,7 +1074,7 @@ class AgentRunner:
         if calls:
             if state["turn"] >= handoff_turn:
                 raise AgentExecutionError("agent_call_limit")
-            if not isinstance(calls, list) or len(calls) > 8:
+            if not isinstance(calls, list) or len(calls) > 64:
                 raise AgentExecutionError("too_many_tool_calls")
             state["messages"].append(
                 {
@@ -1160,6 +1181,25 @@ class AgentRunner:
         ):
             raise AgentExecutionError("invalid_tool_call")
         function, context = call["function"], state["call_context"]
+        if state["tool_index"] >= self.max_tool_calls_per_turn:
+            observation = {
+                "ok": False,
+                "error_kind": "ToolBatchLimitExceeded",
+                "error": (
+                    f"Per-turn tool batch limit ({self.max_tool_calls_per_turn}) reached; "
+                    "previous calls in this turn succeeded — re-issue this call in the next turn."
+                ),
+            }
+            self.client.trace_event(
+                context,
+                "tool_batch_limit_exceeded",
+                tool_call_id=call["id"],
+                tool_name=function.get("name"),
+                tool_index=state["tool_index"],
+                max_tool_calls_per_turn=self.max_tool_calls_per_turn,
+            )
+            state.update(observation=observation, phase="observe")
+            return
         try:
             arguments = json.loads(function["arguments"])
         except (ValueError, KeyError, TypeError) as exc:

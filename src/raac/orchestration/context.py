@@ -226,12 +226,22 @@ def _retry_checks(task: dict[str, Any], tasks_data: dict[str, Any]) -> dict[str,
 
 
 def _setup_checks(task: dict[str, Any]) -> list[str]:
-    checks = [
-        f"Verify {path} documents {name}, its purpose and a safe example or placeholder consistent with "
-        "the implemented configuration. Keep real credentials out of the example."
-        for name, path in task.get("env_examples", {}).items()
-    ]
-    for component, guide in task.get("startup_guides", {}).items():
+    by_path: dict[str, list[str]] = {}
+    for name, path in (task.get("env_examples") or {}).items():
+        by_path.setdefault(path, []).append(name)
+    checks = []
+    for path, names in by_path.items():
+        if len(names) == 1:
+            checks.append(
+                f"Verify {path} documents {names[0]}, its purpose and a safe example or placeholder consistent with "
+                "the implemented configuration. Keep real credentials out of the example."
+            )
+        else:
+            checks.append(
+                f"Verify {path} documents {', '.join(names)}, their purpose and safe examples or placeholders "
+                "consistent with the implemented configuration. Keep real credentials out of the example."
+            )
+    for component, guide in (task.get("startup_guides") or {}).items():
         checks.append(
             f"Follow {guide} for {component} from a clean setup using the documented prerequisites, directory, "
             "installation, configuration and start command. Report the observed readiness check and stop the test "

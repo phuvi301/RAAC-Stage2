@@ -180,6 +180,7 @@ async def test_coder_prefix_stays_byte_identical_across_turns_and_final_call(tmp
         ],
     )
     object.__setattr__(runner.registry.get("Coder").spec, "max_llm_calls", 4)
+    runner.l3_coder_max_extra_calls = 0
     try:
         handoff = await runner("Coder", request())
         assert handoff.output == {"summary": "Updated value", "blockers": []}
@@ -247,3 +248,37 @@ async def test_reviewer_approve_missing_covered_ac_ids_repairs_once(tmp_path):
         assert runner.checkpoints.latest_run("run-one")["output_recoveries"] == 1
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_tool_call_batch_allows_10_calls_and_soft_rejects_overflow(tmp_path):
+    # 1. Default cap=16 executes a 10-call batch cleanly (no too_many_tool_calls crash)
+    ten_reads = [tool("read_file", {"path": "value.py"}, f"read-{i}") for i in range(10)]
+    runner, client, seen = make_runner(
+        tmp_path,
+        [{"tool_calls": ten_reads}, {"content": json.dumps(FINAL)}],
+    )
+    try:
+        assert await runner("Analyst", request()) == FINAL
+        tool_msgs = [m for m in seen[1]["messages"] if m.get("role") == "tool"]
+        assert len(tool_msgs) == 10
+        assert all(json.loads(m["content"])["ok"] is True for m in tool_msgs)
+    finally:
+        await client.aclose()
+
+    # 2. Overflow beyond max_tool_calls_per_turn executes first N and soft-rejects the rest
+    three_reads = [tool("read_file", {"path": "value.py"}, f"over-{i}") for i in range(3)]
+    runner2, client2, seen2 = make_runner(
+        tmp_path / "overflow",
+        [{"tool_calls": three_reads}, {"content": json.dumps(FINAL)}],
+    )
+    runner2.max_tool_calls_per_turn = 2
+    try:
+        assert await runner2("Analyst", request()) == FINAL
+        tool_msgs = [m for m in seen2[1]["messages"] if m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == ["over-0", "over-1", "over-2"]
+        parsed = [json.loads(m["content"]) for m in tool_msgs]
+        assert parsed[0]["ok"] is True and parsed[1]["ok"] is True
+        assert parsed[2]["ok"] is False and parsed[2]["error_kind"] == "ToolBatchLimitExceeded"
+    finally:
+        await client2.aclose()
