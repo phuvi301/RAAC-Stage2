@@ -121,7 +121,7 @@ def _arguments(call):
                 len(str(item.get("old_text", ""))) + len(str(item.get("new_text", "")))
                 for item in edits if isinstance(item, dict)
             )
-        args["context_note"] = "Write payload omitted; file is already saved on disk."
+        args["context_note"] = "Write payload omitted; use the observation to see whether it succeeded."
     if isinstance(args.get("command"), list):
         args["command"] = [_clip(item, 512) for item in args["command"]]
     return args

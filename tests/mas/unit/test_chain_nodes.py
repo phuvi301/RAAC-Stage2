@@ -16,48 +16,6 @@ from raac.collaboration.levels.l3_collaboration.chain_state import RoleHandoff, 
 from raac.collaboration.topologies import get_topology
 
 
-def commit_payload(data):
-    """Serialize existing scenario fixtures using the commit's wire fields."""
-    if not isinstance(data, dict):
-        return data
-    if "acceptance_criteria" in data:
-        return {"product_goal": data["summary"], "target_users": ["developer"],
-                "user_flows": [{"id": "UF1", "title": "Call the operation", "actor": "developer",
-                                "steps": ["Call the operation"]}],
-                "functional_requirements": [{"id": "R1", "description": data["summary"]}],
-                "acceptance_criteria": [item["description"] if isinstance(item, dict) else item
-                                        for item in data["acceptance_criteria"]]}
-    if "steps" in data:
-        return {**data, "steps": [{"id": int(str(step["id"]).removeprefix("S")),
-                "description": step["approach"], "files": [step["target"].split("::")[0]],
-                "depends_on": [], "ac_ids": step["ac_ids"]} for step in data["steps"]],
-                "test_strategy": {"test_framework": "pytest", "test_command": "pytest"}}
-    if "tests_run" in data:
-        names = data["test_cases"] or ["<no tests executed>"]
-        status = data["status"]
-        results = [{"test": name, "status": ("error" if status == "error" else
-                    "failed" if index < data["failed"] else "passed" if data["test_cases"] else "skipped"),
-                    "details": data["summary"]} for index, name in enumerate(names)]
-        return {"tests_to_run": names, "results": results,
-                "verdict": "fail" if any(item["status"] in {"failed", "error"} for item in results) else "pass",
-                "covered_ac_ids": data["covered_ac_ids"], "blocking_issues": data["blocking_issues"]}
-    if "verdict" in data:
-        rejected = data["verdict"] == "REJECT"
-        comments = data.get("comments") or [
-            {"file": "app.py", "line": 1, "category": "requirement_coverage",
-             "severity": "blocker", "message": issue} for issue in data["blocking_issues"]
-        ]
-        if rejected and not comments:
-            comments = [{"file": "app.py", "line": 1, "category": "requirement_coverage",
-                         "severity": "major", "message": "Fixture review rejects this change"}]
-        return {"decision": "request_changes" if rejected else "approve", "stop": not rejected,
-                "completion_status": "needs_changes" if rejected else "completed", "summary": data["summary"],
-                "comments": comments, "covered_ac_ids": data["covered_ac_ids"]}
-    if "summary" in data:
-        return data.get("patch", "")
-    return data
-
-
 class FakeAgents:
     def __init__(self, *, pass_on_round=1, verdict="PASS", overrides=None):
         self.pass_on_round = pass_on_round
@@ -69,53 +27,94 @@ class FakeAgents:
         self.calls.append((role, deepcopy(request)))
         if role == "Analyst":
             output = {
-                "summary": "Handle empty input", "constraints": [],
-                "acceptance_criteria": [{"id": "AC1", "description": "Empty input returns zero"}],
+                "code_context": [{"path": "app.py", "symbol": "f", "note": "Handle empty input"}],
+                "conflicts": [],
+                "assumptions": [],
+                "acceptance_criteria": ["Empty input returns zero"],
+                "constraints": [],
             }
         elif role == "Planner":
             output = {
-                "steps": [{"id": "S1", "ac_ids": ["AC1"], "target": "current operation",
-                           "approach": "Add an empty input guard; keep existing behavior"}],
-                "covered_ac_ids": ["AC1"],
+                "steps": [
+                    {
+                        "id": 1,
+                        "description": "Add an empty input guard; keep existing behavior",
+                        "files": ["app.py"],
+                        "ac_ids": ["AC1"],
+                    }
+                ],
+                "interface_contracts": {},
             }
         elif role == "Environment":
             output = {"status": "ready", "summary": "Fake verified environment", "blocking_issues": []}
         elif role == "Coder":
             output = {
-                "patch": f"cumulative patch for attempt {request['round']}",
+                "patch": f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+attempt_{request['round']}\n",
                 "summary": "Add an empty input guard",
+                "blockers": [],
             }
         elif role == "Tester":
             passed = request["round"] >= self.pass_on_round
             output = {
                 "patch_hash": request["artifacts"]["patch_hash"],
                 "status": "passed" if passed else "failed",
-                "tests_run": 2, "failed": 0 if passed else 1,
+                "tests_run": 2,
+                "failed": 0 if passed else 1,
+                "skipped": 0,
                 "test_cases": ["empty input", "non-empty input"],
                 "covered_ac_ids": ["AC1"],
-                "blocking_issues": [] if passed else ["Empty input raises"],
+                "failure_scope": "none" if passed else "product",
+                "notes": [] if passed else ["Empty input raises"],
                 "summary": "Structured fake report, not a real test run",
             }
         else:
+            rejected = self.verdict == "REJECT"
             output = {
                 "patch_hash": request["artifacts"]["patch_hash"],
-                "verdict": self.verdict, "covered_ac_ids": ["AC1"],
-                "blocking_issues": [], "summary": "Fake review",
+                "decision": "request_changes" if rejected else "approve",
+                "summary": "Fake review",
+                "comments": (
+                    [{"severity": "blocker", "message": "Fixture review rejects this change"}]
+                    if rejected
+                    else []
+                ),
+                "covered_ac_ids": ["AC1"],
             }
         override = self.overrides.get(role)
         output = override(output, request) if override else output
-        if not isinstance(output, dict):
+        if isinstance(output, RoleHandoff) or not isinstance(output, dict):
             return output
         if role == "Coder":
-            patch = f"--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+attempt_{request['round']}\n"
-            return RoleHandoff(patch, {"summary": output["summary"]})
+            wire = {"summary": output["summary"], "blockers": list(output.get("blockers") or [])}
+            runtime = {
+                "patch": output["patch"],
+                "execution_evidence": list(output.get("execution_evidence") or []),
+                "repository_changes": list(output.get("repository_changes") or []),
+            }
+            return RoleHandoff(wire, runtime)
         if role == "Environment":
             return RoleHandoff(output, {"verified": True, "configuration": {"cwd": "."}})
-        payload = commit_payload(output)
-        if role in {"Tester", "Reviewer"}:
-            runtime = {key: output[key] for key in ("patch_hash", "status", "tests_run", "failed", "test_cases", "summary") if key in output}
-            return RoleHandoff(payload, runtime)
-        return payload
+        if role == "Tester":
+            wire = {
+                key: output[key]
+                for key in ("covered_ac_ids", "failure_scope", "notes")
+                if key in output
+            }
+            runtime = {
+                key: output[key]
+                for key in ("patch_hash", "status", "tests_run", "failed", "skipped", "test_cases", "summary")
+                if key in output
+            }
+            return RoleHandoff(wire, runtime)
+        if role == "Reviewer":
+            wire = {
+                key: output[key]
+                for key in ("decision", "summary", "comments", "covered_ac_ids")
+                if key in output
+            }
+            runtime = {"patch_hash": output["patch_hash"]} if "patch_hash" in output else {}
+            return RoleHandoff(wire, runtime)
+        return output
 
 
 def make_state(*, run_id="run-1", work_id="task-1", scope="task", rounds=3):
@@ -144,8 +143,7 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
             async def __call__(self, role, request):
                 result = await super().__call__(role, request)
                 if isinstance(result, RoleHandoff):
-                    wire = result.output if role == "Coder" else json.dumps(result.output)
-                    return RoleHandoff(wire, result.runtime)
+                    return RoleHandoff(json.dumps(result.output), result.runtime)
                 return json.dumps(result)
 
         agents = JsonAgents()
@@ -161,7 +159,8 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                 output = await super().__call__(role, request)
                 if role == "Coder":
                     patch = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+" + "x" * 2100 + str(request["round"]) + "\n"
-                    return RoleHandoff(patch, {**output.runtime,
+                    return RoleHandoff(output.output, {**output.runtime,
+                        "patch": patch,
                         "repository_changes": [{"path": "app.py", "deleted": False}]})
                 return output
 
@@ -180,15 +179,13 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("requirement", request)
                 if role in {"Coder", "Tester", "Reviewer"}:
                     spec = request["artifacts"]["spec"]
-                    self.assertEqual(spec["product_goal"], output["spec"]["product_goal"])
+                    self.assertEqual(spec["code_context"], output["spec"]["code_context"])
                     if role == "Reviewer":
                         self.assertEqual(spec, output["spec"])
-                    else:
-                        self.assertNotIn("acceptance_criteria", spec)
                     self.assertEqual(request["artifacts"]["ac_catalog"], output["ac_catalog"])
                 if role == "Tester":
                     self.assertEqual(request["artifacts"]["plan"], {
-                        "interface_contracts_ref": "artifacts.spec.interface_contracts",
+                        "interface_contracts": output["plan"]["interface_contracts"],
                     })
                     self.assertNotIn("patch", request["artifacts"])
                     self.assertEqual(request["incoming_message"]["patch_ref"], "artifacts.patch_context")
@@ -211,10 +208,15 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         update = await nodes.analyst(state)
         self.assertEqual(update["ac_catalog"], {"ROOT9": "Empty input returns zero"})
         self.assertEqual(update["spec"]["acceptance_criteria"], ["Empty input returns zero"])
-        self.assertTrue(update["spec"]["functional_requirements"])
+        self.assertTrue(update["spec"]["code_context"])
 
     async def test_missing_plan_coverage_is_not_invented(self):
-        agents = FakeAgents(overrides={"Planner": lambda output, request: {**output, "covered_ac_ids": []}})
+        agents = FakeAgents(overrides={
+            "Planner": lambda output, request: {
+                **output,
+                "steps": [{**output["steps"][0], "ac_ids": []}],
+            }
+        })
         output = await self.run_graph(agents)
         self.assertEqual(output["stop_reason"], "incomplete_plan")
         self.assertNotIn("Coder", [role for role, _ in agents.calls])
@@ -252,11 +254,6 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coders[0]["incoming_message"]["from"], "Planner")
         self.assertEqual(coders[1]["incoming_message"]["from"], "Tester")
         self.assertEqual(coders[1]["artifacts"]["test_report"]["failed"], 1)
-        for role, request in agents.calls:
-            if role in {"Analyst", "Planner", "Coder", "Tester"}:
-                self.assertEqual(request["environment_report"], output["environment_report"])
-            if role == "Environment":
-                self.assertIsNone(request["environment_report"])
         self.assertEqual([role for role, _ in agents.calls].count("Environment"), 0)
         self.assertEqual(output["rounds_completed"], 2)
         self.assertEqual(output["result"]["verdict"], "PASS")
@@ -270,8 +267,8 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(roles.count("Tester"), 3)
         self.assertEqual(roles.count("Reviewer"), 1)
         self.assertEqual(output["review_report"]["verdict"], "PASS")
-        self.assertEqual(output["verdict"], "PASS")
-        self.assertEqual(output["stop_reason"], "reviewer_approved")
+        self.assertEqual(output["verdict"], "REJECT")
+        self.assertEqual(output["stop_reason"], "max_rounds_reached")
 
     async def test_review_rejection_does_not_restart_coder(self):
         output = await self.run_graph(FakeAgents(verdict="REJECT"))
@@ -279,32 +276,54 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["verdict"], "REJECT")
         self.assertEqual(output["stop_reason"], "reviewer_rejected")
 
-    async def test_incomplete_tester_evidence_does_not_override_reviewer_approval(self):
-        reports = (
+    async def test_zero_tests_missing_coverage_or_blockers_cannot_pass(self):
+        tester_failures = (
             {"tests_run": 0, "test_cases": []},
-            {"covered_ac_ids": []},
-            {"blocking_issues": ["Unresolved requirement"]},
+            {"tests_run": 1, "skipped": 1, "test_cases": []},
+            {"status": "failed", "tests_run": 1, "failed": 1},
         )
-        for changes in reports:
-            with self.subTest(changes=changes):
+        for changes in tester_failures:
+            with self.subTest(tester=changes):
                 agents = FakeAgents(overrides={
-                    "Tester": lambda output, request: {**output, **changes},
+                    "Tester": lambda output, request, ch=changes: {**output, **ch},
                 })
                 output = await self.run_graph(agents, make_state(rounds=1))
-                self.assertEqual(output["verdict"], "PASS")
+                self.assertEqual(output["verdict"], "REJECT")
                 self.assertFalse(output["tests_passed"])
-                self.assertEqual(output["stop_reason"], "reviewer_approved")
+                self.assertEqual(output["stop_reason"], "max_rounds_reached")
 
-    async def test_test_verdict_still_distinguishes_executed_tests_from_skips(self):
+        # Passing real run_tests wins even if Tester omits covered_ac_ids or records notes.
+        agents_ok = FakeAgents(overrides={
+            "Tester": lambda output, request: {**output, "covered_ac_ids": [], "notes": ["non-blocking note"]},
+        })
+        output_ok = await self.run_graph(agents_ok, make_state(rounds=1))
+        self.assertTrue(output_ok["tests_passed"])
+        self.assertEqual(output_ok["verdict"], "PASS")
+
+        # Reviewer missing coverage or blocker comments still causes REJECT.
+        for rev_changes in (
+            {"covered_ac_ids": []},
+            {"decision": "request_changes", "comments": [{"severity": "blocker", "message": "Unresolved requirement"}]},
+        ):
+            with self.subTest(reviewer=rev_changes):
+                agents_rev = FakeAgents(overrides={
+                    "Reviewer": lambda output, request, ch=rev_changes: {**output, **ch},
+                })
+                output_rev = await self.run_graph(agents_rev, make_state(rounds=1))
+                self.assertEqual(output_rev["verdict"], "REJECT")
+
+    async def test_an_observed_run_without_test_names_passes_but_skips_alone_do_not(self):
         """Django's runtests.py reports counts without names; that used to force retries until max_rounds."""
-        for tests_run, passes in ((377, True), (1, False)):  # 1 run, 1 skipped: nothing really executed
-            with self.subTest(tests_run=tests_run):
+        for tests_run, skipped, passes in ((377, 0, True), (1, 1, False)):  # 1 run, 1 skipped: nothing really executed
+            with self.subTest(tests_run=tests_run, skipped=skipped):
                 agents = FakeAgents(overrides={
-                    "Tester": lambda output, request: {**output, "tests_run": tests_run, "test_cases": []},
+                    "Tester": lambda output, request, tr=tests_run, sk=skipped: {
+                        **output, "tests_run": tr, "skipped": sk, "test_cases": []
+                    },
                 })
                 output = await self.run_graph(agents, make_state(rounds=1))
                 self.assertEqual(output["tests_passed"], passes)
-                self.assertEqual(output["verdict"], "PASS")
+                self.assertEqual(output["verdict"], "PASS" if passes else "REJECT")
 
     async def test_old_patch_test_or_review_is_rejected(self):
         for role, reason in (("Tester", "stale_test_report"), ("Reviewer", "stale_review_report")):
@@ -324,7 +343,10 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plan_cannot_drop_acceptance_criteria(self):
         agents = FakeAgents(overrides={
-            "Planner": lambda output, request: {**output, "covered_ac_ids": ["AC-other"]},
+            "Planner": lambda output, request: {
+                **output,
+                "steps": [{**output["steps"][0], "ac_ids": ["AC-other"]}],
+            },
         })
         output = await self.run_graph(agents)
         self.assertEqual(output["stop_reason"], "incomplete_plan")
@@ -463,17 +485,13 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
             return {
                 **output,
                 "decision": "request_changes" if rejected else "approve",
-                "stop": not rejected,
-                "completion_status": "needs_changes" if rejected else "completed",
-                "verdict": "REJECT" if rejected else "PASS",
-                "comments": (comments or []) if rejected else [],
-                "blocking_issues": (blocking_issues if blocking_issues is not None else ["Handle None too"]) if rejected else [],
+                "comments": (comments if comments is not None else [{"severity": "blocker", "message": "Handle None too"}]) if rejected else [],
             }
         return override
 
     async def test_reviewer_local_code_rejection_sends_feedback_directly_to_coder(self):
         agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
-            "file": "app/controller.py", "line": 42, "category": "security_constraints",
+            "file": "app/controller.py", "line": 42,
             "severity": "blocker", "message": "Check ADMIN role before validating request body",
         }])})
         output = await self.run_loop(agents)
@@ -494,7 +512,7 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reviewer_architecture_rejection_sends_feedback_back_to_planner(self):
         agents = FakeAgents(overrides={"Reviewer": self.reject_until(2, comments=[{
-            "file": None, "line": None, "category": "architecture_consistency",
+            "file": None, "line": None,
             "severity": "blocker", "message": "Files placed in wrong module boundary; replan file layout",
         }])})
         output = await self.run_loop(agents)
@@ -511,7 +529,7 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output["rounds_completed"], 2)
         sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]
         self.assertEqual([(e["target"], e["topology"]) for e in sent], [("planner", "chain_review_loop")])
-        self.assertEqual(sent[0]["routing_reason"], "architecture_consistency")
+        self.assertTrue(sent[0]["routing_reason"].startswith("replan_signal:"))
         self.assertIsNone(output["review_feedback"])
 
     async def test_review_feedback_budget_resets_coder_round_cap(self):
@@ -546,7 +564,32 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         output = await self.run_loop(agents, rounds=2)
         roles = [role for role, _ in agents.calls]
         self.assertEqual(roles.count("Reviewer"), 1)
-        self.assertEqual(output["stop_reason"], "reviewer_approved")
+        self.assertEqual(output["stop_reason"], "max_rounds_reached")
+
+    async def test_test_side_failure_loops_to_coder_when_reviewer_requests_changes(self):
+        tester_calls = {"n": 0}
+
+        def harness_then_pass(output, request):
+            tester_calls["n"] += 1
+            if tester_calls["n"] == 1:
+                return {**output, "status": "failed", "failed": 1, "failure_scope": "test_harness",
+                        "notes": ["PostgreSQL rejected JVM timezone"]}
+            return {**output, "status": "passed", "failed": 0, "failure_scope": "none", "notes": []}
+
+        agents = FakeAgents(overrides={
+            "Tester": harness_then_pass,
+            "Reviewer": self.reject_until(2, comments=[{
+                "file": "backend/pom.xml", "line": None,
+                "severity": "blocker", "message": "Set -Duser.timezone=UTC in surefire argLine",
+            }]),
+        })
+        output = await self.run_loop(agents, rounds=2, review_rounds=2)
+        self.assertEqual([role for role, _ in agents.calls], [
+            "Analyst", "Planner", "Coder", "Tester", "Reviewer",
+            "Coder", "Tester", "Reviewer",
+        ])
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["stop_reason"], "tests_and_review_passed")
 
     async def test_plain_chain_never_loops_back_from_reviewer(self):
         agents = FakeAgents(verdict="REJECT")
@@ -568,18 +611,23 @@ class ChainInputTests(unittest.TestCase):
 
 
 class CoderReportHandoffTests(unittest.IsolatedAsyncioTestCase):
-    REPORT = {"steps": [{"step": 1, "status": "done", "note": "guard added", "reason_missing": False},
-                        {"step": 2, "status": "blocked", "note": "no API for it", "reason_missing": False}],
-              "issues": [], "notes": "", "structured": True}
+    REPORT = {
+        "summary": "Step 1 done: guard added (round 2)\nStep 2 blocked: no API for it",
+        "blockers": ["no API for it"],
+    }
 
     class ReportingAgents(FakeAgents):
         async def __call__(self, role, request):
             result = await super().__call__(role, request)
             if role == "Coder":
                 number = request["round"]
-                return RoleHandoff(result.output, {**result.runtime,
-                    "summary": f"Step 1 done: guard added (round {number})\nStep 2 blocked: no API for it",
-                    "step_report": CoderReportHandoffTests.REPORT})
+                return RoleHandoff(
+                    {
+                        "summary": f"Step 1 done: guard added (round {number})\nStep 2 blocked: no API for it",
+                        "blockers": ["no API for it"],
+                    },
+                    result.runtime,
+                )
             return result
 
     async def test_report_goes_to_tester_and_reviewer_and_back_to_the_coder_on_retry(self):
@@ -589,10 +637,41 @@ class CoderReportHandoffTests(unittest.IsolatedAsyncioTestCase):
         output = await graph.ainvoke(state, {"recursion_limit": 40})
         coders = [request for role, request in agents.calls if role == "Coder"]
         self.assertIsNone(coders[0]["artifacts"]["previous_coder_report"])
-        self.assertEqual(coders[1]["artifacts"]["previous_coder_report"], self.REPORT)
+        self.assertEqual(
+            coders[1]["artifacts"]["previous_coder_report"],
+            {"summary": "Step 1 done: guard added (round 1)\nStep 2 blocked: no API for it", "blockers": ["no API for it"]},
+        )
         testers = [request for role, request in agents.calls if role == "Tester"]
         self.assertIn("Step 2 blocked: no API for it", testers[0]["artifacts"]["coder_summary"])
         reviewer = [request for role, request in agents.calls if role == "Reviewer"][0]
         self.assertIn("round 2", reviewer["artifacts"]["coder_summary"])
         self.assertEqual(output["coder_report"], self.REPORT)
         self.assertEqual(output["result"]["coder_report"], self.REPORT)
+
+    async def test_l3_task_artifact_single_source_of_truth(self):
+        task_artifact = {
+            "id": "T1",
+            "title": "Guard empty",
+            "acceptance_criteria": [{"id": "FR-1.AC1", "given": "empty", "when": "call", "then": "zero"}],
+        }
+        state = initial_chain_state(
+            WorkItem(
+                run_id="run-art", task_id="task-1", work_id="task-1", scope="task",
+                requirement="RAW_MARKDOWN", baseline_ref="base-commit",
+                task_artifact=task_artifact,
+            ),
+            ChainLimits(max_rounds=2, hard_max_rounds=4, timeout_seconds=10.0, agent_timeout_seconds=2.0),
+        )
+        agents = FakeAgents(overrides={
+            "Analyst": lambda out, req: {**out, "acceptance_criteria": [], "constraints": []},
+            "Planner": lambda out, req: {**out, "steps": [{**out["steps"][0], "ac_ids": ["FR-1.AC1"]}]},
+            "Tester": lambda out, req: {**out, "covered_ac_ids": ["FR-1.AC1"]},
+            "Reviewer": lambda out, req: {**out, "covered_ac_ids": ["FR-1.AC1"]},
+        })
+        output = await build_chain_graph(ChainNodes(agents)).ainvoke(state, {"recursion_limit": 30})
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(output["ac_catalog"], {"FR-1.AC1": "Given empty, when call, then zero"})
+        for role, req in agents.calls:
+            self.assertNotIn("requirement", req, role)
+            self.assertEqual(req["artifacts"]["task"], task_artifact, role)
+            self.assertNotIn("ac_catalog", req["artifacts"], role)

@@ -81,7 +81,7 @@ async def test_received_format_failure_can_repair_within_shared_limits(tmp_path,
     seen = []
     await install_responses(client, [response(content, finish), response(json.dumps(FINAL))], seen)
     try:
-        assert (await runner("Analyst", request()))["summary"] == FINAL["summary"]
+        assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         assert len(seen) == 2
         assert "complete replacement" in seen[1]["messages"][-1]["content"]
         assert client.usage.snapshot(run_id="run-one")["total_tokens"] == 30
@@ -111,7 +111,7 @@ async def test_penultimate_analyst_call_reserves_last_call_for_repair(tmp_path):
     replies += [response(None), response(json.dumps(FINAL))]
     await install_responses(client, replies, seen)
     try:
-        assert (await runner("Analyst", request()))["summary"] == FINAL["summary"]
+        assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         assert len(seen) == 6
         assert all(call.get("tools") for call in seen[:4])
         assert not seen[4].get("tools") and not seen[5].get("tools")
@@ -165,7 +165,7 @@ async def test_pending_completion_error_survives_checkpoint_resume(tmp_path, mon
         assert saved["completion_error"] == "truncated_completion" and not saved["inflight"]
         monkeypatch.setattr(runner, "_decide", decide)
         await install_responses(client, [response(json.dumps(FINAL))], [])
-        assert (await runner.resume(paused.value.invocation_id))["summary"] == FINAL["summary"]
+        assert (await runner.resume(paused.value.invocation_id))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         assert client.usage.snapshot(run_id="run-one")["total_tokens"] == 30
     finally:
         await client.aclose()

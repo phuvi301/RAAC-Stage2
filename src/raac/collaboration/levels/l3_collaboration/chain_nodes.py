@@ -6,12 +6,24 @@ operations directly, and never treat a model's unstructured text as a report.
 """
 
 import asyncio
-import hashlib
 import time
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any, Protocol
 
+from raac.collaboration.handoff import prepare_role_request, previous_test_summary
+from raac.collaboration.role_verdicts import (
+    build_review_report,
+    build_test_report,
+    compute_patch_hash,
+    derive_ac_catalog,
+    is_product_test_error,
+    is_stale_report,
+    is_test_side_failure,
+    planner_covers_criteria,
+    review_approved,
+    tests_passed,
+)
 from raac.collaboration.topologies import get_topology
 from raac.common.errors import (
     AgentExecutionError,
@@ -19,13 +31,10 @@ from raac.common.errors import (
     WorkspaceSnapshotError,
 )
 
-from .chain_handoff import prepare_role_request, previous_test_summary
 from .chain_state import (
     ChainState,
     CodeOutput,
-    ReviewReport,
     RoleHandoff,
-    execution_report,
     parse_role_output,
     role_output_model,
 )
@@ -38,21 +47,11 @@ class AgentRunner(Protocol):
         ...
 
 
-def _ac_ids(state: ChainState) -> set[str]:
-    return set(state["ac_catalog"])
-
-
 def _tests_pass(state: ChainState) -> bool:
-    report = state["test_report"]
-    return bool(
-        report and state["patch_hash"]
-        and report["patch_hash"] == state["patch_hash"]
-        and report["status"] == "passed" and report["verdict"] == "pass"
-        and report["tests_run"] > 0 and report["failed"] == 0
-        # At least one test really ran (not only skips). Test names are not required: a runner such as
-        # Django's runtests.py reports counts without names unless run verbosely.
-        and report["tests_run"] > report.get("skipped", 0) and not report["blocking_issues"]
-        and set(report["covered_ac_ids"]) == _ac_ids(state)
+    return tests_passed(
+        state["test_report"],
+        ac_catalog=state["ac_catalog"],
+        patch_hash=state["patch_hash"],
     )
 
 
@@ -162,12 +161,16 @@ class ChainNodes:
             return None, interrupted, []
         round_number = state["round_number"] + (node == "coder")
         review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"]) + (node == "coder")
+        request_artifacts = {"ac_catalog": state["ac_catalog"], **artifacts}
+        task_artifact = state["work"].get("task_artifact")
+        if isinstance(task_artifact, dict):
+            request_artifacts["task"] = task_artifact
         request = prepare_role_request({
             **state["work"], "topology": get_topology(state.get("topology_id", "chain")).topology_id,
             "topology_version": get_topology(state.get("topology_id", "chain")).version,
             "round": round_number, "round_in_cycle": review_cycle_rounds,
             "max_rounds": state["limits"]["max_rounds"],
-            "incoming_message": incoming, "artifacts": {"ac_catalog": state["ac_catalog"], **artifacts},
+            "incoming_message": incoming, "artifacts": request_artifacts,
             "repository_changes": state.get("repository_changes", []),
             "output_format": "json",
             "output_schema": role_output_model(role).model_json_schema(),
@@ -218,27 +221,21 @@ class ChainNodes:
         if failure:
             return failure
         output = output.output
+        task_art = state["work"].get("task_artifact")
         inherited = state["work"]["acceptance_criteria"]
-        if inherited:
-            descriptions = [item["description"] for item in inherited]
-            # A task with only setup obligations still needs Analyst-derived functional acceptance criteria.
-            if all(item["id"].startswith("AC-SETUP-") for item in inherited):
-                descriptions = list(dict.fromkeys([*output["acceptance_criteria"], *descriptions]))
-            output = {**output, "acceptance_criteria": descriptions}
-        inherited_constraints = state["work"]["constraints"]
-        if inherited_constraints:
-            # The spec contract renamed constraints to non_functional_requirements; accept either.
-            kept = output.get("constraints", output.get("non_functional_requirements", []))
-            if not set(inherited_constraints).issubset(kept):
-                return self._abort(state, "analyst", "changed_constraints", events=events)
-        catalog = {item["id"]: item["description"] for item in inherited}
-        index = 1
-        for description in output["acceptance_criteria"]:
-            if description not in catalog.values():
-                while f"AC{index}" in catalog:
-                    index += 1
-                catalog[f"AC{index}"] = description
-                index += 1
+        if not task_art:
+            if inherited:
+                descriptions = [item["description"] for item in inherited]
+                if all(item["id"].startswith("AC-SETUP-") for item in inherited):
+                    descriptions = list(dict.fromkeys([*output["acceptance_criteria"], *descriptions]))
+                output = {**output, "acceptance_criteria": descriptions}
+            inherited_constraints = state["work"]["constraints"]
+            if inherited_constraints:
+                # The spec contract renamed constraints to non_functional_requirements; accept either.
+                kept = output.get("constraints", output.get("non_functional_requirements", []))
+                if not set(inherited_constraints).issubset(kept):
+                    return self._abort(state, "analyst", "changed_constraints", events=events)
+        catalog = derive_ac_catalog(output, inherited, task_art)
         update = {"spec": output, "ac_catalog": catalog, "next_node": self._next(state, "planner"), "events": events}
         if rework:
             # A new spec makes the plan, patch verdicts and tests stale; the Hub must re-plan before anything else.
@@ -263,9 +260,7 @@ class ChainNodes:
         if failure:
             return failure
         output = output.output
-        step_criteria = {criterion for step in output["steps"] for criterion in step["ac_ids"]}
-        if (set(output["covered_ac_ids"]) != _ac_ids(state)
-                or step_criteria != _ac_ids(state)):
+        if not planner_covers_criteria(output, state["ac_catalog"]):
             return self._abort(state, "planner", "incomplete_plan", events=events)
         update = {"plan": output, "next_node": self._next(state, "coder"), "events": events, "spec_changed": False}
         if rework:
@@ -291,26 +286,33 @@ class ChainNodes:
         )
         if failure:
             return failure
-        step_report = output.runtime.get("step_report")
+        coder_report = output.output
         try:
-            output = CodeOutput(patch=output.output,
-                                summary=output.runtime.get("summary", "Coder supplied a cumulative patch"),
-                                execution_evidence=output.runtime.get("execution_evidence", []),
-                                repository_changes=output.runtime.get("repository_changes", [])).model_dump()
-        except (ValueError, TypeError):
+            code_output = CodeOutput(
+                patch=str(output.runtime.get("patch") or ""),
+                summary=coder_report["summary"],
+                execution_evidence=output.runtime.get("execution_evidence", []),
+                repository_changes=output.runtime.get("repository_changes", []),
+            ).model_dump()
+        except (ValueError, TypeError, KeyError):
             return self._abort(state, "coder", "invalid_output", events=events)
-        patch_hash = hashlib.sha256(
-            (state["work"]["baseline_ref"] + "\0" + output["patch"]).encode("utf-8")
-        ).hexdigest()
-        unchanged = feedback is not None and state["patch"] is not None and output["patch"] == state["patch"]
+        patch_hash = compute_patch_hash(code_output["patch"], state["work"]["baseline_ref"])
+        unchanged = feedback is not None and state["patch"] is not None and code_output["patch"] == state["patch"]
         if unchanged:
-            events.append(self._event(state, "coder", "coder_no_progress", round=state["round_number"] + 1))
+            # Vòng sửa không đổi gì code: test lại chỉ ra đúng kết quả cũ. Giữ báo cáo cũ, để Limit chuyển Reviewer.
+            return {
+                "coder_evidence": code_output["execution_evidence"], "coder_summary": code_output["summary"],
+                "coder_report": coder_report, "round_number": state["round_number"] + 1,
+                "review_cycle_rounds": review_cycle_rounds + 1,
+                "coder_stalled": True, "hub_note": "", "next_node": self._next(state, "tester"),
+                "events": [*events, self._event(state, "coder", "coder_no_progress", round=state["round_number"] + 1)],
+            }
         return {
-            "patch": output["patch"], "patch_hash": patch_hash,
-            "coder_evidence": output["execution_evidence"],
-            "repository_changes": state.get("repository_changes", []) if unchanged else output["repository_changes"],
-            "coder_summary": output["summary"],
-            "coder_report": step_report,
+            "patch": code_output["patch"], "patch_hash": patch_hash,
+            "coder_evidence": code_output["execution_evidence"],
+            "repository_changes": code_output["repository_changes"],
+            "coder_summary": code_output["summary"],
+            "coder_report": coder_report,
             "round_number": state["round_number"] + 1,
             "review_cycle_rounds": review_cycle_rounds + 1,
             "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": unchanged,
@@ -341,16 +343,22 @@ class ChainNodes:
         if failure:
             return failure
         try:
-            output = execution_report(output.output, output.runtime, state["patch_hash"]).model_dump()
+            output = build_test_report(output.output, output.runtime, state["patch_hash"]).model_dump()
         except ValueError:
             return self._abort(state, "tester", "invalid_output", events=events)
-        if output["patch_hash"] != state["patch_hash"]:
+        if is_stale_report(output, state["patch_hash"]):
             return self._abort(state, "tester", "stale_test_report", events=events)
         if output["status"] == "error":
-            return {
-                **self._abort(state, "tester", "test_execution_error", events=events),
-                "test_report": output, "rounds_completed": state["round_number"],
-            }
+            can_retry_product_error = (
+                is_product_test_error(output)
+                and state["round_number"] < state["limits"]["max_rounds"]
+                and not state.get("coder_stalled")
+            )
+            if not can_retry_product_error:
+                return {
+                    **self._abort(state, "tester", "test_execution_error", events=events),
+                    "test_report": output, "rounds_completed": state["round_number"],
+                }
         update = {
             "test_report": output, "rounds_completed": state["round_number"],
             "next_node": self._next(state, "check"), "events": events, "hub_note": "",
@@ -397,9 +405,14 @@ class ChainNodes:
                 stop = "max_dispatches_reached"
             return {"next_node": "result", "stop_reason": stop, "events": decided}
         update = {"next_node": choice, "hub_dispatches": used + 1, "hub_note": note, "events": decided}
+        test_side = is_test_side_failure(state.get("test_report"))
         if (choice == "reviewer" and not passed and state["stop_reason"] is None
-                and state.get("round_number", 0) >= limits["max_rounds"]):
-            update["stop_reason"] = "max_rounds_reached"
+                and (state.get("round_number", 0) >= limits["max_rounds"] or state.get("coder_stalled") or test_side)):
+            update["stop_reason"] = (
+                "test_side_failure" if test_side
+                else "coder_no_progress" if state.get("coder_stalled")
+                else "max_rounds_reached"
+            )
         if state.get("review_report") is not None and passed and state.get("verdict") != "PASS" and choice in {"coder", "planner", "analyst", "tester"}:
             update.update(review_feedback=state["review_report"], review_rounds=state.get("review_rounds", 0) + 1)
         return update
@@ -413,8 +426,15 @@ class ChainNodes:
 
     def limit(self, state: ChainState) -> dict:
         review_cycle_rounds = state.get("review_cycle_rounds", state["round_number"])
-        repeat = review_cycle_rounds < state["limits"]["max_rounds"]
-        reason = "retry" if repeat else "max_rounds_reached"
+        stalled = bool(state.get("coder_stalled"))
+        test_side = is_test_side_failure(state.get("test_report"))
+        repeat = review_cycle_rounds < state["limits"]["max_rounds"] and not stalled and not test_side
+        reason = (
+            "retry" if repeat
+            else "test_side_failure" if test_side
+            else "coder_no_progress" if stalled
+            else "max_rounds_reached"
+        )
         return {
             "next_node": "coder" if repeat else "reviewer",
             "stop_reason": None if repeat else reason,
@@ -434,32 +454,23 @@ class ChainNodes:
             return failure
         payload = output.output
         try:
-            blocking_issues = [item["message"] for item in payload["comments"] if item["severity"] == "blocker"]
-            blocking_failures = list(payload.get("blocking_failures") or [])
-            approved_decision = (
-                payload["decision"] == "approve"
-                or (
-                    payload["decision"] == "approve_with_known_failures"
-                    and not blocking_issues
-                    and not blocking_failures
-                )
-            )
-            output = ReviewReport.model_validate({**payload,
-                "patch_hash": output.runtime.get("patch_hash", state["patch_hash"]),
-                "verdict": "PASS" if approved_decision else "REJECT",
-                "blocking_issues": blocking_issues,
-            }).model_dump()
+            output = build_review_report(payload, output.runtime, state["patch_hash"]).model_dump()
         except (ValueError, TypeError):
             return self._abort(state, "reviewer", "invalid_output", events=events)
-        if output["patch_hash"] != state["patch_hash"]:
+        if is_stale_report(output, state["patch_hash"]):
             return self._abort(state, "reviewer", "stale_review_report", events=events)
-        passed = output["verdict"] == "PASS"
+        passed = bool(
+            _tests_pass(state)
+            and review_approved(
+                output, ac_catalog=state["ac_catalog"], patch_hash=state["patch_hash"]
+            )[0] == "PASS"
+        )
         verdict = "PASS" if passed else "REJECT"
         topology = get_topology(state.get("topology_id", "chain"))
         feedback_targets = tuple(target for source, target in topology.edges if source == "reviewer" and target != "result")
         rejection = output["verdict"] == "REJECT"
         final_reject = output.get("decision") == "reject_final" or bool(output.get("stop"))
-        retryable_stop = state["stop_reason"] in {None, "max_rounds_reached", "coder_no_progress"}
+        retryable_stop = state["stop_reason"] in {None, "test_side_failure"}
         can_loop = (
             not passed and rejection and not final_reject and retryable_stop
             and topology.topology_id == "chain_review_loop"
@@ -483,9 +494,9 @@ class ChainNodes:
                 )],
             }
         if passed:
-            reason = "tests_and_review_passed" if _tests_pass(state) else "reviewer_approved"
+            reason = "tests_and_review_passed"
         else:
-            reason = "reviewer_rejected"
+            reason = state["stop_reason"] or "reviewer_rejected"
         return {
             "review_report": output, "verdict": verdict, "stop_reason": reason,
             "next_node": self._next(state, "result"), "events": [*events, self._event(

@@ -30,7 +30,7 @@ async def test_manual_resume_with_new_runner_preserves_usage_and_reads_once(tmp_
         )
         try:
             result = await resumed.resume(paused.value.invocation_id, approval=decision)
-            assert result["summary"] == "Observed source"
+            assert result == FINAL
             assert new_client.usage.snapshot(run_id="run-one")["total_tokens"] == 24
             assert len([m for m in seen[0]["messages"] if m["role"] == "tool"]) == 1
             assert await resumed.resume(paused.value.invocation_id) == result
@@ -124,7 +124,7 @@ async def test_resume_after_committed_observation_does_not_repeat_tool(
         new, other, seen = make_runner(tmp_path, [{"content": json.dumps(FINAL)}])
         try:
             result = await new.resume(identifier)
-            assert result["summary"] == "Observed source"
+            assert result == FINAL
             after = [
                 json.loads(line) for line in other.log_path.read_text().splitlines()
             ]
@@ -212,25 +212,30 @@ async def test_checkpoint_secret_redaction_blocks_resume(tmp_path):
 async def test_manual_approval_applies_to_adapter_patch_and_restores_coder_memory(
     tmp_path,
 ):
-    patch = "--- a/value.py\n+++ b/value.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
-    runner, client, _ = make_runner(tmp_path, [{"content": patch}], auto_approve=False)
+    edit = tool("edit_file", {"path": "value.py", "content": "VALUE = 2\n"}, "edit-1")
+    runner, client, _ = make_runner(tmp_path, [{"tool_calls": [edit]}], auto_approve=False)
     try:
         with pytest.raises(AgentPaused) as paused:
             await runner("Coder", request())
         state = runner.checkpoints.load(paused.value.invocation_id)
-        assert state["pending_approval"]["name"] == "apply_patch"
+        assert state["pending_approval"]["name"] == "edit_file"
         assert (runner.tools.workspace.root / "value.py").read_text() == "VALUE = 1\n"
-        next_runner, other, _ = make_runner(tmp_path, [], auto_approve=False)
+        next_runner, other, _ = make_runner(
+            tmp_path,
+            [{"content": json.dumps({"summary": "Updated value", "blockers": []})}],
+            auto_approve=False,
+        )
         try:
             result = await next_runner.resume(
                 paused.value.invocation_id, approval=approve(runner, paused.value)
             )
-            assert "+VALUE = 2" in result.output
+            assert result.output == {"summary": "Updated value", "blockers": []}
+            assert "+VALUE = 2" in result.runtime["patch"]
             assert (
                 next_runner.tools.workspace.root / "value.py"
             ).read_text() == "VALUE = 2\n"
             assert next_runner.tools.workspace.coder_paths == {"value.py"}
-            assert other.usage.snapshot(run_id="run-one")["calls"] == 1
+            assert other.usage.snapshot(run_id="run-one")["calls"] == 2
         finally:
             await other.aclose()
     finally:
@@ -377,11 +382,9 @@ async def test_tester_final_validation_receipt_prevents_test_rerun(
     tmp_path, monkeypatch
 ):
     report = {
-        "tests_to_run": ["test_value"],
-        "results": [{"test": "test_value", "status": "passed", "details": ""}],
-        "verdict": "pass",
         "covered_ac_ids": [],
-        "blocking_issues": [],
+        "failure_scope": "none",
+        "notes": [],
     }
     runner, client, _ = make_runner(tmp_path, [{"content": json.dumps(report)}])
     ws = runner.tools.workspace
@@ -420,3 +423,24 @@ async def test_tester_final_validation_receipt_prevents_test_rerun(
             await other.aclose()
     finally:
         await client.aclose()
+
+
+def test_workspace_snapshot_restores_test_edit_count(tmp_path):
+    runner, client, _ = make_runner(tmp_path, [])
+    ws = runner.tools.workspace
+    try:
+        assert ws.test_edit_count == 0
+        ws.edit_file(role="Tester", path="test_extra.py", content="def test_x():\n    assert True\n")
+        assert ws.test_edit_count == 1
+        snap = ws.snapshot_runtime()
+        assert snap["test_edit_count"] == 1
+        ws.test_edit_count = 0
+        ws.restore_runtime(snap)
+        assert ws.test_edit_count == 1
+        snap_legacy = dict(snap)
+        snap_legacy.pop("test_edit_count")
+        ws.restore_runtime(snap_legacy)
+        assert ws.test_edit_count == 0
+    finally:
+        import asyncio
+        asyncio.run(client.aclose())

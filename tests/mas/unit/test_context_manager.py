@@ -149,7 +149,7 @@ async def test_agent_deduplicates_unchanged_read_file_and_commits_batch_masking_
         {"tool_calls": [tool("read_file", {"path": "value.py"}, identifier="r1")]},
         # Re-read the exact same unchanged file while r1 is still in context -> should be deduplicated
         {"tool_calls": [tool("read_file", {"path": "value.py"}, identifier="r2")]},
-        {"content": "STEP S1 | done | finished"},
+        {"content": json.dumps({"summary": "finished", "blockers": []})},
     ]
     runner, client, seen = make_runner(tmp_path, replies)
     (runner.tools.workspace.root / "value.py").write_text(big_source, encoding="utf-8")
@@ -159,7 +159,7 @@ async def test_agent_deduplicates_unchanged_read_file_and_commits_batch_masking_
             "run_id": "run-dedup", "task_id": "T1", "work_id": "T1", "scope": "task", "level": "L3",
             "round": 1, "max_rounds": 2, "baseline_ref": "base", "requirement": "Demo",
             "incoming_message": {"from": "Planner", "content": "plan"},
-            "artifacts": {"spec": {}, "plan": {}, "ac_catalog": {}}, "output_format": "text",
+            "artifacts": {"spec": {}, "plan": {}, "ac_catalog": {}}, "output_format": "json",
         })
         assert len(seen) == 3
         # Turn 2 saw full content from r1

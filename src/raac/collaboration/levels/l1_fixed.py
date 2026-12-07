@@ -15,6 +15,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
+from raac.collaboration.role_verdicts import (
+    is_product_test_error,
+    is_stale_report,
+    is_test_side_failure,
+    planner_covers_criteria,
+    review_approved,
+    state_ac_catalog,
+    tests_passed,
+)
 from raac.collaboration.state import CollaborationState
 from raac.collaboration.topologies import TopologySpec, TopologyStep
 from raac.common.report_context import compact_test_report
@@ -103,41 +112,6 @@ def _require_engine(config: Mapping[str, Any]):
     return engine
 
 
-def _tests_passed(test_results: Any) -> bool:
-    if not isinstance(test_results, Mapping):
-        return False
-    verdict = str(test_results.get("verdict", "")).lower()
-    results = test_results.get("results")
-    if not isinstance(results, list) or not results:
-        return False
-    any_failed = any(
-        isinstance(item, Mapping) and item.get("status") in {"failed", "error"}
-        for item in results
-    )
-    return verdict == "pass" and not any_failed and not test_results.get("blocking_issues")
-
-def _failure_scope(test_results: Any) -> str:
-    if not isinstance(test_results, Mapping):
-        return "unknown"
-    return str(test_results.get("failure_scope", "unknown"))
-
-
-def _review_passed(review: Any) -> tuple[str, str]:
-    if not isinstance(review, Mapping):
-        return "REJECT", "invalid_review_output"
-    decision = str(review.get("decision", "")).lower()
-    comments = review.get("comments") if isinstance(review.get("comments"), list) else []
-    has_blocker = any(
-        isinstance(item, Mapping) and item.get("severity") == "blocker"
-        for item in comments
-    )
-    blocking_failures = review.get("blocking_failures")
-    has_blocking_failures = isinstance(blocking_failures, list) and any(blocking_failures)
-    if decision in {"approve", "approve_with_known_failures"} and not has_blocker and not has_blocking_failures:
-        return "PASS", "tests_and_review_passed"
-    return "REJECT", "reviewer_rejected"
-
-
 def _failed(state: CollaborationState) -> bool:
     return state.get("status") == "failed" or bool(state.get("error"))
 
@@ -149,6 +123,21 @@ def _patch(state: CollaborationState) -> str:
 
 def _patch_ref(patch: str) -> dict[str, Any]:
     return {"patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(), "chars": len(patch)}
+
+
+def retry_artifacts(state: CollaborationState) -> dict[str, Any]:
+    """Artifacts a Developer retry receives: the report that triggered the loop plus earlier rounds."""
+    feedback = state.get("feedback") or {}
+    artifacts: dict[str, Any] = {"previous_patch": _patch(state),
+                                 "test_report": compact_test_report(state.get("test_results"))}
+    if feedback.get("from") in {"Code Reviewer", "Reviewer"}:  # L1 label / L2 role name
+        artifacts["review_report"] = state.get("review")
+    # The latest round is above; earlier rounds are otherwise invisible.
+    earlier = [entry for entry in state.get("iterations") or []
+               if entry.get("stage") != "developer" and entry.get("round", 0) < state.get("rounds", 0)]
+    if earlier:
+        artifacts["earlier_rounds"] = earlier
+    return artifacts
 
 
 def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
@@ -163,6 +152,8 @@ def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any
         "analysis": state.get("analysis"),
         "plan": state.get("plan"),
         "patch": state.get("patch"),
+        "coder_report": state.get("coder_report"),
+        "coder_summary": (state.get("coder_report") or {}).get("summary"),
         "test_results": state.get("test_results"),
         "review": state.get("review"),
         "iterations": list(state.get("iterations") or []),
@@ -175,9 +166,12 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
         error = state.get("error") or {}
         return {"status": "aborted", "verdict": None,
                 "stop_reason": error.get("kind") or "agent_failed", "error": error}
-    tests_ok = _tests_passed(state.get("test_results"))
-    review = state.get("review")
-    review_verdict, review_reason = _review_passed(review)
+    catalog = state_ac_catalog(state)
+    patch_hash = state.get("patch_hash")
+    tests_ok = tests_passed(state.get("test_results"), ac_catalog=catalog, patch_hash=patch_hash)
+    review_verdict, review_reason = review_approved(
+        state.get("review"), ac_catalog=catalog, patch_hash=patch_hash
+    )
     final_round = state.get("rounds", 0) >= settings.max_rounds
     if tests_ok and review_verdict == "PASS":
         return {"status": "completed", "verdict": "PASS", "stop_reason": "tests_and_review_passed"}
@@ -193,9 +187,13 @@ def outcome(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
 def route_after_tester(state: CollaborationState, settings: L1Config) -> str:
     if _failed(state):
         return "finish"
-    if _tests_passed(state.get("test_results")):
+    if tests_passed(
+        state.get("test_results"),
+        ac_catalog=state_ac_catalog(state),
+        patch_hash=state.get("patch_hash"),
+    ):
         return "code_reviewer"
-    if _failure_scope(state.get("test_results")) in {"generated_test", "test_harness"}:
+    if is_test_side_failure(state.get("test_results")):
         # Let the Reviewer record the unresolved test-side failure, but never
         # mislabel it as an implementation defect for the Developer. The Tester
         # must repair generated tests and rerun them in its own activation.
@@ -207,16 +205,18 @@ def route_after_tester(state: CollaborationState, settings: L1Config) -> str:
 def route_after_reviewer(state: CollaborationState, settings: L1Config) -> str:
     if _failed(state):
         return "finish"
-    tests_ok = _tests_passed(state.get("test_results"))
+    catalog = state_ac_catalog(state)
+    patch_hash = state.get("patch_hash")
     review = state.get("review")
-    approved = _review_passed(review)[0] == "PASS"
+    tests_ok = tests_passed(state.get("test_results"), ac_catalog=catalog, patch_hash=patch_hash)
+    approved = review_approved(review, ac_catalog=catalog, patch_hash=patch_hash)[0] == "PASS"
     if tests_ok and approved:
         return "finish"  # early stop: the Code Reviewer accepted a passing patch
     if isinstance(review, Mapping) and (
         review.get("stop") is True or str(review.get("decision", "")).lower() == "reject_final"
     ):
         return "finish"
-    if _failure_scope(state.get("test_results")) in {"generated_test", "test_harness"}:
+    if is_test_side_failure(state.get("test_results")) and approved:
         return "finish"
     return "developer" if state.get("rounds", 0) < settings.max_rounds else "finish"
 
@@ -259,12 +259,16 @@ class L1Fixed(BaseLevel):
             if _failed(state):
                 return {}
             analysis = state.get("analysis")
-            return await invoke(
+            update = dict(await invoke(
                 "Planner", state,
                 incoming_message={"from": "Requirement Analyst", "content": analysis},
                 artifacts={"spec": analysis},
                 output_key="plan",
-            )
+            ))
+            if not planner_covers_criteria(update.get("plan"), state_ac_catalog(state)):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "planner", "kind": "incomplete_plan"}}
+            return update
 
         async def developer(state: CollaborationState) -> Mapping[str, Any]:
             if _failed(state):
@@ -277,15 +281,7 @@ class L1Fixed(BaseLevel):
                                          "plan": state.get("plan")}
             if feedback:
                 # Retry: the Developer receives the structured report that triggered the loop.
-                artifacts["previous_patch"] = _patch(state)
-                artifacts["test_report"] = compact_test_report(state.get("test_results"))
-                if feedback.get("from") == "Code Reviewer":
-                    artifacts["review_report"] = state.get("review")
-                # The latest round is above; earlier rounds are otherwise invisible.
-                earlier = [entry for entry in state.get("iterations") or []
-                           if entry.get("stage") != "developer" and entry.get("round", 0) < state.get("rounds", 0)]
-                if earlier:
-                    artifacts["earlier_rounds"] = earlier
+                artifacts.update(retry_artifacts(state))
                 incoming = {"from": feedback["from"], "content": feedback.get("content")}
             else:
                 incoming = {"from": "Planner", "content": state.get("plan")}
@@ -311,14 +307,27 @@ class L1Fixed(BaseLevel):
                 output_key="test_results",
             ))
             report = update.get("test_results")
-            passed = _tests_passed(report)
+            patch_hash = state.get("patch_hash")
+            if is_stale_report(report, patch_hash):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "tester", "kind": "stale_test_report"}}
+            if isinstance(report, Mapping) and report.get("status") == "error":
+                can_retry_product_error = (
+                    is_product_test_error(report)
+                    and state.get("rounds", 0) < settings.max_rounds
+                )
+                if not can_retry_product_error:
+                    return {**update, "status": "failed",
+                            "error": {"agent_id": "tester", "kind": "test_execution_error"}}
+            passed = tests_passed(report, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash)
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "tester",
                                      "tests_passed": passed, "test_report": compact_test_report(report)}]
             next_state = {**state, **update}
             next_route = route_after_tester(next_state, settings)
             if next_route == "developer":
-                update["feedback"] = {"from": "Tester", "reason": "tests_failed", "content": compact_test_report(report)}
-                log(state, "feedback_loop", source="Tester", target="Developer", reason="tests_failed")
+                reason = "test_execution_error" if is_product_test_error(report) else "tests_failed"
+                update["feedback"] = {"from": "Tester", "reason": reason, "content": compact_test_report(report)}
+                log(state, "feedback_loop", source="Tester", target="Developer", reason=reason)
             return update
 
         async def code_reviewer(state: CollaborationState) -> Mapping[str, Any]:
@@ -327,16 +336,28 @@ class L1Fixed(BaseLevel):
             patch = _patch(state)
             test_results = state.get("test_results")
             compact_report = compact_test_report(test_results)
+            artifacts: dict[str, Any] = {
+                "spec": state.get("analysis"),
+                "plan": state.get("plan"),
+                "patch": patch,
+                "test_report": compact_report,
+            }
+            if state.get("coder_report"):
+                artifacts["coder_report"] = state.get("coder_report")
             update = dict(await invoke(
                 "Code Reviewer", state,
                 incoming_message={"from": "Tester", "content": compact_report},
-                artifacts={"spec": state.get("analysis"),
-                           "plan": state.get("plan"), "patch": patch,
-                           "test_report": compact_report},
+                artifacts=artifacts,
                 output_key="review",
             ))
             review = update.get("review")
-            verdict, _ = _review_passed(review)
+            patch_hash = state.get("patch_hash")
+            if is_stale_report(review, patch_hash):
+                return {**update, "status": "failed",
+                        "error": {"agent_id": "code_reviewer", "kind": "stale_review_report"}}
+            verdict, _ = review_approved(
+                review, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash
+            )
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "code_reviewer",
                                      "review_verdict": verdict, "review": review}]
             next_state = {**state, **update}

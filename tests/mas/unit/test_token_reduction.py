@@ -67,7 +67,15 @@ def test_policy_preserves_tool_pairs_task_and_command_source():
 
 @pytest.mark.asyncio
 async def test_command_refs_batch_pages_resume_and_cross_run():
+    from raac.registry.loader import LoadedRole
+
     registry = load_registry(ROOT / "registry")
+    coder = registry.get("Coder")
+    role_with_batch = LoadedRole(
+        spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "read_tool_result"]}),
+        system_prompt=coder.system_prompt,
+        prompt_hash=coder.prompt_hash,
+    )
     raw = observation()["result"]
     workspace = SimpleNamespace(run_command=AsyncMock(return_value=raw),
         snapshot_runtime=lambda **kwargs: {}, restore_runtime=lambda snapshot: None)
@@ -81,11 +89,11 @@ async def test_command_refs_batch_pages_resume_and_cross_run():
     tools = ToolOrchestrator(workspace)
     tools.restore_runtime(snapshot)
     for offset in (0, 15, 100):
-        page = await tools.execute(registry.get("Coder"), "read_tool_result", {
+        page = await tools.execute(role_with_batch, "read_tool_result", {
             "observation_ref": ref, "path": ["stdout"], "offset": offset, "limit": 15}, context={"run_id": "one"})
         assert page["result"]["value"] == raw["stdout"][offset:offset + 15]
     for run, reference in (("other", ref), ("one", "bad")):
-        page = await tools.execute(registry.get("Coder"), "read_tool_result", {"observation_ref": reference}, context={"run_id": run})
+        page = await tools.execute(role_with_batch, "read_tool_result", {"observation_ref": reference}, context={"run_id": run})
         assert not page["ok"]
     workspace.run_command.assert_awaited_once()
 

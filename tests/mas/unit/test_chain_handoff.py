@@ -118,3 +118,75 @@ class ChainHandoffTests(unittest.TestCase):
         self.assertEqual(prepare_role_request(request, role="Reviewer")["artifacts"]["patch"], patch)
         without_paths = {**request, "repository_changes": []}
         self.assertEqual(prepare_role_request(without_paths, role="Tester")["artifacts"]["patch"], patch)
+
+    def test_task_artifact_is_single_source_of_truth_across_all_roles(self):
+        task_artifact = {
+            "id": "T1",
+            "title": "Login",
+            "goal": "Implement login",
+            "acceptance_criteria": [
+                {"id": "FR-1.AC1", "fr_id": "FR-1", "given": "user", "when": "login", "then": "token"}
+            ],
+            "global_contract": {"constraints": [{"id": "CON-1", "category": "security", "rule": "argon2"}]},
+        }
+        plan = {
+            "steps": [{"id": 1, "description": "Add handler", "files": ["src/auth.py"], "ac_ids": ["FR-1.AC1"]}],
+            "interface_contracts": {"login": "POST /login"},
+        }
+        markdown_req = (
+            "# Task T1: Login\n\n"
+            "## Immutable Global Contract (READ-ONLY)\n"
+            "Do not use this markdown copy\n\n"
+            "## Scoped Requirements\nRaw markdown"
+        )
+        request = {
+            "requirement": markdown_req,
+            "artifacts": {
+                "task": deepcopy(task_artifact),
+                "ac_catalog": {"FR-1.AC1": "duplicate AC"},
+                "plan": deepcopy(plan),
+            },
+            "incoming_message": {
+                "from": "orchestrator",
+                "requirement": markdown_req,
+                "content": markdown_req,
+                "requirement_ref": "requirement",
+            },
+        }
+        original = deepcopy(request)
+        for role in ("Analyst", "Planner", "Coder", "Tester", "Reviewer", "Hub", "Router"):
+            for keep_req in (False, True):
+                with self.subTest(role=role, keep_requirement=keep_req):
+                    view = prepare_role_request(request, role=role, keep_requirement=keep_req)
+                    self.assertNotIn("requirement", view)
+                    self.assertNotIn("immutable_contract", view["artifacts"])
+                    self.assertNotIn("ac_catalog", view["artifacts"])
+                    self.assertEqual(view["artifacts"]["task"], task_artifact)
+                    self.assertEqual(view["incoming_message"]["requirement_ref"], "artifacts.task")
+                    self.assertEqual(view["incoming_message"]["content_ref"], "artifacts.task")
+                    self.assertNotIn("requirement", view["incoming_message"])
+                    self.assertNotIn("content", view["incoming_message"])
+                    self.assertEqual(prepare_role_request(view, role=role, keep_requirement=keep_req), view)
+                    if role == "Tester":
+                        self.assertEqual(view["artifacts"]["plan"], {"interface_contracts": {"login": "POST /login"}})
+                        self.assertNotIn("steps", view["artifacts"]["plan"])
+        self.assertEqual(request, original)
+
+    def test_task_artifact_without_acs_keeps_explicit_ac_catalog_and_legacy_fallback_still_works(self):
+        task_no_acs = {"id": "T0", "acceptance_criteria": [], "global_contract": {}}
+        req = {
+            "requirement": "raw",
+            "artifacts": {"task": task_no_acs, "ac_catalog": {"AC1": "kept"}},
+        }
+        view = prepare_role_request(req, role="Coder")
+        self.assertNotIn("requirement", view)
+        self.assertEqual(view["artifacts"]["ac_catalog"], {"AC1": "kept"})
+
+        legacy_req = {
+            "requirement": "# T1\n\n## Immutable Global Contract (READ-ONLY)\nKeep DM-1\n\n## Other\nx",
+            "artifacts": {"ac_catalog": {"AC1": "legacy"}},
+        }
+        self.assertEqual(prepare_role_request(legacy_req, role="Analyst")["requirement"], legacy_req["requirement"])
+        reviewer_no_spec = prepare_role_request(legacy_req, role="Reviewer")
+        self.assertEqual(reviewer_no_spec["requirement"], legacy_req["requirement"])
+        self.assertIn("Keep DM-1", reviewer_no_spec["artifacts"]["immutable_contract"])

@@ -125,7 +125,9 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
 
     async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", hub=None, **kwargs):
         mas_calls.append({"level": level, "topology": topology, "hub": hub, "prompt": requirement,
-                          "criteria": kwargs.get("acceptance_criteria")})
+                          "criteria": kwargs.get("acceptance_criteria"),
+                          "task_artifact": kwargs.get("task_artifact"),
+                          "requirement_profile": kwargs.get("requirement_profile")})
         idx = len(mas_calls)
         seen_zones.append(os.environ["TEST_SUITE_ZONE"])
         (workspace / ".env").write_text(f"TEST_SUITE_ZONE=next-task-{idx}\n", encoding="utf-8")
@@ -149,6 +151,11 @@ def test_pipeline_runs_dag_in_order_routes_l1_and_l3_star_and_passes_handoffs(tm
     assert [item["id"] for item in mas_calls[1]["criteria"]] == ["FR-1.AC1"]  # AC Macro của T2 đi thẳng xuống Micro
     assert mas_calls[1]["level"] == "L3" and mas_calls[1]["topology"] == "star" and mas_calls[1]["hub"] == "llm"
     assert "src_t1.py" in mas_calls[1]["prompt"] and "T1" in mas_calls[1]["prompt"]
+    assert mas_calls[0]["task_artifact"]["id"] == "T1"
+    assert mas_calls[1]["task_artifact"]["id"] == "T2"
+    assert [ac["id"] for ac in mas_calls[1]["task_artifact"]["acceptance_criteria"]] == ["FR-1.AC1"]
+    assert mas_calls[1]["task_artifact"]["dependency_handoffs"][0]["task_id"] == "T1"
+    assert mas_calls[1]["requirement_profile"]["summary"] == "Profile T2"
 
     state = OrchestrationArtifacts(tmp_path).load_state()
     assert state.tasks["T1"].status == "passed" and state.tasks["T2"].status == "passed"
@@ -251,6 +258,8 @@ def test_mas_cli_run_local_forwards_optional_l3_and_model_kwargs(monkeypatch, tm
         max_rounds=2,
         max_review_rounds=1,
         max_dispatches=6,
+        task_artifact={"id": "T1", "goal": "demo"},
+        requirement_profile={"security": {"score": 2, "confidence": 0.9}},
     ))
     assert res == {"status": "completed"}
     args = seen["args"]
@@ -259,6 +268,8 @@ def test_mas_cli_run_local_forwards_optional_l3_and_model_kwargs(monkeypatch, tm
     assert args.max_rounds == 2
     assert args.max_review_rounds == 1
     assert args.max_dispatches == 6
+    assert args.task_artifact == {"id": "T1", "goal": "demo"}
+    assert args.requirement_profile["security"]["score"] == 2
 
 
 def test_unhandled_mas_exception_marks_task_failed_and_ra_usage_not_double_counted(tmp_path: Path):
@@ -331,3 +342,24 @@ def test_pipeline_handoff_captures_non_coder_test_file_and_deletion(tmp_path: Pa
     assert handoff.deleted_files == ["obsolete.py"]
     assert "Created tests" in handoff.notes
     assert "tests/t1_generated.py" in prompts[1] and "obsolete.py" in prompts[1]
+
+
+def test_pipeline_supports_run_mas_callable_without_task_artifact_kwarg(tmp_path: Path):
+    _seed_approved_macro(tmp_path)
+
+    async def fake_ra(workspace, task_id, **kwargs):
+        store = RaArtifacts(workspace)
+        data = store.read_json("requirement_profile.json") or {"profiles": {}}
+        data["profiles"][task_id] = {"task_id": task_id, "profile": [1, 1, 1, 1], "summary": "Simple", "inputs": {}}
+        store.write_json("requirement_profile.json", data)
+        return {"status": "done", "profile": [1, 1, 1, 1]}
+
+    async def strict_fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3",
+                              stream=False, event_handler=None, model=None, hub=None):
+        return {"run_id": f"chain-{level}", "status": "completed", "verdict": "PASS", "diff": "", "usage": {}}
+
+    async def fake_gate(workspace, runtime_contract, **kwargs):
+        return TaskGateResult(passed=True, command=["pytest"], exit_code=0, status="completed", summary="ok")
+
+    res = asyncio.run(run_pipeline(tmp_path, run_ra=fake_ra, run_mas=strict_fake_mas, run_gate=fake_gate))
+    assert res["status"] == "completed"

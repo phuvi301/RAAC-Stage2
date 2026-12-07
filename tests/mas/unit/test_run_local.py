@@ -49,7 +49,7 @@ async def test_inline_approval(tmp_path, decision):
         auto_approve=False, approval_handler=handler, approval_tools=frozenset({'read_file'}))
     try:
         if decision == 'approve':
-            assert (await runner('Analyst', request()))['summary'] == FINAL['summary']
+            assert (await runner('Analyst', request()))['acceptance_criteria'] == FINAL['acceptance_criteria']
             assert len(seen) == 2
         else:
             with pytest.raises(LifecycleError, match='approval_rejected' if decision == 'deny' else 'approval_mismatch'):
@@ -88,6 +88,6 @@ async def test_file_reads_do_not_require_process_approval(tmp_path):
         [{'tool_calls': [tool()]}, {'content': json.dumps(FINAL)}], auto_approve=False,
         approval_handler=unexpected, approval_tools=frozenset({'run_command', 'run_tests'}))
     try:
-        assert (await runner('Analyst', request()))['summary'] == FINAL['summary']
+        assert (await runner('Analyst', request()))['acceptance_criteria'] == FINAL['acceptance_criteria']
     finally:
         await client.aclose()

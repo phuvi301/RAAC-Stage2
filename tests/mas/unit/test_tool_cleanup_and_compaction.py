@@ -62,18 +62,17 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
         for role in registry.roles.values():
             assert removed not in role.tools
 
-    # 2) Coder không còn run_tests; Tester vẫn giữ run_tests.
+    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.2; environment bị gỡ hoàn toàn.
     coder = registry.get("Coder")
     tester = registry.get("Tester")
     assert "environment" not in registry.roles
-    assert "run_tests" not in coder.spec.tools
+    assert "run_tests" in coder.spec.tools
     assert "run_tests" in tester.spec.tools
-    assert "run_tests" not in [d["function"]["name"] for d in tools.declarations(coder)]
+    assert "run_tests" in [d["function"]["name"] for d in tools.declarations(coder)]
     assert "run_tests" in [d["function"]["name"] for d in tools.declarations(tester)]
 
-    # 3) Gọi các tool đã gỡ / run_tests từ Coder đều bị từ chối với ToolNotAllowed.
+    # 3) Gọi các tool đã gỡ đều bị từ chối với ToolNotAllowed.
     for role, tool_name, args in (
-        (coder, "run_tests", {}),
         (coder, "apply_patch", {"patch": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"}),
         (coder, "configure_environment", {"python_executable": "python", "test_command": ["pytest"], "check_command": ["python", "-V"]}),
         (coder, "provision_environment", {"apply": False}),
@@ -116,7 +115,7 @@ async def test_update_memory_is_only_exposed_when_compaction_is_enabled(tmp_path
                     "function": {"name": "update_memory", "arguments": json.dumps(notes)},
                 }],
             },
-            {"role": "assistant", "content": "STEP 1 | done | checked"},
+            {"role": "assistant", "content": json.dumps({"summary": "checked", "blockers": []})},
         ]
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -330,8 +329,14 @@ async def test_run_tests_compaction_keeps_all_failures_strips_spring_noise_and_p
         assert res["report_context"]["spring_boot_logs_filtered"] is True
 
     # Kiểm tra bản đầy đủ lưu trong observation_ref vẫn còn nguyên vẹn cả 40 kết quả & full summary qua read_tool_result!
+    from raac.registry.loader import LoadedRole
+    tester_with_read = LoadedRole(
+        spec=tester.spec.model_copy(update={"tools": [*tester.spec.tools, "read_tool_result"]}),
+        system_prompt=tester.system_prompt,
+        prompt_hash=tester.prompt_hash,
+    )
     stored_results = await tools.execute(
-        tester, "read_tool_result",
+        tester_with_read, "read_tool_result",
         {"observation_ref": obs_ref, "path": ["results"], "offset": 35, "limit": 10},
         context={"run_id": "run-spring"},
     )
@@ -339,7 +344,7 @@ async def test_run_tests_compaction_keeps_all_failures_strips_spring_noise_and_p
     assert stored_results["result"]["total"] == 40
     assert len(stored_results["result"]["value"]) == 5
     stored_summary = await tools.execute(
-        tester, "read_tool_result",
+        tester_with_read, "read_tool_result",
         {"observation_ref": obs_ref, "path": ["summary"], "offset": 0, "limit": 500},
         context={"run_id": "run-spring"},
     )

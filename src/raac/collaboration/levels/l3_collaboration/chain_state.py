@@ -12,6 +12,11 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, model_validator
 from typing_extensions import TypedDict
 
+from raac.collaboration.role_verdicts import (  # noqa: F401
+    ReviewReport,
+    TestReport,
+)
+from raac.collaboration.role_verdicts import build_test_report as execution_report  # noqa: F401
 from raac.collaboration.topologies import get_topology
 
 # Preserve existing collaboration imports after extracting shared wire contracts.
@@ -24,7 +29,6 @@ from raac.common.agent_contracts import (  # noqa: F401
     OutputFormatError,
     PlannerOutput,
     PlanStep,
-    Requirement,
     ReviewComment,
     ReviewerOutput,
     RoleHandoff,
@@ -52,55 +56,8 @@ class CodeOutput(StructuredOutput):
     repository_changes: list[RepositoryChange] = Field(default_factory=list)
 
 
-class TestReport(TesterOutput):
-    """Role report plus observed execution/revision used by Chain control nodes."""
-    observation_ref: str | None = None
-    patch_hash: Text
-    status: Literal["passed", "failed", "error"]
-    tests_run: int = Field(ge=0)
-    failed: int = Field(ge=0)
-    skipped: int = Field(default=0, ge=0)
-    expected_failures: int = Field(default=0, ge=0)
-    test_cases: list[Text] = Field(default_factory=list)
-    summary: Text
-
-    @model_validator(mode="after")
-    def consistent_counts(self):
-        if self.failed > self.tests_run or (self.status == "passed" and self.failed):
-            raise ValueError("Observed test counts are inconsistent")
-        if not 0 <= self.expected_failures <= self.skipped <= self.tests_run - self.failed:
-            raise ValueError("Observed skipped/expected failure counts are inconsistent")
-        return self
-
-
-class ReviewReport(ReviewerOutput):
-    patch_hash: Text
-    verdict: Literal["PASS", "REJECT"]
-    blocking_issues: list[Text] = Field(default_factory=list)
-
-
 WorkSpec = AnalystOutput
 TechnicalPlan = PlannerOutput
-
-
-def execution_report(output: dict, runtime: dict, patch_hash: str) -> TestReport:
-    """Use adapter observations when present, otherwise an injected runner's report."""
-    results = output["results"]
-    failed = sum(item["status"] in {"failed", "error"} for item in results)
-    status = "error" if any(item["status"] == "error" for item in results) else (
-        "passed" if output["verdict"] == "pass" and all(item["status"] == "passed" for item in results) else "failed")
-    observed = {"patch_hash": patch_hash, "status": status, "tests_run": len(results),
-                "failed": failed, "test_cases": [item["test"] for item in results],
-                "skipped": sum(item["status"] == "skipped" for item in results), "expected_failures": 0,
-                "summary": "\n".join(f"{item['test']}: {item['status']} {item['details']}" for item in results)}
-    for key in observed:
-        if key in runtime:
-            observed[key] = runtime[key]
-    if "skipped" not in runtime:
-        # A zero-test adapter can carry a placeholder skipped result. It is
-        # not an executed skip and must not replace the actual suite count.
-        observed["skipped"] = min(observed["skipped"], max(0, observed["tests_run"] - observed["failed"]))
-    return TestReport.model_validate({**output, **observed, "observation_ref": runtime.get("observation_ref")})
 
 
 class WorkItem(StructuredOutput):
@@ -113,6 +70,7 @@ class WorkItem(StructuredOutput):
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     constraints: list[Text] = Field(default_factory=list)
     parent_context: dict[str, Any] = Field(default_factory=dict)
+    task_artifact: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def unique_criteria(self):

@@ -1,4 +1,4 @@
-﻿"""Derived diff errors retain diagnostics without trusting model reports."""
+"""Derived diff errors retain diagnostics without trusting model reports."""
 import json
 
 import pytest
@@ -40,7 +40,31 @@ async def test_coder_noop_has_empty_derived_patch(tmp_path):
     runner, client, _ = make_runner(tmp_path, [{'content': '{"summary": "No changes required"}'}])
     try:
         handoff = await runner('Coder', request())
-        assert handoff.output == ''
+        assert handoff.output == {'summary': 'No changes required', 'blockers': []}
+        assert handoff.runtime['patch'] == ''
+        assert handoff.runtime['summary'] == 'No changes required'
+        assert handoff.runtime['blockers'] == []
         assert handoff.runtime['repository_changes'] == []
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('prior_edit', [False, True])
+async def test_coder_zero_edits_with_blockers_preserves_existing_patch_and_blockers(tmp_path, prior_edit):
+    payload = {'summary': 'No changes needed', 'blockers': ['Conflict']}
+    runner, client, _ = make_runner(tmp_path, [{'content': json.dumps(payload)}])
+    if prior_edit:
+        runner.tools.workspace.edit_file(role='Coder', path='value.py', content='VALUE = 2\n')
+    try:
+        handoff = await runner('Coder', request())
+        assert handoff.output == payload
+        assert handoff.runtime['patch'] == runner.tools.workspace.current_patch()
+        assert handoff.runtime['summary'] == 'No changes needed'
+        assert handoff.runtime['blockers'] == ['Conflict']
+        if prior_edit:
+            assert '+VALUE = 2' in handoff.runtime['patch']
+        else:
+            assert handoff.runtime['patch'] == ''
     finally:
         await client.aclose()

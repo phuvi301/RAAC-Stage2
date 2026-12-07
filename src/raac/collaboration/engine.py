@@ -1,17 +1,29 @@
 """Shared LangGraph engine for collaboration-level orchestration."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-import hashlib
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
-from raac.common.agent_contracts import ROLE_OUTPUT_MODELS, RoleHandoff, role_output_model
+from raac.common.agent_contracts import (
+    ROLE_OUTPUT_MODELS,
+    RoleHandoff,
+    role_output_model,
+)
+from raac.common.errors import AgentExecutionError
 from raac.harness.layer1_lifecycle import AgentRunner
 
 from .graph_builder import build_graph
-from .levels.l3_collaboration.chain_handoff import prepare_role_request
+from .handoff import prepare_role_request
+from .role_verdicts import (
+    build_review_report,
+    build_test_report,
+    compute_patch_hash,
+    derive_ac_catalog,
+    error_kind,
+)
 from .state import CollaborationState, initial_state
 
 
@@ -76,16 +88,6 @@ class Engine:
             return output.model_dump(mode="json")
         return output
 
-    @staticmethod
-    def _derive_ac_catalog(analysis: Any, fixed: list | None = None) -> dict[str, str]:
-        if fixed:
-            return {item["id"]: item["description"] for item in fixed}
-        if isinstance(analysis, Mapping):
-            criteria = analysis.get("acceptance_criteria")
-            if isinstance(criteria, list):
-                return {f"AC{idx}": str(item) for idx, item in enumerate(criteria, 1)}
-        return {}
-
     def _require_runner(self):
         if self.runner is None:
             raise RuntimeError("Engine requires an AgentRunner; use Engine.from_runtime or pass runner")
@@ -101,17 +103,25 @@ class Engine:
         runner = self._require_runner()
         task = state["task"]
         task_id = self._task_value(task, "task_id", self._task_value(task, "id", state["run_id"]))
+        baseline_ref = (
+            self._task_value(task, "baseline_ref", None)
+            or getattr(getattr(getattr(runner, "tools", None), "workspace", None), "baseline_ref", "")
+            or ""
+        )
         patch_text = state.get("patch") if isinstance(state.get("patch"), str) else ""
-        patch_hash = hashlib.sha256(patch_text.encode("utf-8")).hexdigest()
+        patch_hash = state.get("patch_hash") or compute_patch_hash(patch_text, baseline_ref)
         analysis = state.get("analysis")
         fixed = self._task_value(task, "acceptance_criteria", None) or []
-        ac_catalog = self._derive_ac_catalog(analysis, fixed)
+        task_artifact = self._task_value(task, "task_artifact", None)
+        ac_catalog = state.get("ac_catalog") or derive_ac_catalog(analysis, fixed, task_artifact)
         # Graph state stays in LangGraph. Roles receive only the artifacts their level
         # selects; a copy of the whole state repeated every handoff on every model turn.
         merged_artifacts: dict[str, Any] = {
             "patch_hash": patch_hash,
             "ac_catalog": ac_catalog,
         }
+        if isinstance(task_artifact, Mapping):
+            merged_artifacts["task"] = task_artifact
         if analysis is not None:
             merged_artifacts["spec"] = analysis
         if artifacts:
@@ -124,7 +134,7 @@ class Engine:
             "level": state.get("level", "unknown"),
             "round": state.get("rounds", 0),
             "requirement": state.get("requirement", ""),
-            "output_format": "unified_diff" if role.lower() == "coder" else "json",
+            "output_format": "json",
             "artifacts": merged_artifacts,
             "repository_changes": list(state.get("repository_changes") or []),
             "incoming_message": incoming_message or {"from": "engine", "content": state.get("requirement", "")},
@@ -132,28 +142,61 @@ class Engine:
         if role.lower() in ROLE_OUTPUT_MODELS:
             request["output_schema"] = role_output_model(role).model_json_schema()
         # Same handoff view as L3. Without a spec (L2 may skip the Analyst) the raw
-        # requirement is the only task statement, so it must stay visible.
-        request = prepare_role_request(request, role=role, keep_requirement=analysis is None)
+        # requirement is the only task statement, so it must stay visible unless task_artifact replaces it.
+        request = prepare_role_request(
+            request,
+            role=role,
+            keep_requirement=(analysis is None and not isinstance(task_artifact, Mapping)),
+        )
         self._log({"event": "agent_call_started", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
         try:
             raw = await runner(role, request)
+            runtime = dict(raw.runtime) if isinstance(raw, RoleHandoff) else {}
             output = self._output_value(raw)
+            if output_key == "test_results":
+                try:
+                    output = build_test_report(output, runtime, patch_hash).model_dump()
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise AgentExecutionError("invalid_output") from exc
+            elif output_key in {"review", "security_review"}:
+                try:
+                    output = build_review_report(output, runtime, patch_hash).model_dump()
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise AgentExecutionError("invalid_output") from exc
         except Exception as exc:
             self._log({"event": "agent_call_failed", "agent_id": role, "run_id": state["run_id"],
-                       "error": type(exc).__name__})
+                       "error": error_kind(exc)})
             raise
         self._log({"event": "agent_call_completed", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
-        update = {"agent_outputs": [{"role": role, "output": output}],
-                  "messages": [{"from": role, "content": output}]}
-        if role.lower() == "coder":
-            update["repository_changes"] = list(raw.runtime.get("repository_changes") or []) if isinstance(raw, RoleHandoff) else []
-        if output_key == "analysis" and fixed and isinstance(output, Mapping):
-            # Caller-fixed criteria (Macro) are the contract: the Analyst may not add or drop any.
-            output = {**output, "acceptance_criteria": [item["description"] for item in fixed]}
-            update["agent_outputs"] = [{"role": role, "output": output}]
-        if output_key:
+        update: dict[str, Any] = {
+            "agent_outputs": [{"role": role, "output": output}],
+            "messages": [{"from": role, "content": output}],
+        }
+        if role.lower() == "coder" or output_key == "patch":
+            if isinstance(output, Mapping):
+                new_patch = str(runtime.get("patch") or "")
+                coder_rep = dict(output)
+            else:
+                new_patch = output if isinstance(output, str) else ""
+                coder_rep = {
+                    "summary": str(runtime.get("summary") or ""),
+                    "blockers": list(runtime.get("blockers") or []),
+                }
+            update["coder_report"] = coder_rep
+            update["repository_changes"] = list(runtime.get("repository_changes") or [])
+            update["patch_hash"] = compute_patch_hash(new_patch, baseline_ref)
+            if output_key:
+                update[output_key] = new_patch
+        elif output_key == "analysis":
+            if fixed and not isinstance(task_artifact, Mapping) and isinstance(output, Mapping):
+                # Caller-fixed criteria (Macro) are the contract: the Analyst may not add or drop any.
+                output = {**output, "acceptance_criteria": [item["description"] for item in fixed]}
+                update["agent_outputs"] = [{"role": role, "output": output}]
+            update["ac_catalog"] = derive_ac_catalog(output, fixed, task_artifact)
+            update[output_key] = output
+        elif output_key:
             update[output_key] = output
         return update
 

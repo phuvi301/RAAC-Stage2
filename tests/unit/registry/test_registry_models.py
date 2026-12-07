@@ -23,7 +23,7 @@ def test_defaults_for_model_and_cost_weight():
     assert role.model == ModelSpec(ref="default")
     assert role.cost_weight == 1.0
     assert role.group is RoleGroup.CORE
-    assert role.output_format is OutputFormat.UNIFIED_DIFF
+    assert role.output_format is OutputFormat.JSON
     assert role.name == "Coder"
     assert "output_format" not in role.model_dump()
     assert role.prompt_filename == "coder.md"
@@ -39,6 +39,8 @@ def test_defaults_for_model_and_cost_weight():
         {"cost_weight": -1},
         {"cost_weight": float("inf")},
         {"max_llm_calls": "6"},
+        {"max_llm_calls": 0},
+        {"max_llm_calls": 33},
         {"model": {"ref": "invalid/name"}},
         {"group": "optional"},
         {"output_format": "yaml"},

@@ -180,9 +180,8 @@ async def test_resume_from_planner_delivers_review_and_test_reports_to_chain_nod
     async def fake_agent(role, request):
         seen.append((role, request))
         return {
-            "steps": [{"id": 1, "description": "wire PATCH controls", "ac_ids": ["FR-10.AC1"]}],
-            "test_strategy": {"test_framework": "vitest", "test_command": "npm test"},
-            "covered_ac_ids": ["FR-10.AC1"],
+            "steps": [{"id": 1, "description": "wire PATCH controls", "files": ["frontend/src/api.js"], "ac_ids": ["FR-10.AC1"]}],
+            "interface_contracts": {},
         }
 
     state = initial_chain_state(

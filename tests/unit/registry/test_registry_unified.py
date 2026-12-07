@@ -70,14 +70,14 @@ def test_group_alias_and_bom_are_supported(copied_registry):
 def test_extended_role_can_be_loaded_without_claiming_execution(copied_registry):
     source = copied_registry / "roles/core/reviewer.yaml"
     data = yaml.safe_load(source.read_text())
-    data.update(id="security_reviewer", role="Security Reviewer", group="extended", prompt="prompts/security.md")
+    data.update(id="performance_reviewer", role="Performance Reviewer", group="extended", prompt="prompts/performance.md")
     (copied_registry / "roles/extended").mkdir(exist_ok=True)
-    (copied_registry / "roles/extended/security_reviewer.yaml").write_text(yaml.safe_dump(data))
-    (copied_registry / "prompts/security.md").write_text("Review security.")
+    (copied_registry / "roles/extended/performance_reviewer.yaml").write_text(yaml.safe_dump(data))
+    (copied_registry / "prompts/performance.md").write_text("Review performance.")
     registry = load_registry(copied_registry)
-    assert [role.id for role in registry.roles_in_group(RoleGroup.EXTENDED)] == ["security_reviewer"]
-    assert registry.get("Security Reviewer").system_prompt == "Review security."
-    assert len(registry.roles_in_group(RoleGroup.CORE)) == 8  # five required + Environment + Hub + Router
+    assert [role.id for role in registry.roles_in_group(RoleGroup.EXTENDED)] == ["performance_reviewer"]
+    assert registry.get("Performance Reviewer").system_prompt == "Review performance."
+    assert len(registry.roles_in_group(RoleGroup.CORE)) == 8  # five required + Hub + Router + Security Reviewer
 
 
 def test_missing_catalog_and_bad_version_are_both_reported(copied_registry):
@@ -87,3 +87,20 @@ def test_missing_catalog_and_bad_version_are_both_reported(copied_registry):
         load_registry(copied_registry)
     assert "tools.yaml" in str(caught.value)
     assert "valid version" in str(caught.value)
+
+
+def test_real_registry_v026_snapshot_and_tool_allowlists():
+    from raac.registry import OutputFormat, REQUIRED_CORE_ROLES
+
+    registry = load_registry(ROOT / "registry")
+    assert registry.version == "0.27.2"
+    snapshot = registry.snapshot()
+    assert snapshot["version"] == "0.27.2"
+    expected_caps = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
+    expected_counts = {"analyst": 3, "planner": 3, "coder": 8, "tester": 8, "reviewer": 3}
+    for role_id in REQUIRED_CORE_ROLES:
+        role = registry.get_role(role_id)
+        assert role.output_format is OutputFormat.JSON
+        assert role.max_llm_calls == expected_caps[role_id]
+        assert len(role.tools) == expected_counts[role_id]
+        assert snapshot["roles"][role_id]["max_llm_calls"] == expected_caps[role_id]

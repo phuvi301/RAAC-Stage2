@@ -62,7 +62,7 @@ async def test_tui_full_chain_http_mock(tmp_path, monkeypatch):
             assert any('command_output' in entry for a in app.state.agents.values() for _, entry in a.entries)
             assert any(a.streamed_calls for a in app.state.agents.values())
             assert not app.bridge.approvals()
-            assert 'run_commands' in approvals and 'run_tests' in approvals
+            assert 'run_command' in approvals and 'run_tests' in approvals
             # Replay history while retaining a discoverable current run.
             saved = app.current_path
             await app.switch_view(saved)

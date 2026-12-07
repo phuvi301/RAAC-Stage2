@@ -7,6 +7,8 @@ among the options, so it cannot skip a prerequisite or dispatch a role whose inp
 
 from typing import Any
 
+from raac.collaboration.role_verdicts import is_product_test_error, is_test_side_failure
+
 SPOKES = ("analyst", "planner", "coder", "tester", "reviewer")
 
 
@@ -35,9 +37,10 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     available = {"analyst", "planner"}
     if plan is not None and coder_left:
         available.add("coder")
-    if patch is not None:
+    product_error = is_product_test_error(report)
+    if patch is not None and not product_error:
         available.add("tester")
-    if report is not None:
+    if report is not None and not product_error:
         available.add("reviewer")
     if plan is None or state.get("spec_changed"):
         default = "planner"  # a new spec makes the old plan stale
@@ -49,11 +52,16 @@ def hub_options(state: dict[str, Any], tests_passed: bool) -> tuple[list[str], s
     elif not tests_passed:
         if review is not None and (review.get("stop") is True or review.get("decision") == "reject_final"):
             return ["finish"], "finish"
-        if not coder_left:
+        if product_error:
+            if not coder_left:
+                return ["finish"], "finish"
+            default = "coder"
+        elif not coder_left or is_test_side_failure(report):
             return (["reviewer"], "reviewer") if review is None else (["finish"], "finish")
-        default = "coder"
-        if review is not None:
-            available.add("finish")
+        else:
+            default = "coder"
+            if review is not None:
+                available.add("finish")
     elif review is None:
         default = "reviewer"
     elif state.get("verdict") == "PASS":
@@ -81,7 +89,7 @@ def hub_summary(state: dict[str, Any], tests_passed: bool) -> dict[str, Any]:
         "spec_changed_since_plan": bool(state.get("spec_changed")),
         "tests": None if report is None else {
             "passed": tests_passed, "status": report.get("status"), "tests_run": report.get("tests_run"),
-            "failed": report.get("failed"), "blocking_issues": list(report.get("blocking_issues", []))[:5],
+            "failed": report.get("failed"), "notes": list(report.get("notes") or report.get("blocking_issues") or [])[:5],
         },
         "review": None if review is None else {
             "verdict": review.get("verdict"), "blocking_issues": list(review.get("blocking_issues", []))[:5],

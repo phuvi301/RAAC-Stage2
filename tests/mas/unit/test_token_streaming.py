@@ -218,10 +218,7 @@ async def test_terminal_tool_call_waits_for_clean_eof_before_execution(tmp_path,
     gate, executed = asyncio.Event(), []
     first = Bytes(wire(event({'tool_calls': [{'index': 0, **tool()}]}, 'tool_calls', usage=USAGE), done=False), pause=gate)
     final = {
-        'product_goal': 'Read source',
-        'target_users': ['Maintainer'],
-        'user_flows': [{'id': 'UF1', 'title': 'Inspect source', 'actor': 'Maintainer', 'steps': ['Read value.py']}],
-        'functional_requirements': [{'id': 'FR1', 'description': 'Read value.py'}],
+        'code_context': [{'path': 'value.py', 'symbol': 'VALUE', 'note': 'Read source'}],
         'acceptance_criteria': ['The value in value.py was read'],
     }
     replies = [httpx.Response(200, stream=first),
@@ -239,7 +236,7 @@ async def test_terminal_tool_call_waits_for_clean_eof_before_execution(tmp_path,
         await asyncio.sleep(.02)
         assert not task.done() and not executed
         gate.set()
-        assert (await task)['product_goal'] == final['product_goal'] and len(executed) == 1
+        assert (await task)['acceptance_criteria'] == final['acceptance_criteria'] and len(executed) == 1
     finally:
         if not task.done():
             task.cancel()

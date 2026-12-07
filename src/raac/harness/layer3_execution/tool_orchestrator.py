@@ -6,6 +6,7 @@ import json
 import time
 import uuid
 from copy import deepcopy
+from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import (
@@ -53,18 +54,26 @@ class ReadFile(Arguments):
 class TextEdit(Arguments):
     old_text: str = Field(min_length=1, max_length=2097152)
     new_text: str = Field(max_length=2097152)
-    expected_occurrences: int = Field(default=1, ge=1, le=100)
+    expected_occurrences: int | None = Field(default=1, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def default_occurrences(self):
+        if self.expected_occurrences is None:
+            self.expected_occurrences = 1
+        return self
 
 
 class ReplaceText(Arguments):
     path: str
     old_text: str | None = Field(default=None, min_length=1, max_length=2097152)
     new_text: str | None = Field(default=None, max_length=2097152)
-    expected_occurrences: int = Field(default=1, ge=1, le=100)
+    expected_occurrences: int | None = Field(default=1, ge=1, le=100)
     edits: list[TextEdit] | None = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def validate_single_or_multi(self):
+        if self.expected_occurrences is None:
+            self.expected_occurrences = 1
         has_single = self.old_text is not None or self.new_text is not None
         has_multi = self.edits is not None
         if has_single and has_multi:
@@ -74,6 +83,33 @@ class ReplaceText(Arguments):
         if self.old_text is None or self.new_text is None:
             raise ValueError("Provide both old_text and new_text, or provide an edits list")
         return self
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string"},
+                "old_text": {"type": ["string", "null"]},
+                "new_text": {"type": ["string", "null"]},
+                "expected_occurrences": {"type": ["integer", "null"]},
+                "edits": {
+                    "type": ["array", "null"],
+                    "items": {
+                        "additionalProperties": False,
+                        "properties": {
+                            "old_text": {"type": "string"},
+                            "new_text": {"type": "string"},
+                            "expected_occurrences": {"type": ["integer", "null"]},
+                        },
+                        "required": ["old_text", "new_text"],
+                        "type": "object",
+                    },
+                },
+            },
+            "required": ["path"],
+            "type": "object",
+        }
 
 
 class FilePath(Arguments):
@@ -88,12 +124,34 @@ class ListFiles(Arguments):
     path: str = "."
     recursive: bool = True
     limit: int = Field(default=200, ge=1, le=2000)
-    pattern: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=256,
-        description="Optional glob pattern to filter paths (e.g. '*.java', '**/*.jsx', 'backend/**/service/*.java').",
-    )
+    pattern: str | None = Field(default=None, min_length=1, max_length=256)
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def default_root_when_empty(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "."
+        return value
+
+    @field_validator("pattern", mode="before")
+    @classmethod
+    def empty_pattern_to_none(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return {
+            "additionalProperties": False,
+            "properties": {
+                "path": {"type": "string", "default": "."},
+                "recursive": {"type": "boolean", "default": True},
+                "limit": {"type": "integer", "default": 200},
+                "pattern": {"type": ["string", "null"]},
+            },
+            "type": "object",
+        }
 
 
 class RunTests(Arguments):
@@ -135,14 +193,14 @@ SCHEMAS = {"read_tool_result": ReadToolResult, "read_file": ReadFile,
            "delete_file": FilePath, "run_command": RunCommand, "replace_text": ReplaceText}
 DESCRIPTIONS = {
     "read_tool_result": "Read an observed run_tests/run_command result from this run without executing it again. Supply observation_ref and path keys/indices, e.g. results / index 0 / details, summary, or stdout. offset/limit page list items (at most 10) or text characters (at most 4000). Nested large values return a preview; descend to the indicated field for exact text. Fields differ between reports; a wrong path returns the fields that exist there, so try an empty path first. Reports are historical, not proof current code passes.",
-    "replace_text": "Change one or more exact text regions in an existing file. Supply either old_text + new_text (+ optional expected_occurrences, default 1) OR an edits list [{old_text, new_text, expected_occurrences?}] applied sequentially; if any edit conflicts, nothing is written to that file. Tester can change only test files, never Coder-touched implementation. For targeted edits, prefer this over rewriting the full file.",
-    "list_files": "Discover repository paths relative to repo/ with optional glob pattern filtering (e.g. '*.java', '**/*.jsx', 'backend/**/service/*.java'). Excludes credentials, VCS and dependency caches.",
-    "read_file": "Read a repository text file; optional line range. User chat is already supplied in the request.",
+    "list_files": "List repo-relative paths (optional glob pattern); excludes VCS, credentials, and caches.",
+    "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
-    "edit_file": "Create or replace a repository text file; parent directories are created. Tester may add tests or update existing tests, not implementation.",
-    "delete_file": "Delete one repository file within this role's write permissions.",
-    "run_tests": "Run tests directly on the laptop in the real repo, with command argv, repository-relative cwd and optional env. Inspect project before choosing command. Omitting arguments repeats the selected command. Long passed lists and Spring Boot/INFO logs are compacted; full report is kept in observation_ref.",
-    "run_command": "Run code, build, inspect installed runtime or other development commands directly on the laptop. Provide command as argv, repository-relative cwd and optional env/timeout_seconds. Returns actual stdout, stderr and exit_code (long outputs are clipped; full output is kept in observation_ref). Commands can modify the real workspace; use only changes needed by the task.",
+    "edit_file": "Create or replace one repository text file (path+content); parent directories are created.",
+    "replace_text": "Replace exact text (old_text+new_text or atomic edits list) in an existing file.",
+    "delete_file": "Delete one repository file within role write permissions.",
+    "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat.",
+    "run_command": "Run a command argv in a repository-relative cwd with optional env and timeout.",
 }
 
 
@@ -237,7 +295,7 @@ class ToolOrchestrator:
             reference = uuid.uuid4().hex
             result["result"]["observation_ref"] = reference
             self._observations[(context["run_id"], reference)] = deepcopy(result["result"])
-        if role.spec.name == "Coder" and name == "run_command":
+        if role.spec.name == "Coder" and name in {"run_command", "run_tests"}:
             self._record_evidence(context, name, arguments, result)
         if self.trace:
             self.trace(context, "tool_call_completed", **details, observation=result,

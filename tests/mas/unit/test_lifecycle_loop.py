@@ -17,11 +17,11 @@ from raac.registry.loader import load_registry
 
 ROOT = Path(__file__).resolve().parents[3]
 FINAL = {
-    "summary": "Observed source",
-    "requirements": [{"id": "R1", "description": "Read source", "priority": "medium"}],
+    "code_context": [{"path": "value.py", "symbol": "VALUE", "note": "Observed source"}],
+    "conflicts": [],
+    "assumptions": [],
     "acceptance_criteria": ["Read source"],
     "constraints": [],
-    "open_questions": [],
 }
 
 
@@ -91,7 +91,7 @@ async def test_tool_observation_then_final_output_uses_lifecycle(tmp_path):
         tmp_path, [{"tool_calls": [tool()]}, {"content": json.dumps(FINAL)}]
     )
     try:
-        assert await runner("Analyst", request()) == FINAL | {"interface_contracts": {}, "assumptions": []}
+        assert await runner("Analyst", request()) == FINAL
         assert "VALUE = 1" in json.dumps(seen[1]["messages"])
         rows = [json.loads(line) for line in client.log_path.read_text().splitlines()]
         states = [
@@ -141,14 +141,28 @@ async def test_bad_arguments_are_observations_and_bad_output_is_failure(tmp_path
 async def test_more_than_four_tools_and_final_call_tool_are_rejected(tmp_path):
     from raac.common.errors import AgentExecutionError
 
-    runner, client, seen = make_runner(
-        tmp_path, [{"tool_calls": [tool(identifier=str(i)) for i in range(5)]}]
+    runner, client, _ = make_runner(
+        tmp_path, [{"tool_calls": [tool(identifier=str(i)) for i in range(9)]}]
     )
     try:
         with pytest.raises(AgentExecutionError, match="too_many_tool_calls"):
             await runner("Analyst", request())
     finally:
         await client.aclose()
+
+    final_runner, final_client, final_seen = make_runner(
+        tmp_path / "final-tool",
+        [{"tool_calls": [tool(identifier="t1")]}, {"tool_calls": [tool(identifier="t2")]}],
+    )
+    object.__setattr__(final_runner.registry.get("Analyst").spec, "max_llm_calls", 3)
+    try:
+        with pytest.raises(AgentExecutionError, match="agent_call_limit"):
+            await final_runner("Analyst", request())
+        assert len(final_seen) == 2
+        assert final_seen[0]["tools"]
+        assert not final_seen[1].get("tools")
+    finally:
+        await final_client.aclose()
 
 
 @pytest.mark.asyncio
@@ -162,7 +176,7 @@ async def test_provider_reusing_tool_id_in_later_turn_reads_current_source(tmp_p
         ],
     )
     try:
-        assert (await runner("Analyst", request()))["summary"] == "Observed source"
+        assert (await runner("Analyst", request())) == FINAL
         results = [
             json.loads(m["content"]) for m in seen[2]["messages"] if m["role"] == "tool"
         ]

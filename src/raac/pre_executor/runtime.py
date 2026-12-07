@@ -93,7 +93,8 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     harness = yaml.safe_load(harness_path.read_text(encoding="utf-8-sig"))
     if llm_config is None:
         load_dotenv(project / ".env")
-        llm_config = load_llm_config(llm_path, model=model, base_url=None)  # chỉ đổi model mặc định của lần chạy này
+        decision_model = model if level == "RA" and model else None
+        llm_config = load_llm_config(llm_path, model=model, decision_model=decision_model, base_url=None)  # chỉ đổi model mặc định của lần chạy này
     registry = load_registry(registry_dir or project / "registry")
     policy = LocalExecutionPolicy.model_validate(harness["execution"])
     context_policy = RoleContextPolicy.model_validate(harness.get("context", {}))

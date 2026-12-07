@@ -19,6 +19,7 @@ from . import envvars
 from .config import OrchestrationConfig, load_config
 from .context import (
     build_micro_prompt,
+    build_micro_task_artifact,
     extract_handoff,
     macro_acceptance_criteria,
     snapshot_repo,
@@ -245,6 +246,10 @@ async def _execute_task(
         decision=decision, profile_entry=profile_entry, toolchain=resolved, env_check=env_check,
         workspace=workspace,
     )
+    task_artifact = build_micro_task_artifact(
+        task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
+        toolchain=resolved, env_check=env_check,
+    )
     store.write_text(f"prompts/{tid}.md", prompt)
     attempt_extra = {
         "toolchain": {tool: item.get("version") for tool, item in resolved["selected"].items()},
@@ -281,6 +286,8 @@ async def _execute_task(
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
         "run_handler": _capture_run,
+        "task_artifact": task_artifact,
+        "requirement_profile": profile_entry,
     })
     try:
         with envvars.exported(workspace, toolchain=resolved):

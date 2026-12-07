@@ -89,7 +89,7 @@ class ReportContextTests(unittest.TestCase):
         self.assertLessEqual(len(prepared[-1]["content"]), 8000)
         self.assertEqual(json.loads(prepared[-1]["content"])["result"]["failed"], 6)
         messages += exchange("list_files", {"files": []}, "recent")
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(max_checkpoint_tokens=256))
+        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1, max_checkpoint_tokens=256))
         self.assertFalse(metrics["checkpoint_protected_over_budget"])
         self.assertLessEqual(metrics["checkpoint_estimated_tokens"], 256)
         self.assertEqual(prepared[-1]["tool_call_id"], "recent")
@@ -109,7 +109,20 @@ class ReportContextTests(unittest.TestCase):
 
 class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        from raac.registry.loader import LoadedRole
         self.registry = load_registry(Path(__file__).resolve().parents[3] / "registry")
+        reviewer = self.registry.get("Reviewer")
+        self.reviewer_with_ref = LoadedRole(
+            spec=reviewer.spec.model_copy(update={"tools": [*reviewer.spec.tools, "read_tool_result"]}),
+            system_prompt=reviewer.system_prompt,
+            prompt_hash=reviewer.prompt_hash,
+        )
+        coder = self.registry.get("Coder")
+        self.coder_with_ref = LoadedRole(
+            spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "read_tool_result"]}),
+            system_prompt=coder.system_prompt,
+            prompt_hash=coder.prompt_hash,
+        )
         self.report = large_report()
         self.workspace = SimpleNamespace(run_tests=AsyncMock(return_value=self.report))
         self.tools = ToolOrchestrator(self.workspace)
@@ -118,7 +131,7 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
         self.reference = self.observed["result"]["observation_ref"]
 
     async def read(self, **args):
-        return await self.tools.execute(self.registry.get("Reviewer"), "read_tool_result",
+        return await self.tools.execute(self.reviewer_with_ref, "read_tool_result",
                                         {"observation_ref": self.reference, **args}, context=self.context)
 
     async def test_exact_case_and_traceback_can_be_read_by_pages_without_rerun(self):
@@ -137,7 +150,7 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again["result"]["value"], [self.report["test_cases"][500]])
 
     async def test_cross_run_unknown_refs_and_roles_without_permission_are_rejected(self):
-        role = self.registry.get("Reviewer")
+        role = self.reviewer_with_ref
         args = {"observation_ref": self.reference}
         self.assertFalse((await self.tools.execute(role, "read_tool_result", args, context={"run_id": "other"}))["ok"])
         self.assertFalse((await self.read(path=["results", -1]))["ok"])
@@ -154,7 +167,7 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("indices 0 to 968", past_end["error"])
         plain = await self.read(path=["status", "x"])
         self.assertIn("no children", plain["error"])
-        unknown = await self.tools.execute(self.registry.get("Reviewer"), "read_tool_result",
+        unknown = await self.tools.execute(self.reviewer_with_ref, "read_tool_result",
                                            {"observation_ref": "nope", "path": []}, context=self.context)
         self.assertEqual(unknown["error_kind"], "UnknownObservation")
         self.assertIn("observation_ref", unknown["error"])
@@ -176,7 +189,7 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
             "check_command": ["python", "--version"]}, context=self.context)
         reference = observed["result"]["observation_ref"]
         self.assertEqual(manager.observation_ref, reference)
-        page = await self.tools.execute(self.registry.get("Coder"), "read_tool_result", {
+        page = await self.tools.execute(self.coder_with_ref, "read_tool_result", {
             "observation_ref": reference, "path": ["verification", 1, "stdout"], "offset": 20, "limit": 100},
             context=self.context)
         self.assertEqual(page["result"]["value"], verification[1]["stdout"][20:120])
@@ -185,13 +198,14 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_ref_and_full_results_survive_chain_report_conversion(self):
         from raac.collaboration.levels.l3_collaboration.chain_state import execution_report
-        wire = {key: self.report[key] for key in ("tests_to_run", "results", "verdict", "covered_ac_ids", "blocking_issues")}
+        wire = {"covered_ac_ids": self.report["covered_ac_ids"], "failure_scope": "product",
+                "notes": self.report["blocking_issues"]}
         runtime = {key: self.observed["result"][key] for key in
-                   ("tests_run", "failed", "status", "summary", "test_cases", "observation_ref")}
+                   ("tests_run", "failed", "skipped", "status", "summary", "test_cases", "results", "observation_ref")}
         report = execution_report(wire, runtime, "current-patch").model_dump()
         self.assertEqual(report["observation_ref"], self.reference)
         self.assertEqual(len(report["results"]), 969)
-        self.assertEqual(len(report["tests_to_run"]), 969)
+        self.assertEqual(len(report["test_cases"]), 969)
         view = prepare_role_request({"artifacts": {"test_report": report}}, role="Reviewer")
         self.assertEqual(view["artifacts"]["test_report"]["observation_ref"], self.reference)
         self.assertEqual(len(report["results"]), 969)

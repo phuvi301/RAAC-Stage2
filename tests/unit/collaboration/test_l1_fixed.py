@@ -20,6 +20,7 @@ from raac.collaboration.levels import (
     validate_l1_config,
 )
 from raac.collaboration.levels.l1_fixed import route_after_reviewer, route_after_tester
+from raac.common.agent_contracts import RoleHandoff
 from raac.harness.layer3_execution.local_executor import (
     LocalExecutionPolicy,
     LocalExecutor,
@@ -34,35 +35,61 @@ ROOT = Path(__file__).resolve().parents[3]
 PREPARATION = ["Analyst", "Planner"]
 
 
-def _payload(role_id: str, *, test_pass: bool = True, approve: bool = True, failure_scope: str = "unknown"):
+def _payload(role_id: str, *, test_pass: bool = True, approve: bool = True, failure_scope: str = "none"):
     if role_id == "analyst":
-        return {"summary": "Analyzed task requirement",
-                "requirements": [{"id": "R1", "description": "Fix target behavior", "priority": "high"}],
-                "constraints": ["Preserve existing API"],
-                "acceptance_criteria": ["Target behavior passes tests"],
-                "open_questions": [], "interface_contracts": {}}
+        return {
+            "code_context": [{"path": "app.py", "symbol": "VALUE", "note": "Fix target behavior"}],
+            "conflicts": [],
+            "assumptions": [],
+            "acceptance_criteria": ["Target behavior passes tests"],
+            "constraints": ["Preserve existing API"],
+        }
     if role_id == "planner":
-        return {"steps": [{"id": 1, "description": "Update module implementation", "files": ["app.py"],
-                           "depends_on": [], "ac_ids": ["AC1"]}],
-                "covered_ac_ids": ["AC1"], "interface_contracts": {}}
+        return {
+            "steps": [{"id": 1, "description": "Update module implementation", "files": ["app.py"], "ac_ids": ["AC1"]}],
+            "interface_contracts": {},
+        }
     if role_id == "coder":
-        return "--- a/app.py\n+++ b/app.py\n@@ -1,1 +1,1 @@\n-VALUE = 0\n+VALUE = 1\n"
+        return RoleHandoff(
+            {"summary": "Updated app.py VALUE to 1", "blockers": []},
+            {"patch": "--- a/app.py\n+++ b/app.py\n@@ -1,1 +1,1 @@\n-VALUE = 0\n+VALUE = 1\n"},
+        )
     if role_id == "tester":
-        status = "passed" if test_pass else "failed"
-        return {"tests_to_run": ["tests/test_app.py::test_value"],
-                "results": [{"test": "tests/test_app.py::test_value", "status": status,
+        scope = failure_scope if failure_scope != "none" or test_pass else "product"
+        return RoleHandoff(
+            {
+                "covered_ac_ids": ["AC1"],
+                "failure_scope": scope,
+                "notes": [] if test_pass else ["AssertionError: 0 != 1"],
+            },
+            {
+                "status": "passed" if test_pass else "failed",
+                "tests_run": 1,
+                "failed": 0 if test_pass else 1,
+                "skipped": 0,
+                "results": [{"test": "tests/test_app.py::test_value",
+                             "status": "passed" if test_pass else "failed",
                              "details": "" if test_pass else "AssertionError: 0 != 1"}],
-                "verdict": "pass" if test_pass else "fail",
-                "covered_ac_ids": ["AC1"], "blocking_issues": [],
-                "failure_scope": failure_scope}
+                "test_cases": ["tests/test_app.py::test_value"],
+                "summary": "1 passed" if test_pass else "AssertionError: 0 != 1",
+            },
+        )
     if role_id == "reviewer":
         if approve:
-            return {"decision": "approve", "summary": "Patch satisfies AC1.", "comments": [],
-                    "covered_ac_ids": ["AC1"]}
-        return {"decision": "reject", "summary": "Needs changes.",
+            return RoleHandoff(
+                {"decision": "approve", "summary": "Patch satisfies AC1.", "comments": [], "covered_ac_ids": ["AC1"]},
+                {},
+            )
+        return RoleHandoff(
+            {
+                "decision": "request_changes",
+                "summary": "Needs changes.",
                 "comments": [{"file": "app.py", "line": 1, "severity": "blocker",
                               "message": "Handle the edge case required by AC1."}],
-                "covered_ac_ids": ["AC1"]}
+                "covered_ac_ids": ["AC1"],
+            },
+            {},
+        )
     raise AssertionError(f"Unexpected role {role_id!r}")
 
 
@@ -130,48 +157,54 @@ def test_l1_topology_declares_only_fixed_feedback_edges_to_the_developer():
     assert [L1_REGISTRY_ROLES[label] for label in L1_ROLES] == [
         "Analyst", "Planner", "Coder", "Tester", "Reviewer"]
 
-def test_test_side_failure_never_routes_to_developer():
-    state = {"test_results": {"verdict": "fail", "results": [{"status": "failed"}],
-                              "failure_scope": "generated_test"}, "rounds": 1}
+def test_test_side_failure_routes_to_reviewer_and_only_retries_developer_when_review_rejects():
+    state = {"test_results": {"status": "failed", "tests_run": 1, "failed": 1,
+                              "verdict": "fail", "failure_scope": "generated_test"}, "rounds": 1}
     settings = validate_l1_config({})
     assert route_after_tester(state, settings) == "code_reviewer"
-    assert route_after_reviewer({**state, "review": {"decision": "reject"}}, settings) == "finish"
+    assert route_after_reviewer({**state, "review": {"decision": "approve"}}, settings) == "finish"
+    assert route_after_reviewer({**state, "review": {"decision": "request_changes"}}, settings) == "developer"
+    assert route_after_reviewer(
+        {**state, "rounds": settings.max_rounds, "review": {"decision": "request_changes"}}, settings
+    ) == "finish"
 
 
 def test_review_passed_and_routing_handle_approve_with_known_failures():
-    from raac.collaboration.levels.l1_fixed import _review_passed
+    from raac.collaboration.role_verdicts import review_approved
 
     settings = validate_l1_config({})
-    passing_tests = {"verdict": "pass", "results": [{"status": "passed"}], "blocking_issues": []}
+    passing_tests = {
+        "status": "passed",
+        "verdict": "pass",
+        "tests_run": 1,
+        "failed": 0,
+        "skipped": 0,
+        "results": [{"status": "passed"}],
+        "blocking_issues": [],
+    }
 
-    clean_known = {
-        "decision": "approve_with_known_failures",
-        "stop": True,
-        "blocking_failures": [],
+    approved = {
+        "decision": "approve",
         "comments": [{"file": "README.md", "severity": "minor", "message": "Update README later."}],
+        "covered_ac_ids": ["AC1"],
     }
-    assert _review_passed(clean_known) == ("PASS", "tests_and_review_passed")
-    assert route_after_reviewer({"test_results": passing_tests, "review": clean_known, "rounds": 1}, settings) == "finish"
+    assert review_approved(approved, ac_catalog={"AC1": "ok"}) == ("PASS", "tests_and_review_passed")
+    assert route_after_reviewer({"test_results": passing_tests, "review": approved, "rounds": 1}, settings) == "finish"
 
-    blocked_known = {
-        "decision": "approve_with_known_failures",
-        "stop": True,
-        "blocking_failures": ["AC2 failed"],
-        "comments": [{"file": "app.py", "severity": "minor", "message": "Note."}],
-    }
-    assert _review_passed(blocked_known) == ("REJECT", "reviewer_rejected")
-    assert route_after_reviewer({"test_results": passing_tests, "review": blocked_known, "rounds": 1}, settings) == "finish"
-
-    blocker_comment_known = {
-        "decision": "approve_with_known_failures",
-        "stop": True,
-        "blocking_failures": [],
+    rejected = {
+        "decision": "request_changes",
         "comments": [{"file": "app.py", "severity": "blocker", "message": "Must fix."}],
+        "covered_ac_ids": ["AC1"],
     }
-    assert _review_passed(blocker_comment_known) == ("REJECT", "reviewer_rejected")
-    assert route_after_reviewer(
-        {"test_results": passing_tests, "review": blocker_comment_known, "rounds": 1}, settings
-    ) == "finish"
+    assert review_approved(rejected, ac_catalog={"AC1": "ok"}) == ("REJECT", "reviewer_rejected")
+    assert route_after_reviewer({"test_results": passing_tests, "review": rejected, "rounds": 1}, settings) == "developer"
+
+    final_rejected = {
+        "decision": "reject_final",
+        "comments": [{"file": "app.py", "severity": "blocker", "message": "Out of scope."}],
+        "covered_ac_ids": ["AC1"],
+    }
+    assert route_after_reviewer({"test_results": passing_tests, "review": final_rejected, "rounds": 1}, settings) == "finish"
 
 
 @pytest.mark.asyncio
@@ -210,7 +243,7 @@ async def test_review_changes_loop_back_and_round_two_approval_ends_early():
     assert result.result["verdict"] == "PASS" and result.result["rounds_completed"] == 2
     retry = [request for role, request in runner.requests if role == "Coder"][1]
     assert retry["incoming_message"]["from"] == "Code Reviewer"
-    assert retry["artifacts"]["review_report"]["decision"] == "reject"
+    assert retry["artifacts"]["review_report"]["decision"] == "request_changes"
     loops = [e for e in engine.events if e.get("event") == "feedback_loop"]
     assert [(e["source"], e["reason"]) for e in loops] == [("Code Reviewer", "review_changes_requested")]
 
@@ -299,32 +332,49 @@ async def test_l1_fixed_runs_three_sample_tasks_through_llm_client_and_saves_log
         requirement_text = f"{sample.title}\n\n{sample.body}"
         (project / "requirement" / "user_chat.txt").write_text(requirement_text, encoding="utf-8")
         reviews = {"count": 0}
+        edited = {"done": False}
 
         def handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
             user_msg = json.loads(body["messages"][1]["content"])
-            if user_msg.get("output_format") == "unified_diff":
-                content = _payload("coder")
+            assert user_msg.get("output_format") == "json"
+            props = (user_msg.get("output_schema") or {}).get("properties") or {}
+            if "code_context" in props:
+                role_id = "analyst"
+            elif "steps" in props:
+                role_id = "planner"
+            elif "blockers" in props:
+                role_id = "coder"
+            elif "failure_scope" in props:
+                role_id = "tester"
+            elif "decision" in props:
+                role_id = "reviewer"
             else:
-                props = (user_msg.get("output_schema") or {}).get("properties") or {}
-                if "requirements" in props:
-                    role_id = "analyst"
-                elif "steps" in props:
-                    role_id = "planner"
-                elif "tests_to_run" in props:
-                    role_id = "tester"
-                elif "decision" in props:
-                    role_id = "reviewer"
-                else:
-                    raise AssertionError(f"Unrecognized schema properties: {list(props)}")
-                if role_id == "reviewer":
-                    # Round 1 review requests changes; round 2 approves, exercising Reviewer -> Developer.
-                    reviews["count"] += 1
-                    content = json.dumps(_payload("reviewer", approve=reviews["count"] > 1))
-                else:
-                    content = json.dumps(_payload(role_id))
+                raise AssertionError(f"Unrecognized schema properties: {list(props)}")
+            if role_id == "coder" and not edited["done"]:
+                edited["done"] = True
+                message = {
+                    "tool_calls": [{
+                        "id": "edit-app-1",
+                        "type": "function",
+                        "function": {
+                            "name": "edit_file",
+                            "arguments": json.dumps({"path": "app.py", "content": "VALUE = 1\n"}),
+                        },
+                    }]
+                }
+            elif role_id == "coder":
+                message = {"content": json.dumps({"summary": "Updated VALUE = 1", "blockers": []})}
+            elif role_id == "reviewer":
+                # Round 1 review requests changes; round 2 approves, exercising Reviewer -> Developer.
+                reviews["count"] += 1
+                message = {"content": json.dumps(_payload("reviewer", approve=reviews["count"] > 1).output)}
+            elif role_id == "tester":
+                message = {"content": json.dumps(_payload("tester").output)}
+            else:
+                message = {"content": json.dumps(_payload(role_id))}
             return httpx.Response(200, json={
-                "choices": [{"message": {"content": content}}],
+                "choices": [{"message": message}],
                 "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
             })
 
@@ -351,7 +401,7 @@ async def test_l1_fixed_runs_three_sample_tasks_through_llm_client_and_saves_log
             started = [e["agent_id"] for e in engine.events if e.get("event") == "agent_call_started"]
             assert started == [*PREPARATION, "Coder", "Tester", "Reviewer", "Coder", "Tester", "Reviewer"]
             usage = client.usage.snapshot(run_id=run_id)
-            assert usage["calls"] == 8 and usage["total_tokens"] == 240
+            assert usage["calls"] == 9 and usage["total_tokens"] == 270
             assert llm_log.is_file() and llm_log.stat().st_size > 0
             assert engine_log.is_file() and engine_log.stat().st_size > 0
             assert any(json.loads(line).get("event") == "feedback_loop"
@@ -378,22 +428,18 @@ async def test_workspace_handoff_from_tool_edits_reaches_tester_and_reviewer(tmp
     sent = []
     pending = list(edits.items())
     outputs = {
-        'analyst': {'product_goal': 'Create app', 'target_users': ['User'],
-                    'user_flows': [{'id': 'UF1', 'title': 'Read value', 'actor': 'User', 'steps': ['Read VALUE']}],
-                    'functional_requirements': [{'id': 'FR1', 'description': 'Expose VALUE = 1'}],
-                    'acceptance_criteria': ['VALUE equals 1']},
-        'planner': {**_payload('planner'), 'test_strategy': {'test_framework': 'unittest',
-                    'test_command': 'python -m unittest discover -s tests'}},
-        'tester': _payload('tester'),
-        'reviewer': {**_payload('reviewer'), 'stop': True, 'completion_status': 'completed'},
+        'analyst': _payload('analyst'),
+        'planner': _payload('planner'),
+        'tester': _payload('tester').output,
+        'reviewer': _payload('reviewer', approve=True).output,
     }
 
     def handler(request):
         body = json.loads(request.content)
         handoff = json.loads(body['messages'][1]['content'])
         props = handoff.get('output_schema', {}).get('properties', {})
-        role = next((role for key, role in [('product_goal', 'analyst'),
-                    ('steps', 'planner'), ('tests_to_run', 'tester'), ('decision', 'reviewer')]
+        role = next((role for key, role in [('code_context', 'analyst'),
+                    ('steps', 'planner'), ('failure_scope', 'tester'), ('decision', 'reviewer')]
                     if key in props), 'coder')
         sent.append(role)
         if role == 'coder' and pending:
@@ -401,7 +447,7 @@ async def test_workspace_handoff_from_tool_edits_reaches_tester_and_reviewer(tmp
             message = {'tool_calls': [{'id': f'edit-{len(pending)}', 'type': 'function', 'function': {
                 'name': 'edit_file', 'arguments': json.dumps({'path': path, 'content': content})}}]}
         else:
-            output = {'summary': 'Workspace saved', 'created_files': list(edits)} if role == 'coder' else outputs[role]
+            output = {'summary': 'Workspace saved', 'blockers': []} if role == 'coder' else outputs[role]
             message = {'content': json.dumps(output)}
         return httpx.Response(200, json={'choices': [{'message': message}],
                                        'usage': {'prompt_tokens': 10, 'completion_tokens': 5}})
@@ -442,14 +488,12 @@ async def test_handoff_sends_each_artifact_once_without_architecture():
     # Same role visibility as L3: only the Analyst and Reviewer read the raw request.
     assert "requirement" not in requests["Coder"][0] and "requirement" not in requests["Tester"][0]
     assert requests["Reviewer"][0]["requirement"] == "fix bug"
-    assert set(requests["Tester"][0]["artifacts"]["plan"]) == {"interface_contracts_ref"}
+    assert set(requests["Tester"][0]["artifacts"]["plan"]) == {"interface_contracts"}
     assert "earlier_rounds" not in requests["Coder"][1]["artifacts"]
 
 
 @pytest.mark.asyncio
 async def test_l1_deduplicates_test_report_incoming_message_and_forwards_repository_changes():
-    from raac.common.agent_contracts import RoleHandoff
-
     many_results = [{"test": f"tests/test_app.py::t{i}", "status": "failed" if i == 0 else "passed",
                      "details": "boom" if i == 0 else ""} for i in range(30)]
     long_diff = ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-VALUE = 0\n+VALUE = 1\n") + ("# pad line\n" * 250)
@@ -459,17 +503,28 @@ async def test_l1_deduplicates_test_report_incoming_message_and_forwards_reposit
             self.calls.append(role)
             self.requests.append((role, request))
             if role == "Coder":
-                return RoleHandoff(long_diff, {"repository_changes": [{"path": "app.py", "deleted": False}]})
+                return RoleHandoff(
+                    {"summary": "Updated app.py", "blockers": []},
+                    {"patch": long_diff, "repository_changes": [{"path": "app.py", "deleted": False}]},
+                )
             if role == "Tester":
                 passed = self._pick([False, True], role)
-                return {
-                    "tests_to_run": [f"tests/test_app.py::t{i}" for i in range(30)],
-                    "results": [{"test": f"t{i}", "status": "passed", "details": ""} for i in range(30)] if passed else many_results,
-                    "verdict": "pass" if passed else "fail",
-                    "covered_ac_ids": ["AC1"],
-                    "blocking_issues": [],
-                    "failure_scope": "unknown",
-                }
+                return RoleHandoff(
+                    {
+                        "covered_ac_ids": ["AC1"],
+                        "failure_scope": "none" if passed else "product",
+                        "notes": [] if passed else ["t0 boom"],
+                    },
+                    {
+                        "status": "passed" if passed else "failed",
+                        "tests_run": 30,
+                        "failed": 0 if passed else 1,
+                        "skipped": 0,
+                        "test_cases": [f"tests/test_app.py::t{i}" for i in range(30)],
+                        "results": [{"test": f"t{i}", "status": "passed", "details": ""} for i in range(30)] if passed else many_results,
+                        "summary": "30 passed" if passed else "1 failed",
+                    },
+                )
             if role == "Reviewer":
                 return _payload("reviewer", approve=True)
             return _payload(role.lower())
@@ -495,3 +550,403 @@ async def test_l1_deduplicates_test_report_incoming_message_and_forwards_reposit
     assert "patch" not in tester_req["artifacts"] and "patch_context" in tester_req["artifacts"]
     assert "previous_patch" not in coder_retry["artifacts"] and "previous_patch_context" in coder_retry["artifacts"]
     assert reviewer_req["artifacts"]["patch"] == long_diff
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_incomplete_plan():
+    class IncompletePlanRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Planner":
+                return {"steps": [{"id": 1, "description": "s", "files": ["app.py"], "ac_ids": []}],
+                        "interface_contracts": {}}
+            return _payload(role.lower())
+
+    runner = IncompletePlanRunner()
+    _, result = await _run(runner)
+    assert runner.calls == ["Analyst", "Planner"]
+    assert result.result["status"] == "aborted"
+    assert result.result["stop_reason"] == "incomplete_plan"
+    assert result.result["verdict"] is None
+
+
+@pytest.mark.asyncio
+async def test_l1_rejects_all_skipped_tests():
+    class AllSkippedRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                return RoleHandoff(
+                    {"covered_ac_ids": ["AC1"], "failure_scope": "none", "notes": []},
+                    {"status": "passed", "tests_run": 1, "failed": 0, "skipped": 1,
+                     "results": [{"test": "t1", "status": "skipped", "details": ""}],
+                     "summary": "1 skipped"},
+                )
+            return _payload(role.lower())
+
+    _, result = await _run(AllSkippedRunner())
+    assert result.result["verdict"] == "REJECT"
+    assert result.result["status"] == "completed_with_failures"
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_test_execution_error():
+    class ErrorTesterRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                return RoleHandoff(
+                    {"covered_ac_ids": ["AC1"], "failure_scope": "none", "notes": ["boom"]},
+                    {"status": "error", "tests_run": 0, "failed": 0, "summary": "boom"},
+                )
+            return _payload(role.lower())
+
+    _, result = await _run(ErrorTesterRunner())
+    assert result.result["status"] == "aborted"
+    assert result.result["stop_reason"] == "test_execution_error"
+    assert result.result["verdict"] is None
+
+
+@pytest.mark.asyncio
+async def test_l1_aborts_on_stale_test_and_review_patch_hash():
+    class StaleTesterRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Tester":
+                base = _payload("tester", test_pass=True)
+                return RoleHandoff(base.output, {**base.runtime, "patch_hash": "wrong-hash"})
+            return _payload(role.lower())
+
+    _, test_res = await _run(StaleTesterRunner())
+    assert test_res.result["status"] == "aborted"
+    assert test_res.result["stop_reason"] == "stale_test_report"
+
+    class StaleReviewerRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Reviewer":
+                base = _payload("reviewer", approve=True)
+                return RoleHandoff(base.output, {"patch_hash": "wrong-hash"})
+            return _payload(role.lower())
+
+    _, rev_res = await _run(StaleReviewerRunner())
+    assert rev_res.result["status"] == "aborted"
+    assert rev_res.result["stop_reason"] == "stale_review_report"
+
+
+@pytest.mark.asyncio
+async def test_l1_rejects_reviewer_missing_ac_coverage():
+    class UncoveredReviewerRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Reviewer":
+                base = _payload("reviewer", approve=True)
+                return RoleHandoff({**base.output, "covered_ac_ids": []}, {})
+            return _payload(role.lower())
+
+    runner = UncoveredReviewerRunner()
+    _, result = await _run(runner)
+    assert runner.calls.count("Coder") == 2
+    assert result.result["verdict"] == "REJECT"
+    assert result.result["status"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_l1_structured_task_artifact_omits_requirement_and_forwards_coder_report():
+    task_artifact = {
+        "id": "T1",
+        "title": "Fix bug",
+        "acceptance_criteria": [{"id": "FR-1.AC1", "given": "x", "when": "y", "then": "z"}],
+    }
+
+    class TaskArtifactRunner(ScriptedRunner):
+        async def __call__(self, role, request):
+            self.calls.append(role)
+            self.requests.append((role, request))
+            if role == "Analyst":
+                return {"code_context": [], "conflicts": [], "assumptions": [],
+                        "acceptance_criteria": [], "constraints": []}
+            if role == "Planner":
+                return {"steps": [{"id": 1, "description": "Fix", "files": ["app.py"], "ac_ids": ["FR-1.AC1"]}],
+                        "interface_contracts": {}}
+            if role == "Tester":
+                base = _payload("tester", test_pass=True)
+                return RoleHandoff({**base.output, "covered_ac_ids": ["FR-1.AC1"]}, base.runtime)
+            if role == "Reviewer":
+                base = _payload("reviewer", approve=True)
+                return RoleHandoff({**base.output, "covered_ac_ids": ["FR-1.AC1"]}, {})
+            return _payload(role.lower())
+
+    runner = TaskArtifactRunner()
+    engine = Engine(registry=load_registry(ROOT / "registry"), runner=runner)
+    result = await engine.run(
+        run_id="l1-task-artifact",
+        task={"task_id": "t1", "requirement": "RAW_MARKDOWN", "task_artifact": task_artifact},
+        level=L1Fixed(),
+        config={},
+    )
+    assert result.result["verdict"] == "PASS"
+    assert result.result["coder_report"] == {"summary": "Updated app.py VALUE to 1", "blockers": []}
+    assert result.result["coder_summary"] == "Updated app.py VALUE to 1"
+    for role, req in runner.requests:
+        assert "requirement" not in req, role
+        assert req["artifacts"]["task"] == task_artifact, role
+        assert "ac_catalog" not in req["artifacts"], role
+    reviewer_req = [req for role, req in runner.requests if role == "Reviewer"][0]
+    assert reviewer_req["artifacts"]["coder_report"] == {"summary": "Updated app.py VALUE to 1", "blockers": []}
+
+
+@pytest.mark.asyncio
+async def test_l1_legacy_mode_without_task_artifact_keeps_requirement_and_derives_ac_catalog():
+    runner = ScriptedRunner()
+    _, result = await _run(runner)
+    assert result.result["verdict"] == "PASS"
+    assert result.state["ac_catalog"] == {"AC1": "Target behavior passes tests"}
+    reqs = {role: req for role, req in runner.requests}
+    assert reqs["Analyst"]["requirement"] == "fix bug"
+    assert reqs["Reviewer"]["requirement"] == "fix bug"
+
+
+@pytest.mark.asyncio
+async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tmp_path):
+    from raac.orchestration.context import build_micro_task_artifact
+
+    project = tmp_path / "macro_e2e"
+    (project / "tests").mkdir(parents=True)
+    (project / "app.py").write_text("VALUE = 0\n", encoding="utf-8")
+    (project / "tests" / "test_app.py").write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\n"
+        "import unittest\nimport app\n\n"
+        "class AppTest(unittest.TestCase):\n"
+        "    def test_value(self):\n"
+        "        self.assertEqual(app.VALUE, 1)\n",
+        encoding="utf-8",
+    )
+
+    tasks_data = {
+        "global_tech_stack": {"language": {"name": "Python", "version": "3.12"}},
+        "global_runtime_contract": {
+            "test_framework": "unittest",
+            "test_command": f"{sys.executable} -m unittest discover -s tests",
+        },
+    }
+    macro_task = {
+        "id": "T1",
+        "title": "Set app VALUE to 1",
+        "kind": "feature",
+        "goal": "Update app.VALUE from 0 to 1 so AppTest passes.",
+        "depends_on": [],
+        "target_paths": ["app.py", "tests/test_app.py"],
+        "verification_scope": "Run unittest discovery in tests/",
+        "context_slice": {
+            "functional_requirements": [
+                {
+                    "id": "FR-1",
+                    "description": "Expose VALUE = 1",
+                    "priority": "high",
+                    "acceptance_criteria": [
+                        {
+                            "id": "FR-1.AC1",
+                            "given": "app module is imported",
+                            "when": "reading app.VALUE",
+                            "then": "it equals 1",
+                        }
+                    ],
+                }
+            ],
+            "global_constraints": [{"id": "CON-1", "category": "api", "rule": "Keep app.py at repo root"}],
+            "api_contracts": [{"id": "API-1", "signature": "app.VALUE: int"}],
+        },
+    }
+    task_artifact = build_micro_task_artifact(
+        macro_task,
+        tasks_data,
+        repo_snapshot={"existing_target_files": ["app.py", "tests/test_app.py"], "missing_target_paths": []},
+        dependency_handoffs=[],
+    )
+
+    registry = load_registry(ROOT / "registry")
+    level_cfg = yaml.safe_load((ROOT / "configs/levels/l1_fixed.yaml").read_text(encoding="utf-8-sig"))
+
+    captured: list[tuple[str, dict]] = []
+    coder_round = {"n": 0, "turns": 0}
+    tester_turns = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        handoff = json.loads(body["messages"][1]["content"])
+        props = (handoff.get("output_schema") or {}).get("properties") or {}
+        if "code_context" in props:
+            role_id = "analyst"
+        elif "steps" in props:
+            role_id = "planner"
+        elif "blockers" in props:
+            role_id = "coder"
+        elif "failure_scope" in props:
+            role_id = "tester"
+        elif "decision" in props:
+            role_id = "reviewer"
+        else:
+            raise AssertionError(f"Unrecognized schema properties: {list(props)}")
+        captured.append((role_id, body))
+
+        if role_id == "analyst":
+            message = {
+                "content": json.dumps({
+                    "code_context": [{"path": "app.py", "symbol": "VALUE", "note": "Currently 0"}],
+                    "conflicts": [],
+                    "assumptions": [],
+                    "acceptance_criteria": [],
+                    "constraints": [],
+                })
+            }
+        elif role_id == "planner":
+            message = {
+                "content": json.dumps({
+                    "steps": [{"id": 1, "description": "Set VALUE = 1", "files": ["app.py"], "ac_ids": ["FR-1.AC1"]}],
+                    "interface_contracts": {},
+                })
+            }
+        elif role_id == "coder":
+            last_msg = body["messages"][-1]
+            if len(body["messages"]) == 2 or (
+                last_msg.get("role") == "user"
+                and "session_continuation" in str(last_msg.get("content", ""))
+            ):
+                coder_round["n"] += 1
+                coder_round["turns"] = 0
+            coder_round["turns"] += 1
+            turn = coder_round["turns"]
+            if coder_round["n"] == 1:
+                if turn == 1:
+                    message = {"tool_calls": [{"id": f"c1-t{turn}", "type": "function", "function": {
+                        "name": "read_file", "arguments": json.dumps({"path": "app.py"})}}]}
+                elif turn == 2:
+                    message = {"tool_calls": [{"id": f"c1-t{turn}", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "app.py", "content": "VALUE = 2\n"})}}]}
+                elif turn == 3:
+                    message = {"tool_calls": [{"id": f"c1-t{turn}", "type": "function", "function": {
+                        "name": "run_tests", "arguments": json.dumps({
+                            "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                            "cwd": ".", "env": {},
+                        })}}]}
+                elif turn < registry.get("Coder").spec.max_llm_calls - 1:
+                    # Additional tool turns exercise recent_tool_turns compaction and lead into final_call on handoff turn.
+                    message = {"tool_calls": [{"id": f"c1-t{turn}", "type": "function", "function": {
+                        "name": "read_file", "arguments": json.dumps({"path": "app.py"})}}]}
+                else:
+                    message = {"content": json.dumps({"summary": "Attempted VALUE = 2", "blockers": []})}
+            else:
+                if turn == 1:
+                    message = {"tool_calls": [{"id": f"c2-t{turn}", "type": "function", "function": {
+                        "name": "edit_file", "arguments": json.dumps({"path": "app.py", "content": "VALUE = 1\n"})}}]}
+                elif turn == 2:
+                    message = {"tool_calls": [{"id": f"c2-t{turn}", "type": "function", "function": {
+                        "name": "run_tests", "arguments": json.dumps({
+                            "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                            "cwd": ".", "env": {},
+                        })}}]}
+                else:
+                    message = {"content": json.dumps({"summary": "Fixed VALUE = 1", "blockers": []})}
+        elif role_id == "tester":
+            if len(body["messages"]) == 2:
+                tester_turns["n"] = 0
+            tester_turns["n"] += 1
+            if tester_turns["n"] == 1:
+                message = {"tool_calls": [{"id": f"t-{len(captured)}", "type": "function", "function": {
+                    "name": "run_tests", "arguments": json.dumps({
+                        "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                        "cwd": ".", "env": {},
+                    })}}]}
+            else:
+                scope = "product" if coder_round["n"] == 1 else "none"
+                message = {"content": json.dumps({
+                    "covered_ac_ids": ["FR-1.AC1"],
+                    "failure_scope": scope,
+                    "notes": ["Observed real run_tests outcome; non-empty note must not override verdict"],
+                })}
+        else:
+            message = {"content": json.dumps({
+                "decision": "approve",
+                "summary": "Patch satisfies FR-1.AC1",
+                "comments": [],
+                "covered_ac_ids": ["FR-1.AC1"],
+            })}
+        return httpx.Response(200, json={
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 25, "completion_tokens": 12, "total_tokens": 37},
+        })
+
+    client = LLMClient(
+        LLMConfig(model="mock-macro-e2e"),
+        log_path=tmp_path / "logs" / "llm.jsonl",
+        transport=httpx.MockTransport(handler),
+    )
+    workspace = WorkspaceTools(project, LocalExecutor(LocalExecutionPolicy()), requirement="macro task")
+    workspace.test_spec = {
+        "command": [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+        "cwd": ".",
+        "env": {},
+        "report_path": None,
+    }
+    engine = Engine.from_runtime(
+        registry=registry,
+        client=client,
+        tools=ToolOrchestrator(workspace),
+        provenance={"test": True, "task_id": "T1"},
+        log_path=tmp_path / "logs" / "engine.jsonl",
+    )
+    try:
+        result = await engine.run(
+            run_id="l1-macro-e2e",
+            task={"task_id": "T1", "requirement": "RAW_MARKDOWN_MUST_BE_OMITTED", "task_artifact": task_artifact},
+            level=L1Fixed(),
+            config=level_cfg,
+        )
+    finally:
+        await client.aclose()
+
+    assert result.state["status"] == "completed", result.state.get("error")
+    assert result.result["verdict"] == "PASS"
+    assert result.result["rounds_completed"] == 2
+    assert result.state["test_results"]["status"] == "passed"
+    assert result.state["test_results"]["verdict"] == "pass"
+
+    seen_roles = {role for role, _ in captured}
+    assert seen_roles == {"analyst", "planner", "coder", "tester", "reviewer"}
+    for role_id, body in captured:
+        handoff = json.loads(body["messages"][1]["content"])
+        assert "requirement" not in handoff, role_id
+        assert "immutable_contract" not in handoff, role_id
+        assert "ac_catalog" not in handoff.get("artifacts", {}), role_id
+
+    coder_handoff_turn = registry.get("Coder").spec.max_llm_calls - 1
+    coder_bodies = [body for role_id, body in captured if role_id == "coder"]
+    r1_coder = coder_bodies[:coder_handoff_turn]
+    assert len(r1_coder) == coder_handoff_turn
+    assert r1_coder[-1].get("tool_choice") == "none", f"Turn {coder_handoff_turn} should be final_call with tool_choice=none"
+    for turn_idx, body in enumerate(r1_coder, 1):
+        assert body["messages"][0] == r1_coder[0]["messages"][0], f"system changed on r1 turn {turn_idx}"
+        assert body["messages"][1] == r1_coder[0]["messages"][1], f"task_handoff changed on r1 turn {turn_idx}"
+
+    r2_coder = coder_bodies[coder_handoff_turn:]
+    assert len(r2_coder) >= 2
+    for turn_idx, body in enumerate(r2_coder, 1):
+        assert body["messages"][0] == r2_coder[0]["messages"][0], f"system changed on r2 turn {turn_idx}"
+        assert body["messages"][1] == r2_coder[0]["messages"][1], f"task_handoff changed on r2 turn {turn_idx}"
+
+    tools_json = json.dumps(r1_coder[0]["tools"], ensure_ascii=False, separators=(",", ":"))
+    assert len(tools_json) <= 3800, len(tools_json)
+    turn1_payload = (
+        json.dumps(r1_coder[0]["messages"][0], ensure_ascii=False, separators=(",", ":"))
+        + json.dumps(r1_coder[0]["messages"][1], ensure_ascii=False, separators=(",", ":"))
+        + tools_json
+    )
+    assert len(turn1_payload) < 14000, len(turn1_payload)

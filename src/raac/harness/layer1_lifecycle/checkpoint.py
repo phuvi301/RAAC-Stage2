@@ -60,6 +60,8 @@ class InvocationState(BaseModel):
     calls: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     tool_index: int = Field(default=0, ge=0)
     observation: dict[str, Any] | None = None
+    validated_output: dict[str, Any] | None = None
+    last_test_run: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
 
@@ -95,7 +97,8 @@ class CheckpointStore:
     def _connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=0)
-        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute(
             "CREATE TABLE IF NOT EXISTS invocations (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL)"
         )

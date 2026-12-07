@@ -2,9 +2,8 @@ id: coder
 role: Coder
 group: core
 prompt: prompts/coder.md
-prompt_version: chain-v14
+prompt_version: chain-v18
 tools:
-  - read_tool_result
   - list_files
   - search_repo
   - read_file
@@ -12,7 +11,8 @@ tools:
   - replace_text
   - delete_file
   - run_command
+  - run_tests
 model:
   ref: default
 cost_weight: 1.0  # TODO: calibrate cost weight (default 1.0 until pilot data exists)
-max_llm_calls: 20
+max_llm_calls: 25

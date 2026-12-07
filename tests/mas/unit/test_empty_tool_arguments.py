@@ -20,11 +20,11 @@ from raac.registry.loader import load_registry
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = {
-    "product_goal": "goal", "target_users": ["dev"],
-    "user_flows": [{"id": "UF1", "title": "Read", "actor": "dev", "steps": ["open value.py"]}],
-    "functional_requirements": [{"id": "FR1", "description": "Read source", "priority": "high"}],
-    "non_functional_requirements": [], "interface_contracts": {},
-    "acceptance_criteria": ["Read the source"], "out_of_scope": [], "assumptions": [], "open_questions": [],
+    "code_context": [{"path": "value.py", "symbol": "VALUE", "note": "Read source"}],
+    "conflicts": [],
+    "assumptions": [],
+    "acceptance_criteria": ["Read the source"],
+    "constraints": [],
 }
 
 

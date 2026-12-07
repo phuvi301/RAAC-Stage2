@@ -190,9 +190,10 @@ def test_tui_hides_micro_controls_during_macro_and_blocks_premature_micro_start(
             app._start_micro_worker()
             assert app.micro_worker is None
             await pilot.click("#approve")
-            await _wait_for_screen(pilot, MessageScreen)
-            await pilot.click("#next")
-            await pilot.pause()
+            for _ in range(30):
+                await pilot.pause()
+                if app.phase == "micro":
+                    break
             assert app.phase == "micro"
             assert main_screen.query_one("#tasks", DataTable).display is True
             assert main_screen.query_one("#run-micro", Button).disabled is False
@@ -223,9 +224,6 @@ def test_tui_transitions_from_macro_approval_directly_into_micro_dashboard(tmp_p
         async with app.run_test() as pilot:
             await _wait_for_screen(pilot, DraftScreen)
             await pilot.click("#approve")
-            done_macro = await _wait_for_screen(pilot, MessageScreen)
-            assert "project_manager" in done_macro.message.lower() or "kế hoạch" in done_macro.message.lower()
-            await pilot.click("#next")
             for _ in range(60):
                 await pilot.pause()
                 state = OrchestrationArtifacts(tmp_path).load_state()

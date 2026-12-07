@@ -13,7 +13,7 @@ cho task; mọi module có task.
 
 import heapq
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from raac.harness.layer3_execution.tools.paths import ENV_TEMPLATE_FILES
 
@@ -42,6 +42,40 @@ SCHEMA_FILE = re.compile(
     r"(?:^|/)(?:schema\.(?:sql|prisma)|migrations?/(?:[^/]+/)*[^/]+\.sql)$",
     re.IGNORECASE,
 )
+_RUNNER_MANIFESTS = (
+    ({"npm", "pnpm", "yarn"}, ("package.json",)),
+    ({"mvn", "mvnw"}, ("pom.xml",)),
+    ({"gradle", "gradlew"}, ("build.gradle", "build.gradle.kts")),
+    ({"cargo"}, ("Cargo.toml",)),
+    ({"go"}, ("go.mod",)),
+)
+
+
+def _required_test_manifests(sa_data: dict) -> list[str]:
+    test_cmd = str((sa_data.get("runtime_contract") or {}).get("test_command") or "")
+    if not test_cmd.strip() or "&&" in test_cmd:
+        return []
+    tokens = {
+        Path(tok.strip("\"'")).name.lower().removesuffix(".cmd").removesuffix(".bat").removesuffix(".exe")
+        for tok in test_cmd.split()
+    }
+    planned = [str(f.get("path") or "").strip("/") for f in sa_data.get("files") or [] if f.get("path")]
+    required: list[str] = []
+    for runners, filenames in _RUNNER_MANIFESTS:
+        if not (tokens & runners):
+            continue
+        matched = [path for path in planned if Path(path).name in filenames]
+        required.extend(matched or [filenames[0]])
+    return list(dict.fromkeys(required))
+
+
+def _covers_path(target_paths: list[str], path: str) -> bool:
+    norm = path.strip("/")
+    for target in target_paths:
+        t = target.strip("/")
+        if t in ("", ".") or t == norm or norm.startswith(t + "/"):
+            return True
+    return False
 
 
 def _ids(items) -> set[str]:
@@ -91,6 +125,9 @@ def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
                   ("data_model_ids", "data models", _ids(sa_data.get("data_models"))),
                   ("constraint_ids", "global constraints", _ids(sa_data.get("global_constraints"))))
 
+    required_manifests = _required_test_manifests(sa_data) if mode == "greenfield" else []
+    test_cmd = str((sa_data.get("runtime_contract") or {}).get("test_command") or "")
+
     def check(output: ProjectManagerOutput) -> list[str]:
         tasks = output.tasks
         known = {task.id for task in tasks}
@@ -125,8 +162,17 @@ def check_against(ba_spec: dict, sa_data: dict, mode: str = "greenfield"):
         cycle = find_cycle(graph)
         if cycle:
             problems.append("task dependency cycle " + " -> ".join(cycle))
-        if not any(not task.depends_on for task in tasks):
+        roots = [task for task in tasks if not task.depends_on]
+        if not roots:
             problems.append("at least one task must have no dependencies")
+        elif required_manifests:
+            first_root = min(roots, key=lambda task: id_key(task.id))
+            for manifest in required_manifests:
+                if not _covers_path(first_root.target_paths, manifest):
+                    problems.append(
+                        f"greenfield task {first_root.id} runs first with test_command {test_cmd!r} "
+                        f"and must include {manifest!r} in target_paths"
+                    )
 
         holders: dict[str, list[str]] = {}
         for task in tasks:

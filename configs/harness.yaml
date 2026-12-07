@@ -10,7 +10,7 @@ context:
   max_tool_output_chars: 8000
   max_old_tool_output_chars: 1200
 memory:
-  enabled: true
+  enabled: false
   max_tokens: 6000
   target_tokens: 3000
   previous_attempt_tokens: 4000

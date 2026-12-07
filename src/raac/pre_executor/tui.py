@@ -265,9 +265,7 @@ class PreExecutorApp(App):
                            f"{result['answered']} câu trả lời, {result['assumed']} câu dùng khuyến nghị (giả định).\n"
                            + (f"Độ phủ: {coverage}" if coverage else ""))
                 self.write(message)
-                choice = await self.push_screen_wait(MessageScreen(message, [("next", "Tiếp: Business Analyst"),
-                                                                             ("close", "Đóng")]))
-                return choice == "next"
+                return True
             history = clarify.rounds(self.artifacts)
             questions = history[-1]["questions"]
             if history[-1].get("summary"):
@@ -303,10 +301,12 @@ class PreExecutorApp(App):
                     return False
         data = self.artifacts.read_json(gate.APPROVED_FILE[flow])
         setattr(self, STATE_ATTR.get(flow, flow), data)
-        buttons = ([("next", next_label)] if next_label else []) + [("close", "Đóng")]
         message = f"Đã duyệt {title.lower()}: {summary(data)}.\nKết quả: {self.artifacts.path(gate.APPROVED_FILE[flow])}"
         self.write(message)
-        return await self.push_screen_wait(MessageScreen(message, buttons)) == "next"
+        if next_label:
+            return True
+        await self.push_screen_wait(MessageScreen(message, [("close", "Đóng")]))
+        return False
 
 
 DRAFT_FLOWS = (

@@ -193,6 +193,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
 
     # Tạo đầu vào của Chain: ID, yêu cầu và baseline.
     task_id = "task-" + hashlib.sha256(workspace.requirement.encode("utf-8")).hexdigest()[:16]
+    task_artifact = getattr(args, "task_artifact", None)
     work = WorkItem(
         run_id=run_id, 
         task_id=task_id, 
@@ -201,6 +202,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         requirement=workspace.requirement, 
         baseline_ref=workspace.baseline_ref,
         acceptance_criteria=getattr(args, "acceptance_criteria", None) or [],
+        **({"task_artifact": task_artifact} if "task_artifact" in WorkItem.model_fields and task_artifact is not None else {}),
     )
 
     # Theo dõi run (web/terminal) ngay khi log có; lỗi của viewer không bao giờ dừng run.
@@ -260,7 +262,10 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
             engine = Engine(registry=registry, runner=runner, logger=routing_event)
             result = await asyncio.wait_for(engine.run(run_id=run_id,
                 task={"task_id": task_id, "requirement": workspace.requirement,
-                      "acceptance_criteria": [item.model_dump() for item in work.acceptance_criteria]},
+                      "baseline_ref": workspace.baseline_ref,
+                      "acceptance_criteria": [item.model_dump() for item in work.acceptance_criteria],
+                      "task_artifact": task_artifact,
+                      "requirement_profile": getattr(args, "requirement_profile", None)},
                 level=L1Fixed() if selected_level == "L1" else L2Routing(), config=engine_config),
                 timeout=limits.timeout_seconds)
             state = result.state
@@ -319,14 +324,16 @@ async def terminal_approval(request):
 async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
                     max_review_rounds=None, max_dispatches=None, test_spec=None, context_enabled=None,
-                    role_models=None, acceptance_criteria=None, resume_from=None):
+                    role_models=None, acceptance_criteria=None, resume_from=None,
+                    task_artifact=None, requirement_profile=None):
     """Run one local request. No handler means process execution is denied.
 
     test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay.
     context_enabled: ghi đè `context.enabled` của configs/harness.yaml.
     role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
     acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any.
-    resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3."""
+    resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3.
+    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
@@ -337,7 +344,8 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                            max_dispatches=max_dispatches, stream=stream, test_spec=test_spec,
                            context_enabled=context_enabled, role_models=role_models,
                            acceptance_criteria=list(acceptance_criteria or []),
-                           resume_from=resume_from)
+                           resume_from=resume_from,
+                           task_artifact=task_artifact, requirement_profile=requirement_profile)
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 

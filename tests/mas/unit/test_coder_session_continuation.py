@@ -35,7 +35,7 @@ def _coder_request(*, run_id="run-cont", round_number=1, plan_step="Implement fe
         "requirement": "Demo requirement",
         "incoming_message": {"from": "Tester" if test_report else "Planner", "content": "feedback" if test_report else "plan"},
         "artifacts": artifacts,
-        "output_format": "text",
+        "output_format": "json",
     }
 
 
@@ -57,13 +57,13 @@ async def test_coder_continues_session_append_only_when_plan_unchanged_and_reset
     replies = [
         # Round 1: read_file then handoff
         {"tool_calls": [tool("read_file", {"path": "value.py"}, identifier="r1-read")]},
-        {"content": "STEP S1 | done | read value.py and finished round 1"},
+        {"content": json.dumps({"summary": "read value.py and finished round 1", "blockers": []})},
         # Round 2 (same plan, with test_report): should receive full Round 1 prefix + 1 user feedback message
-        {"content": "STEP S1 | done | fixed failure from round 2"},
+        {"content": json.dumps({"summary": "fixed failure from round 2", "blockers": []})},
         # Round 3 (plan changed): must reset and start fresh from 2 messages
-        {"content": "STEP S1 | done | implemented new plan"},
+        {"content": json.dumps({"summary": "implemented new plan", "blockers": []})},
         # New run_id: must never leak session from previous run
-        {"content": "STEP S1 | done | fresh run"},
+        {"content": json.dumps({"summary": "fresh run", "blockers": []})},
     ]
     runner, client, seen = make_runner(tmp_path, replies)
     try:

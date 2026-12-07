@@ -154,7 +154,7 @@ async def test_prefix_stays_100_percent_frozen_across_coder_turns_with_memory_an
         tc("c1", "read_file", {"path": "app.py"}),
         tc("c2", "update_memory", notes),
         tc("c3", "replace_text", {"path": "app.py", "old_text": "a = 1", "new_text": "a = 9"}),
-        {"role": "assistant", "content": "STEP 1 | done | updated a"},
+        {"role": "assistant", "content": json.dumps({"summary": "updated a", "blockers": []})},
     ]
     seen = []
 

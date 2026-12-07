@@ -2,6 +2,7 @@ from pathlib import Path
 
 from raac.orchestration.context import (
     build_micro_prompt,
+    build_micro_task_artifact,
     extract_handoff,
     snapshot_repo,
     workspace_digests,
@@ -263,3 +264,176 @@ def test_build_micro_prompt_scopes_multi_package_test_command_when_other_package
     assert f"Lệnh test theo hợp đồng: `{cmd}`" in prompt_fe
     # Immutable Global Contract prefix remains identical across tasks for KV-cache
     assert prompt_be.split("# Task ", 1)[0] == prompt_fe.split("# Task ", 1)[0]
+
+
+def test_build_micro_task_artifact_flattens_acs_strips_noise_and_hides_secrets():
+    tasks_data = {
+        "global_tech_stack": {"language": {"name": "Python", "version": "3.11"}},
+        "global_runtime_contract": {"test_framework": "pytest", "test_command": "pytest -q"},
+    }
+    task = {
+        "id": "T2",
+        "title": "User login",
+        "kind": "feature",
+        "goal": "Implement POST /login",
+        "depends_on": ["T1"],
+        "target_paths": ["src/auth/"],
+        "verification_scope": "Unit + auth tests",
+        "integration_notes": "Use DB pool from T1",
+        "profile": [2, 2, 4, 2],
+        "rationale": "Should not leak into micro task artifact",
+        "context_slice": {
+            "features": [{"id": "F-1", "name": "Auth"}],
+            "manual_checks": [{"id": "MC-1", "description": "Visual check"}],
+            "functional_requirements": [
+                {
+                    "id": "FR-1",
+                    "description": "Login",
+                    "priority": "high",
+                    "source": {"ref": "request", "quote": "raw quote"},
+                    "acceptance_criteria": [
+                        {"id": "FR-1.AC1", "given": "valid user", "when": "POST /login", "then": "200 token"}
+                    ],
+                }
+            ],
+            "non_functional_requirements": [
+                {
+                    "id": "NFR-1",
+                    "category": "security",
+                    "requirement": "Hash passwords",
+                    "metric": "argon2id",
+                    "source": {"ref": "request", "quote": "secure"},
+                }
+            ],
+            "external_integrations": [
+                {
+                    "id": "INT-1",
+                    "name": "SMTP",
+                    "purpose": "Send alerts",
+                    "failure_behavior": "log and continue",
+                    "source": {"ref": "request", "quote": "email"},
+                }
+            ],
+            "modules": [{"id": "MOD-1", "name": "auth"}],
+            "files": [{"path": "src/auth/service.py", "purpose": "login"}],
+            "api_contracts": [{"id": "API-1", "signature": "POST /api/login"}],
+            "data_models": [{"id": "DM-1", "name": "User"}],
+            "global_constraints": [
+                {"id": "CON-1", "category": "security", "rule": "Hash with argon2", "source": {"ref": "Q1", "quote": "argon2"}}
+            ],
+            "security_architecture": {"auth_strategy": "JWT"},
+            "relevant_assumptions": [{"text": "Email is lowercase"}],
+            "relevant_open_questions": [{"id": "OQ-1", "text": "Token TTL?"}],
+        },
+    }
+    handoff = HandoffNote(
+        task_id="T1", title="Bootstrap", level="L1", mas_run_id="chain-1",
+        changed_files=["src/db.py"], diff_stat="1 file changed", verdict="PASS",
+        gate_summary="pytest passed", created_at="2026-11-28T00:00:00+00:00",
+    )
+    toolchain = {
+        "selected": {"python": {"version": "3.11.8", "home": "/usr/local/python311"}},
+        "missing": [{"tool": "node", "required": ">=18"}],
+        "commands": {"test_command": "pytest -q"},
+        "env": {"PYTHONHOME": "/usr/local/python311"},
+        "path_prepend": ["/usr/local/python311/bin"],
+    }
+    env_check = {
+        "required": ["JWT_SECRET", "DB_PASS"],
+        "provided": {"JWT_SECRET": "super-secret-value-never-leak"},
+    }
+    artifact = build_micro_task_artifact(
+        task,
+        tasks_data,
+        repo_snapshot={
+            "file_count": 2,
+            "truncated": False,
+            "tree": ["src/db.py", "README.md"],
+            "existing_target_files": ["src/auth/__init__.py"],
+            "missing_target_paths": ["src/auth/login.py"],
+        },
+        dependency_handoffs=[handoff],
+        toolchain=toolchain,
+        env_check=env_check,
+    )
+    assert artifact["id"] == "T2"
+    assert artifact["acceptance_criteria"] == [
+        {"id": "FR-1.AC1", "fr_id": "FR-1", "given": "valid user", "when": "POST /login", "then": "200 token"}
+    ]
+    assert artifact["functional_requirements"] == [{"id": "FR-1", "description": "Login", "priority": "high"}]
+    assert artifact["non_functional_requirements"] == [
+        {"id": "NFR-1", "category": "security", "requirement": "Hash passwords", "metric": "argon2id"}
+    ]
+    assert artifact["external_integrations"] == [
+        {"id": "INT-1", "name": "SMTP", "purpose": "Send alerts", "failure_behavior": "log and continue"}
+    ]
+    assert artifact["global_contract"] == {
+        "tech_stack": tasks_data["global_tech_stack"],
+        "runtime_contract": tasks_data["global_runtime_contract"],
+        "constraints": [{"id": "CON-1", "category": "security", "rule": "Hash with argon2"}],
+        "api_contracts": [{"id": "API-1", "signature": "POST /api/login"}],
+        "data_models": [{"id": "DM-1", "name": "User"}],
+        "modules": [{"id": "MOD-1", "name": "auth"}],
+        "files": [{"path": "src/auth/service.py", "purpose": "login"}],
+        "security_architecture": {"auth_strategy": "JWT"},
+    }
+    assert artifact["toolchain"]["selected"] == {"python": {"version": "3.11.8", "bin": "/usr/local/python311"}}
+    assert artifact["toolchain"]["missing"] == [{"tool": "node", "required": ">=18"}]
+    assert artifact["toolchain"]["test_command"] == "pytest -q"
+    assert "configure_env" not in artifact["toolchain"]
+    assert artifact["toolchain"]["required_env_vars"] == {"JWT_SECRET": "present", "DB_PASS": "missing"}
+    assert artifact["assumptions"] == [{"text": "Email is lowercase"}]
+    assert artifact["open_questions"] == [{"id": "OQ-1", "text": "Token TTL?"}]
+    assert artifact["existing_target_files"] == ["src/auth/__init__.py"]
+    assert artifact["missing_target_paths"] == ["src/auth/login.py"]
+    assert artifact["dependency_handoffs"][0]["task_id"] == "T1"
+
+    import json as _json
+    serialized = _json.dumps(artifact)
+    assert "super-secret-value-never-leak" not in serialized
+    assert "raw quote" not in serialized
+    assert "README.md" not in serialized
+    assert "Visual check" not in serialized
+    for forbidden_key in ("tree", "manual_checks", "features", "source", "profile", "rationale"):
+        assert f'"{forbidden_key}":' not in serialized
+
+
+def test_task_artifact_includes_setup_and_retry_acs_matching_ac_catalog():
+    from raac.collaboration.handoff import prepare_role_request
+    from raac.common.agent_contracts import derive_ac_catalog
+    from raac.orchestration.context import macro_acceptance_criteria
+
+    tasks_data = {"tasks": []}
+    task = {
+        "id": "T2",
+        "title": "UI & README",
+        "kind": "feature",
+        "goal": "Build UI",
+        "depends_on": ["T1"],
+        "target_paths": ["index.html", "README.md"],
+        "verification_scope": "Open index.html",
+        "startup_guides": {"App": "README.md"},
+        "context_slice": {
+            "functional_requirements": [{
+                "id": "FR-1",
+                "description": "Init state",
+                "acceptance_criteria": [{"id": "FR-1.AC1", "given": "fresh", "when": "open", "then": "25:00"}],
+            }],
+        },
+    }
+    artifact = build_micro_task_artifact(
+        task, tasks_data, repo_snapshot={}, dependency_handoffs=[],
+    )
+    fixed = macro_acceptance_criteria(task, tasks_data)
+    catalog = derive_ac_catalog(None, fixed=fixed, task_artifact=artifact)
+    assert [ac["id"] for ac in artifact["acceptance_criteria"]] == ["FR-1.AC1", "AC-SETUP-1"]
+    assert set(derive_ac_catalog(None, task_artifact=artifact)) == set(catalog)
+    assert derive_ac_catalog(None, task_artifact=artifact)["AC-SETUP-1"] == catalog["AC-SETUP-1"]
+
+    # handoff must keep ac_catalog if any ID in ac_catalog is missing from task_artifact
+    partial_task = {**artifact, "acceptance_criteria": [artifact["acceptance_criteria"][0]]}
+    req = prepare_role_request(
+        {"artifacts": {"task": partial_task, "ac_catalog": catalog}, "incoming_message": {"from": "Analyst"}},
+        role="Planner",
+    )
+    assert req["artifacts"]["ac_catalog"] == catalog

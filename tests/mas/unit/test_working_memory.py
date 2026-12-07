@@ -132,7 +132,7 @@ class WorkingMemoryTests(unittest.TestCase):
 
 
 class WorkingMemoryRunnerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_model_updates_are_visible_in_next_call_and_retry_with_no_source_dump(self):
+    async def test_update_memory_is_not_in_coder_or_tester_allowlist(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             project = root / "project"
@@ -143,46 +143,6 @@ class WorkingMemoryRunnerTests(unittest.IsolatedAsyncioTestCase):
             workspace = WorkspaceTools(project, SimpleNamespace())
             tools = ToolOrchestrator(workspace)
             registry = load_registry(ROOT / "registry")
-            patch = "".join(difflib.unified_diff(["value = 1\n"], ["value = 2\n"], fromfile="a/app.py", tofile="b/app.py"))
-            def tool(name, arguments):
-                return {"role": "assistant", "content": None, "tool_calls": [{"id": name, "type": "function",
-                        "function": {"name": name, "arguments": json.dumps(arguments)}}]}
-            sequence = [tool("read_file", {"path": "app.py"}), tool("update_memory", NOTES),
-                        tool("replace_text", {"path": "app.py", "old_text": "value = 1", "new_text": "value = 2"}),
-                        {"role": "assistant", "content": patch}, {"role": "assistant", "content": patch}]
-            payloads = []
-            def handler(request):
-                payloads.append(json.loads(request.content))
-                message = sequence.pop(0)
-                return httpx.Response(200, json={"model": "mock", "choices": [{"finish_reason": "tool_calls" if message.get("tool_calls") else "stop", "message": message}],
-                                               "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
-            client = LLMClient(LLMConfig(model="mock", profiles={key: {"model": "mock"} for key in registry.roles}), log_path=root / "llm.jsonl", transport=httpx.MockTransport(handler), trace_content=True)
-            request = {"run_id": "notes-run", "task_id": "task", "work_id": "task", "scope": "task", "round": 1,
-                       "baseline_ref": workspace.baseline_ref, "output_schema": {}}
-            try:
-                runner = AgentRunner(registry, client, tools, provenance={})
-                first = await runner("Coder", request)
-                second = await AgentRunner(registry, client, tools, provenance={})("Coder", {**request, "round": 2})
-            finally:
-                await client.aclose()
-            self.assertEqual(first.output, second.output)
-            # Trong cùng activation (payloads[0..3]), msg[1] giữ nguyên bất biến để không phá KV-cache;
-            # working_notes mới cập nhật được nối ở [Harness note] cuối (payloads[2], payloads[3]).
-            self.assertEqual(len({payloads[i]["messages"][1]["content"] for i in range(4)}), 1)
-            for index in (2, 3):
-                tail = payloads[index]["messages"][-1]["content"]
-                self.assertIn("Active working_notes", tail)
-                self.assertIn(NOTES["conclusions"][0]["statement"], tail)
-            # Sang activation vòng 2 (payloads[4]), role_memory được nạp sẵn vào msg[1] ngay đầu phiên.
-            current = json.loads(payloads[-1]["messages"][1]["content"])["role_memory"]
-            self.assertEqual(current["entries"][0]["kind"], "working_notes")
-            self.assertEqual(current["entries"][0]["notes"], NOTES)
-            read = next(e for e in current["entries"] if e.get("tool") == "read_file")
-            self.assertNotIn("content", read["observation"]["result"])
-            self.assertEqual(tools._memory_writers, {})
-            for context in ({"run_id": "notes-run", "agent_call_id": "old"}, {"run_id": "other", "agent_call_id": "old"}):
-                denied = await tools.execute(registry.get("Coder"), "update_memory", NOTES, context=context)
-                self.assertEqual(denied["error_kind"], "MemoryUnavailable")
-            tester = registry.get("Tester")
-            denied = await tools.execute(tester, "update_memory", NOTES, context={})
-            self.assertEqual(denied["error_kind"], "ToolNotAllowed")
+            for role_name in ("Coder", "Tester"):
+                denied = await tools.execute(registry.get(role_name), "update_memory", NOTES, context={})
+                self.assertEqual(denied["error_kind"], "ToolNotAllowed")
