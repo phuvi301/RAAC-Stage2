@@ -49,7 +49,10 @@ Ground rules:
 - `global_constraints` (CON-n) hold only architecture or convention decisions you make here (dependency direction,
   file naming, test isolation, ...), never a functional rule already stated in `ba_spec`. Each has a `basis`: the
   ADR-n that decided it, the NFR-n it enforces, or "request" when the user imposed it. Leave the list empty when
-  there is nothing to add.
+  there is nothing to add. State numbering rules, not allocations: never pre-assign migration versions or other
+  sequence numbers to features (not "V1 common … V9 payout"); write the rule instead, for example "each schema change
+  adds a new V{n}__description.sql with the next free n and never edits an existing migration". Planned file names
+  in `files` are planned values that tasks may renumber.
 - Do not invent technical details that need not be fixed at system level; put real uncertainties in
   `open_assumptions`.
 

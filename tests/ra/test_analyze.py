@@ -458,3 +458,44 @@ def test_single_llm_call_via_real_agent_runner_and_provenance(tmp_path):
     assert any("ra.yaml" in key for key in llm_call["provenance"]["configs"])
     assert llm_call["provenance"]["effective_config"]["rubric_version"] == contracts.RUBRIC_VERSION
     assert llm_call["provenance"]["effective_config"]["rubric_sha256"] == "abc"
+
+
+@pytest.mark.parametrize(
+    "model, expected_provider, expected_model",
+    [
+        (None, "naceai", "drex-max-v1.2"),
+        ("drex-max-v1.2", "naceai", "drex-max-v1.2"),
+        ("cd/gpt-6.2-astra", "9router", "cd/gpt-6.2-astra"),
+    ],
+)
+def test_ra_model_override_keeps_model_and_provider_together(
+    tmp_path, monkeypatch, model, expected_provider, expected_model,
+):
+    from raac.pre_executor.runtime import open_runtime
+
+    project = tmp_path / "project"
+    configs = project / "configs"
+    configs.mkdir(parents=True)
+    (configs / "harness.yaml").write_bytes((ROOT / "configs/harness.yaml").read_bytes())
+    (configs / "llm.yaml").write_text(
+        "model: fixture\nreasoning:\n  provider: 9router\n"
+        "decision:\n  provider: naceai\n  model: drex-max-v1.2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("DECISION_LLM_MODEL", raising=False)
+    monkeypatch.setenv("DECISION_LLM_API_KEY", "test-only-key")
+    ws = workspace(tmp_path)
+
+    async def scenario():
+        runtime = await open_runtime(
+            ws, "Đổi email", "analyze", model=model, level="RA",
+            project=project, registry_dir=ROOT / "registry",
+        )
+        try:
+            return runtime.client.config.effective_decision()
+        finally:
+            await runtime.aclose()
+
+    decision = run(scenario())
+    assert decision.provider == expected_provider
+    assert decision.model == expected_model

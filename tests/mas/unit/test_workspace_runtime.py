@@ -247,3 +247,34 @@ async def test_run_tests_allows_report_path_inside_excluded_target_dir(tmp_path)
     res = await ws.run_tests()
     assert res["status"] == "passed"
     assert seen and seen[0]["report_path"] == "backend/target/surefire-reports"
+
+
+@pytest.mark.asyncio
+async def test_rerun_repeats_the_testers_flagged_contract_command_but_not_a_narrower_one(tmp_path):
+    # Regression: the adapter's `run_tests({})` replayed the bare contract `npm test`, lost the Tester's JUnit
+    # reporter flags and report_path, and then misread the raw output of a passing Playwright suite.
+    ws_dir = tmp_path / "kanban"
+    ws_dir.mkdir()
+    (ws_dir / "app.js").write_text("export {};\n", encoding="utf-8")
+    seen = []
+
+    class FakeExecutor:
+        async def run_tests(self, root, **spec):
+            seen.append(spec)
+            return {"status": "passed", "tests_run": 1, "failed": 0, "test_cases": ["ok"], "summary": "ok"}
+
+    ws = WorkspaceTools(ws_dir, FakeExecutor(), requirement="Kanban task")
+    ws.contract_test_spec = {"command": ["npm", "test"], "cwd": ".", "env": {}, "report_path": None}
+    flagged = [r"C:\Program Files\nodejs\npm.CMD", "test", "--", "--reporter=line,junit"]
+    await ws.run_tests(command=flagged, cwd=".", env={"PLAYWRIGHT_JUNIT_OUTPUT_NAME": "test-results/junit.xml"},
+                       report_path="test-results/junit.xml")
+    await ws.run_tests()
+    assert seen[-1]["command"] == flagged and seen[-1]["report_path"] == "test-results/junit.xml"
+
+    await ws.run_tests(command=["npx", "playwright", "test", "tests/board.spec.js"], cwd=".", env={})
+    await ws.run_tests()
+    assert seen[-1]["command"] == ["npm", "test"]  # a narrower suite never replaces the contract suite
+
+    await ws.run_tests(command=["npm", "test", "tests/board.spec.js"], cwd=".", env={})
+    await ws.run_tests()
+    assert seen[-1]["command"] == ["npm", "test"]

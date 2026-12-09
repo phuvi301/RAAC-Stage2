@@ -31,6 +31,7 @@ Lệnh tự mở trình duyệt ở `http://127.0.0.1:8780/`. Thêm `--port` đ�
    - Chọn level L1/L2/L3 rồi "Chạy MAS". Nút "Chạy cả chuỗi" chạy lần lượt mọi task chưa passed ở level đã chọn,
      dừng khi có task fail. Nếu file cấu hình thay đổi giữa các lần chạy, Web UI giữ kết quả đã passed và dùng cấu hình hiện tại cho các task còn lại.
    - Tuỳ chọn: tự duyệt mọi lệnh của agent, bật/tắt Task Gate, cho chạy khi task phụ thuộc chưa passed.
+   - **Streaming model** mặc định bật: phản hồi model hiện dần khi chạy MAS. Tắt nếu cần khoanh vùng lỗi stream (ví dụ InvalidStream qua 9Router). Studio vẫn cập nhật tiến độ và tool ở cả hai chế độ.
    - Bấm một task để xem: requirement gửi MAS, Requirement Profile (bằng chứng từng trục), các lần chạy (verdict,
      file đã đổi, output test của Task Gate, nút mở trace viewer của MAS).
 

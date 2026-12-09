@@ -28,6 +28,34 @@ def _in_targets(path: str, targets: Sequence[str]) -> bool:
     return False
 
 
+# File migration đánh số trong thư mục migration(s): Flyway `V12__payout.sql`, `V2_1__x.sql` hoặc dạng số `0003_x.sql`.
+_MIGRATION_FILE = re.compile(
+    r"^(?P<dir>(?:.+/)?migrations?)/(?P<name>(?P<prefix>[Vv]?)(?P<num>\d+)(?:_\d+)*(?:__|_|-)[^/]*\.sql)$"
+)
+
+
+def schema_migrations(paths: Sequence[str]) -> list[dict[str, Any]]:
+    """Migration đang có theo từng thư mục và số trống kế tiếp (số thứ tự trong hợp đồng chỉ là dự kiến)."""
+    groups: dict[str, list[tuple[int, str, str, int]]] = {}
+    for path in paths:
+        match = _MIGRATION_FILE.match(path)
+        if match:
+            groups.setdefault(match["dir"], []).append(
+                (int(match["num"]), match["name"], match["prefix"], len(match["num"]))
+            )
+    result = []
+    for directory in sorted(groups):
+        items = sorted(groups[directory])
+        top, _, prefix, width = items[-1]
+        next_number = str(top + 1).zfill(width if not prefix else 0)
+        result.append({
+            "directory": directory,
+            "existing": [name for _, name, _, _ in items],
+            "next_free_version": f"{prefix}{next_number}",
+        })
+    return result
+
+
 def snapshot_repo(
     workspace: Path,
     target_paths: Sequence[str],
@@ -67,13 +95,17 @@ def snapshot_repo(
         else:
             missing_target_paths.append(raw_target)
 
-    return {
+    snapshot = {
         "file_count": file_count,
         "truncated": truncated,
         "tree": tree,
         "existing_target_files": existing_target_files,
         "missing_target_paths": missing_target_paths,
     }
+    migrations = schema_migrations(all_files)
+    if migrations:
+        snapshot["schema_migrations"] = migrations
+    return snapshot
 
 
 def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> dict[str, str]:
@@ -316,7 +348,13 @@ def build_micro_prompt(
             "Do NOT silently change `CON-n` (global_constraints), `API-n` (api_contracts), "
             "`DM-n` (data_models), `external_integration_specs` (chosen external provider/protocol), "
             "`global_tech_stack`, or `global_runtime_contract`. "
-            "If an irreconcilable conflict is discovered in the codebase, stop and report the conflict explicitly. "
+            "Sequence numbers and planned names (migration versions such as `V9__x.sql`, planned file names or "
+            "paths) are planned values, not contract rules: when the repository already uses one, take the next "
+            "free number (`repo_snapshot.schema_migrations[].next_free_version`), keep every other rule (never edit "
+            "an existing migration), record it as an assumption and continue; this is not a contract conflict. "
+            "Only a conflict in behavior, API shape, data shape, provider or stack that the repository cannot "
+            "satisfy is irreconcilable: then finish every change that does not depend on it and report that "
+            "conflict explicitly as the single remaining blocker. "
             "`files[].purpose`, `modules[].responsibility`, and multi-package `global_runtime_contract` commands "
             "(e.g. `backend && frontend`) describe the final project; implement only what this task's scoped "
             "requirements need. When `test_command` chains multiple packages and another package directory does not "
@@ -481,6 +519,7 @@ def build_micro_task_artifact(
         "toolchain": _build_toolchain_info(toolchain, env_check),
         "existing_target_files": repo_snapshot.get("existing_target_files"),
         "missing_target_paths": repo_snapshot.get("missing_target_paths"),
+        "schema_migrations": repo_snapshot.get("schema_migrations"),
     }
     for key, value in optional.items():
         if value:

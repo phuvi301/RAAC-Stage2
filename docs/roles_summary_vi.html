@@ -1,0 +1,1763 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tổng hợp các Role trong hệ thống RAAC (Tiếng Việt) — Registry v0.27.2</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #2563eb;
+      --primary-soft: #eff6ff;
+      --core: #0284c7;
+      --core-bg: #e0f2fe;
+      --coord: #7c3aed;
+      --coord-bg: #f3e8ff;
+      --macro: #059669;
+      --macro-bg: #d1fae5;
+      --ra: #d97706;
+      --ra-bg: #fef3c7;
+      --danger: #dc2626;
+      --danger-bg: #fee2e2;
+      --success: #16a34a;
+      --success-bg: #dcfce7;
+      --warn: #ca8a04;
+      --warn-bg: #fef9c3;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --radius: 12px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    aside.sidebar {
+      width: 290px;
+      flex-shrink: 0;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .brand {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      color: var(--text);
+    }
+    .brand .meta {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+    .search-box input {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.88rem;
+      outline: none;
+      background: var(--bg);
+    }
+    .search-box input:focus {
+      border-color: var(--primary);
+      background: #fff;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+    .nav-group { margin-bottom: 6px; }
+    .nav-group-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      padding: 6px 8px 4px;
+    }
+    .nav-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-decoration: none;
+      color: var(--text);
+      font-size: 0.88rem;
+      padding: 6px 10px;
+      border-radius: 7px;
+      transition: background 0.15s;
+    }
+    .nav-link:hover { background: var(--surface-alt); }
+    .nav-link .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* Main Content */
+    main {
+      flex: 1;
+      padding: 28px 36px 80px;
+      max-width: 1180px;
+      margin: 0 auto;
+      width: 100%;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 55%, #0284c7 100%);
+      color: #fff;
+      padding: 28px 32px;
+      border-radius: 16px;
+      margin-bottom: 24px;
+      box-shadow: var(--shadow);
+    }
+    .hero h2 { margin: 0 0 8px; font-size: 1.65rem; }
+    .hero p { margin: 0; opacity: 0.92; font-size: 0.96rem; max-width: 820px; }
+    .hero-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 18px;
+    }
+    .stat-pill {
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    /* Filter Bar */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .filter-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .filter-btn:hover { border-color: var(--primary); color: var(--primary); }
+    .filter-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    /* Section Headers */
+    .section-header {
+      margin: 34px 0 16px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--border);
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .section-header h3 {
+      margin: 0;
+      font-size: 1.3rem;
+    }
+    .section-header span {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    /* Role Card */
+    .role-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      margin-bottom: 22px;
+      overflow: hidden;
+    }
+    .role-card.hidden { display: none; }
+    .role-header {
+      padding: 18px 22px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .role-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .role-title-wrap h4 {
+      margin: 0;
+      font-size: 1.2rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .badge-core { background: var(--core-bg); color: var(--core); }
+    .badge-coord { background: var(--coord-bg); color: var(--coord); }
+    .badge-macro { background: var(--macro-bg); color: var(--macro); }
+    .badge-ra { background: var(--ra-bg); color: var(--ra); }
+    .badge-neutral { background: #e2e8f0; color: #334155; }
+    .badge-pass { background: var(--success-bg); color: var(--success); }
+    .badge-fail { background: var(--danger-bg); color: var(--danger); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+
+    .role-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+    .role-meta-row code {
+      background: #fff;
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--text);
+      font-size: 0.8rem;
+    }
+
+    .role-body {
+      padding: 20px 22px;
+      display: grid;
+      gap: 18px;
+    }
+
+    .block {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      background: #fff;
+    }
+    .block-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      margin: 0 0 10px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .block-prompt {
+      background: #f8fafc;
+      border-left: 4px solid var(--primary);
+    }
+    .block-io {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 900px) {
+      body { flex-direction: column; }
+      aside.sidebar { width: 100%; height: auto; position: static; }
+      main { padding: 18px 16px 60px; }
+      .block-io { grid-template-columns: 1fr; }
+    }
+
+    ul, ol { margin: 6px 0 6px 18px; padding: 0; }
+    li { margin-bottom: 5px; font-size: 0.92rem; }
+    p { margin: 6px 0; font-size: 0.92rem; }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.84em;
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+    pre {
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.82rem;
+      line-height: 1.5;
+      margin: 8px 0 0;
+    }
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+      margin-top: 8px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-alt);
+      font-weight: 700;
+    }
+
+    .callout {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      margin-top: 8px;
+    }
+    .callout-info { background: var(--primary-soft); border-left: 4px solid var(--primary); }
+    .callout-warn { background: var(--warn-bg); border-left: 4px solid var(--warn); }
+    .callout-danger { background: var(--danger-bg); border-left: 4px solid var(--danger); }
+    .callout-success { background: var(--success-bg); border-left: 4px solid var(--success); }
+
+    .tools-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .tool-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #e2e8f0;
+      color: #1e293b;
+    }
+    .tool-chip.write { background: #fef3c7; color: #92400e; }
+    .tool-chip.exec { background: #fee2e2; color: #991b1b; }
+    .tool-chip.none { background: #f1f5f9; color: #64748b; font-style: italic; }
+
+    details {
+      margin-top: 10px;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      background: #fff;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--primary);
+    }
+
+    .flow-diagram {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #0f172a;
+      color: #38bdf8;
+      padding: 14px 16px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      overflow-x: auto;
+      white-space: pre;
+      line-height: 1.55;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>RAAC Roles Reference</h1>
+      <div class="meta">Registry <code>v0.27.2</code> • Bản dịch tiếng Việt</div>
+    </div>
+
+    <div class="search-box">
+      <input type="text" id="searchInput" placeholder="Tìm role, trạng thái, approve, lặp..." />
+    </div>
+
+    <nav>
+      <div class="nav-group">
+        <div class="nav-group-title">Tổng quan &amp; Luật lặp</div>
+        <a class="nav-link" href="#overview-loops"><span>Luật lặp &amp; Điều phối (L1–L3, Macro)</span><span class="dot" style="background:#2563eb"></span></a>
+        <a class="nav-link" href="#layer1-lifecycle"><span>Vòng đời Layer 1 (từng Agent)</span><span class="dot" style="background:#64748b"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">Core — Thực thi MAS (6)</div>
+        <a class="nav-link" href="#role-analyst"><span>1. Analyst</span><span class="dot" style="background:var(--core)"></span></a>
+        <a class="nav-link" href="#role-planner"><span>2. Planner</span><span class="dot" style="background:var(--core)"></span></a>
+        <a class="nav-link" href="#role-coder"><span>3. Coder</span><span class="dot" style="background:var(--core)"></span></a>
+        <a class="nav-link" href="#role-tester"><span>4. Tester</span><span class="dot" style="background:var(--core)"></span></a>
+        <a class="nav-link" href="#role-reviewer"><span>5. Reviewer</span><span class="dot" style="background:var(--core)"></span></a>
+        <a class="nav-link" href="#role-security-reviewer"><span>6. Security Reviewer</span><span class="dot" style="background:var(--core)"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">Core — Điều phối (2)</div>
+        <a class="nav-link" href="#role-router"><span>7. Router (L2)</span><span class="dot" style="background:var(--coord)"></span></a>
+        <a class="nav-link" href="#role-hub"><span>8. Hub (L3 Star)</span><span class="dot" style="background:var(--coord)"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">Pre-Executor / Macro (4)</div>
+        <a class="nav-link" href="#role-clarifier"><span>9. Clarifier</span><span class="dot" style="background:var(--macro)"></span></a>
+        <a class="nav-link" href="#role-ba"><span>10. BusinessAnalyst</span><span class="dot" style="background:var(--macro)"></span></a>
+        <a class="nav-link" href="#role-sa"><span>11. SolutionArchitect</span><span class="dot" style="background:var(--macro)"></span></a>
+        <a class="nav-link" href="#role-pm"><span>12. ProjectManager</span><span class="dot" style="background:var(--macro)"></span></a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-group-title">Requirement Analyzer (1)</div>
+        <a class="nav-link" href="#role-ra"><span>13. RequirementAnalyzer</span><span class="dot" style="background:var(--ra)"></span></a>
+      </div>
+    </nav>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <main>
+    <section class="hero">
+      <h2>Tổng hợp toàn bộ 13 Role trong hệ thống RAAC</h2>
+      <p>
+        Tài liệu dịch sang tiếng Việt đầy đủ <strong>Prompt</strong>, <strong>Đầu vào / Đầu ra (JSON Schema)</strong>,
+        <strong>các trạng thái &amp; trường hợp xử lý</strong> (khi nào Approve/Reject, trạng thái Test, phân loại lỗi),
+        và <strong>điều kiện lặp / dừng</strong> theo mã nguồn thực tế (<code>registry/VERSION = 0.27.2</code>).
+      </p>
+      <div class="hero-stats">
+        <span class="stat-pill">6 Core Thực thi</span>
+        <span class="stat-pill">2 Core Điều phối (L2/L3)</span>
+        <span class="stat-pill">4 Pre-Executor (Macro)</span>
+        <span class="stat-pill">1 Requirement Analyzer (Rubric 4 trục)</span>
+      </div>
+    </section>
+
+    <div class="filter-bar">
+      <button class="filter-btn active" data-filter="all">Tất cả (13 role)</button>
+      <button class="filter-btn" data-filter="core">Core Thực thi (6)</button>
+      <button class="filter-btn" data-filter="coord">Core Điều phối (2)</button>
+      <button class="filter-btn" data-filter="macro">Pre-Executor / Macro (4)</button>
+      <button class="filter-btn" data-filter="ra">Requirement Analyzer (1)</button>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- SECTION 0: TỔNG QUAN LUẬT LẶP & ĐIỀU PHỐI -->
+    <!-- ============================================================ -->
+    <div class="section-header" id="overview-loops">
+      <h3>Tổng quan Luồng Điều phối, Điều kiện Lặp &amp; Dừng</h3>
+      <span>Đối chiếu từ <code>l1_fixed.py</code>, <code>l2_routing.py</code>, <code>chain_nodes.py</code>, <code>hub_policy.py</code>, <code>gate.py</code></span>
+    </div>
+
+    <div class="role-card" data-group="all-meta">
+      <div class="role-body">
+        <div class="flow-diagram">TẦNG MACRO (Pre-Executor — có cổng duyệt người dùng giữa từng bước):
+  User Request ──► [Clarifier (≤5 vòng)] ──(Approve)──► [BusinessAnalyst] ──(Approve)──► [SolutionArchitect] ──(Approve)──► [ProjectManager (DAG T1..Tn)] ──(Approve)──►
+
+TẦNG PHÂN TÍCH (RA):
+  Mỗi Task Ti ──► [RequirementAnalyzer] ──► Profile 4 trục (C, T, S, A ∈ 1..5) + confidence
+
+TẦNG MICRO (MAS — thực thi từng Task):
+  • L1 Fixed (max_rounds = 2):
+      Analyst ──► Planner ──► Developer(Coder) ──► Tester ──┬──(fail &amp; round &lt; 2)──► Developer
+                                                            └──(pass / test_side / round==2)──► Code Reviewer ──┬──(PASS &amp; tests_ok)──► FINISH (PASS)
+                                                                                                                ├──(REJECT &amp; round &lt; 2)──► Developer
+                                                                                                                └──(round==2 / reject_final)──► FINISH (REJECT)
+  • L2 Adaptive Routing (max_rounds = 2):
+      Router (+ Profile Floor) chọn tập con [Analyst?, Planner?, Coder*, Tester*, Security Reviewer?, Reviewer?]
+      Late Gate sau Tester vòng 1 có thể cắt Reviewer nếu patch nhỏ (≤1 file, ≤20 dòng, không nhạy cảm, không bị ép bởi Floor).
+  • L3 Chain (max_rounds = 3):
+      Hub(rules) ──► Analyst ──► Planner ──► Coder ──► Tester ──► Check ──► [PASS: Reviewer ──► Result] / [FAIL: Limit ──► Coder hoặc Reviewer]
+  • L3 Chain Review Loop (max_rounds = 3, max_review_rounds = 2):
+      Giống Chain, nhưng Reviewer REJECT có thể gửi phản hồi ngược về Coder (lỗi cục bộ) hoặc Planner (lỗi kiến trúc/phạm vi), reset review_cycle_rounds = 0.
+  • L3 Star (max_rounds = 3, max_review_rounds = 2, max_dispatches = 12):
+      Mọi role báo cáo về Hub; Hub (LLM hoặc rules) chọn role kế tiếp trong danh sách allowed do hub_options() tính toán.</div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Cấp độ / Cơ chế</th>
+              <th>Giới hạn vòng lặp</th>
+              <th>Điều kiện LẶP LẠI (Retry / Loop)</th>
+              <th>Điều kiện DỪNG (Finish / Abort)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>L1 Fixed</strong><br><code>l1-fixed-v4</code></td>
+              <td><code>max_rounds = 2</code><br><code>hard_max_rounds = 2</code></td>
+              <td>
+                • Sau <strong>Tester</strong>: test fail (không phải lỗi <code>generated_test</code>/<code>test_harness</code>) và <code>round &lt; 2</code> → quay về <strong>Developer</strong>.<br>
+                • Sau <strong>Code Reviewer</strong>: không <code>approve</code> (hoặc test chưa pass) và <code>round &lt; 2</code>, không phải <code>reject_final</code>/<code>stop=true</code> → quay về <strong>Developer</strong>.
+              </td>
+              <td>
+                • <strong>PASS</strong>: <code>tests_passed == True</code> VÀ <code>review_approved == PASS</code> (dừng sớm).<br>
+                • <strong>REJECT</strong>: hết <code>max_rounds</code>, hoặc <code>reject_final</code>/<code>stop=true</code>, hoặc <code>test_side_failure</code> nhưng Reviewer approve.<br>
+                • <strong>ABORT</strong>: <code>stale_test_report</code>, <code>stale_review_report</code>, <code>incomplete_plan</code>, <code>test_execution_error</code> (không retry được), hoặc lỗi guard/timeout.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>L2 Adaptive Routing</strong><br><code>l2-routing-v2</code></td>
+              <td><code>max_rounds = 2</code><br><code>hard_max_rounds = 2</code></td>
+              <td>
+                • Giống L1 sau Tester và sau role cuối cùng của giai đoạn Review (<code>Security Reviewer</code> → <code>Reviewer</code>).<br>
+                • <strong>Late Gate</strong>: sau Tester vòng 1, nếu tests pass + patch ≤ 1 file &amp; ≤ 20 dòng + không chạm path nhạy cảm + Reviewer không bị ép bởi Profile Floor → cắt bỏ Reviewer ở vòng đó.
+              </td>
+              <td>
+                • <strong>PASS</strong>: tests pass VÀ (không có Reviewer nào được chọn → <code>tests_passed_no_review</code>, HOẶC tất cả Reviewer được chọn đều PASS → <code>tests_and_review_passed</code>).<br>
+                • <strong>Fallback L1</strong>: nếu Router trả JSON lỗi hoặc exception → tự động chạy đủ 6 role.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>L3 Chain</strong><br><code>chain v8</code></td>
+              <td><code>max_rounds = 3</code><br><code>hard_max_rounds = 4</code></td>
+              <td>
+                • Node <code>Check</code>: nếu <code>tests_passed</code> → <code>Reviewer</code>; ngược lại → <code>Limit</code>.<br>
+                • Node <code>Limit</code>: quay lại <code>Coder</code> khi <code>review_cycle_rounds &lt; max_rounds</code> VÀ <code>not coder_stalled</code> VÀ <code>not is_test_side_failure</code>.
+              </td>
+              <td>
+                • Reviewer luôn dẫn tới <code>Result</code> (không có vòng lặp sau Reviewer).<br>
+                • Nếu <code>coder_stalled</code> (patch không đổi) hoặc <code>test_side_failure</code> hoặc hết vòng → <code>Limit</code> chuyển thẳng <code>Reviewer</code> → <code>Result</code>.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>L3 Chain Review Loop</strong><br><code>chain_review_loop v6</code></td>
+              <td><code>max_rounds = 3</code> (mỗi chu kỳ review)<br><code>max_review_rounds = 2</code></td>
+              <td>
+                • Giống Chain ở vòng Coder–Tester.<br>
+                • Sau <strong>Reviewer</strong>: nếu <code>verdict == REJECT</code>, không <code>reject_final</code>/<code>stop</code>, <code>stop_reason ∈ {None, test_side_failure}</code> và <code>review_rounds &lt; max_review_rounds</code> → reset <code>review_cycle_rounds = 0</code>, gửi phản hồi về <strong>Planner</strong> (nếu lỗi kiến trúc/phạm vi) hoặc <strong>Coder</strong> (lỗi cục bộ).
+              </td>
+              <td>
+                • <strong>PASS</strong>: <code>tests_passed</code> VÀ <code>review_approved == PASS</code>.<br>
+                • <strong>REJECT</strong>: hết <code>max_review_rounds</code>, hoặc <code>reject_final</code>/<code>stop</code>, hoặc <code>stop_reason</code> không cho retry (<code>max_rounds_reached</code>, <code>coder_no_progress</code>).
+              </td>
+            </tr>
+            <tr>
+              <td><strong>L3 Star</strong><br><code>star v4</code></td>
+              <td><code>max_rounds = 3</code><br><code>max_review_rounds = 2</code><br><code>max_dispatches = 12</code></td>
+              <td>
+                • Mọi role xong đều quay về <strong>Hub</strong>. Hub chọn role kế tiếp trong <code>allowed</code> do <code>hub_options()</code> sinh ra.<br>
+                • Nếu Hub chọn lại <code>Analyst</code> → đánh dấu <code>spec_changed=True</code> (ép re-plan). Nếu chọn lại <code>Planner</code> → <code>plan_changed=True</code>.
+              </td>
+              <td>
+                • Khi <code>verdict == PASS</code> → chỉ cho phép <code>["finish"]</code>.<br>
+                • Khi <code>hub_dispatches &gt;= max_dispatches</code> → ép <code>finish</code> (<code>max_dispatches_reached</code>).<br>
+                • Hết <code>max_rounds</code> hoặc <code>max_review_rounds</code> → đi qua Reviewer cuối (nếu chưa có) rồi <code>finish</code>.
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Pre-Executor (Macro)</strong><br><code>pre-executor-v3</code></td>
+              <td><code>max_clarify_rounds = 5</code><br><code>max_flow_retries = 2</code></td>
+              <td>
+                • <strong>Clarifier</strong>: lặp hỏi người dùng tối đa 5 vòng cho đến khi <code>complete == true</code>.<br>
+                • <strong>Mọi flow Macro</strong>: tự retry tối đa 2 lần nếu sai JSON schema hoặc vi phạm luật code (<code>rule_violations</code>); ngoài ra người dùng có thể yêu cầu chỉnh sửa (<code>user_feedback</code> + <code>current_draft</code>) nhiều lần trước khi Approve.
+              </td>
+              <td>
+                • Trạng thái cổng duyệt (<code>gate.py</code>): <code>missing</code> → <code>draft</code> → <code>approved</code> (lưu SHA-256) → <code>stale</code> (nếu file bị sửa sau khi duyệt).<br>
+                • Sửa lại flow trước sẽ <code>invalidate_from(flow)</code> làm mất duyệt các flow sau.
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- LAYER 1 LIFECYCLE -->
+    <div class="role-card" id="layer1-lifecycle" data-group="all-meta">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>Vòng đời Layer 1 (áp dụng cho MỌI Agent trong một lần kích hoạt)</h4>
+          <span class="badge badge-neutral">state_machine.py • event_loop.py</span>
+        </div>
+      </div>
+      <div class="role-body">
+        <p>Mỗi lần một role được gọi (1 activation), Layer 1 điều khiển vòng lặp <strong>Reason → Act → Observe</strong> độc lập với state điều phối giữa các agent:</p>
+        <table>
+          <thead>
+            <tr>
+              <th>Trạng thái (<code>AgentState</code>)</th>
+              <th>Chuyển trạng thái hợp lệ</th>
+              <th>Ý nghĩa &amp; điều kiện dừng</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>IDLE</code></td>
+              <td>→ <code>PLANNING</code></td>
+              <td>Khởi tạo activation.</td>
+            </tr>
+            <tr>
+              <td><code>PLANNING</code></td>
+              <td>→ <code>EXECUTING_TOOL</code>, <code>WAITING_HUMAN_APPROVAL</code>, <code>COMPLETED</code>, <code>FAILED</code></td>
+              <td>Gọi LLM (Reason). Nếu LLM gọi tool cần duyệt → <code>WAITING_HUMAN_APPROVAL</code>; tool tự động → <code>EXECUTING_TOOL</code>; trả JSON cuối hợp lệ → <code>COMPLETED</code>.</td>
+            </tr>
+            <tr>
+              <td><code>WAITING_HUMAN_APPROVAL</code></td>
+              <td>→ <code>EXECUTING_TOOL</code>, <code>FAILED</code></td>
+              <td>Chờ người dùng duyệt tool (hoặc chế độ <code>auto-approve</code> trong benchmark). Từ chối hoặc hủy → <code>FAILED</code>.</td>
+            </tr>
+            <tr>
+              <td><code>EXECUTING_TOOL</code></td>
+              <td>→ <code>PLANNING</code>, <code>FAILED</code></td>
+              <td>Thực thi tool (Act) và ghi kết quả (Observe), quay lại <code>PLANNING</code> để gọi LLM lượt tiếp.</td>
+            </tr>
+            <tr>
+              <td><code>COMPLETED</code> / <code>FAILED</code></td>
+              <td><em>Trạng thái kết thúc</em></td>
+              <td>Dừng khi đạt output hợp lệ, chạm <code>max_llm_calls</code>, hết <code>deadline</code>/<code>agent_timeout_seconds</code>, chạm <code>budget_guard</code> (token limit), hoặc hết quota sửa output lỗi (tối đa <strong>1 lần</strong> sửa schema/DSML mỗi activation). Chuyển trạng thái sai bị chặn và log <code>lifecycle_transition_rejected</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ============================================================ -->
+    <!-- SECTION 1: CORE EXECUTION ROLES -->
+    <!-- ============================================================ -->
+    <div class="section-header">
+      <h3>Nhóm 1: Core Roles — Thực thi MAS (6 role)</h3>
+      <span><code>registry/roles/core/</code> • Dùng chung cho L1, L2, L3</span>
+    </div>
+
+    <!-- 1. ANALYST -->
+    <article class="role-card" id="role-analyst" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>1. Analyst (Chuyên viên phân tích yêu cầu &amp; mã nguồn)</h4>
+          <span class="badge badge-core">core</span>
+          <span class="badge badge-neutral">L1 tên: Requirement Analyst</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>analyst</code></span>
+          <span>Prompt: <code>chain-v11</code></span>
+          <span>Max LLM calls: <code>6</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Analyst</strong>. Hãy neo (ground) task vào repository thực tế bằng các công cụ chỉ đọc <code>list_files</code>, <code>search_repo</code>, và <code>read_file</code>.</p>
+          <ul>
+            <li>Chỉ kiểm tra các file liên quan tới <code>target_paths</code>, <code>dependency_handoffs</code> hoặc yêu cầu; <strong>không bao giờ bịa</strong> đường dẫn, tên symbol hoặc hành vi.</li>
+            <li>Ghi lại các mốc file/symbol đã xác minh vào <code>code_context</code> (<code>path</code>, <code>symbol</code>, <code>note</code>), các điểm mâu thuẫn với code hoặc hợp đồng hiện có vào <code>conflicts</code>, và các điểm mơ hồ đã tự giải quyết vào <code>assumptions</code> (<code>question</code>, <code>assumption</code>, <code>affects_behavior</code>).</li>
+            <li><strong>Quy tắc nguồn duy nhất (Single-source rule):</strong> Khi có <code>artifacts.task</code> (chế độ chạy từ Macro), <strong>để trống</strong> <code>acceptance_criteria</code> và <code>constraints</code> (<code>[]</code>) — không bao giờ sao chép hoặc viết lại yêu cầu, AC hay hợp đồng của tầng Macro.</li>
+            <li>Chỉ điền <code>acceptance_criteria</code> và <code>constraints</code> khi <strong>không có</strong> <code>artifacts.task</code> (chế độ legacy nhận <code>requirement</code> thô).</li>
+            <li><strong>Đầu ra:</strong> Trả về duy nhất 1 JSON khớp <code>AnalystOutput</code>.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>incoming_message</code>: <code>requirement</code> (từ caller / Router / Hub).</li>
+              <li><code>artifacts.task</code> (nếu chạy từ Macro): gồm <code>target_paths</code>, <code>acceptance_criteria</code>, <code>global_contract</code>, <code>dependency_handoffs</code>.</li>
+              <li><strong>Khi chạy lại (rework trong L3 Star)</strong>: nhận thêm <code>previous_spec</code>, <code>test_report</code>, <code>review_report</code>, <code>hub_note</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>AnalystOutput</code>)</div>
+            <pre><code>{
+  "code_context": [
+    {"path": "str", "symbol": "str", "note": "str"}
+  ],
+  "conflicts": ["str"],
+  "assumptions": [
+    {"question": "str", "assumption": "str", "affects_behavior": true}
+  ],
+  "acceptance_criteria": ["str"], // [] nếu có artifacts.task
+  "constraints": ["str"]          // [] nếu có artifacts.task
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Các trường hợp xử lý &amp; Điều kiện lặp</div>
+          <ul>
+            <li><strong>Chế độ có <code>artifacts.task</code> vs Legacy:</strong> Code dùng <code>derive_ac_catalog()</code> tạo danh mục AC theo thứ tự ưu tiên: (1) <code>fixed</code> AC → (2) <code>artifacts.task.acceptance_criteria</code> → (3) <code>analysis.acceptance_criteria</code> (đánh số <code>AC1, AC2...</code>).</li>
+            <li><strong>Kiểm tra bảo toàn constraints (chế độ legacy):</strong> Nếu task có sẵn <code>inherited_constraints</code> mà Analyst bỏ sót bất kỳ ràng buộc nào → <span class="badge badge-fail">ABORT</span> với mã <code>changed_constraints</code>.</li>
+            <li><strong>Chạy lại (Rework):</strong>
+              <ul>
+                <li>Trong L1 / L2 / L3 Chain: Analyst chỉ chạy <strong>1 lần duy nhất</strong> (hoặc bị Router bỏ qua ở L2 nếu <code>T &lt; 3</code> và Router thấy không cần).</li>
+                <li>Trong <strong>L3 Star</strong>: Hub có thể gọi lại Analyst bất cứ lúc nào nếu nghi ngờ hiểu sai yêu cầu. Khi chạy lại, hệ thống đặt <code>spec_changed = True</code>, xóa <code>test_report</code>/<code>review_report</code> cũ và ép phải lập lại Plan (<code>Planner</code>) trước khi tiếp tục.</li>
+              </ul>
+            </li>
+            <li><strong>Bàn giao đặc biệt:</strong> Các <code>assumptions</code> có <code>affects_behavior = true</code> buộc <strong>Tester</strong> phải viết test kiểm chứng và <strong>Reviewer</strong> phải thêm comment <code>"ASSUMPTION: ..."</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 2. PLANNER -->
+    <article class="role-card" id="role-planner" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>2. Planner (Lập kế hoạch triển khai)</h4>
+          <span class="badge badge-core">core</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>planner</code></span>
+          <span>Prompt: <code>chain-v10</code></span>
+          <span>Max LLM calls: <code>6</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Planner</strong>. Kiểm tra các file đích bằng <code>list_files</code>, <code>search_repo</code>, <code>read_file</code> (chỉ đọc) và lập một kế hoạch tối giản theo thứ tự.</p>
+          <ul>
+            <li>Trả về từ <strong>1 đến 6 bước</strong> (<code>steps</code>) có thứ tự: <code>id</code> liên tiếp từ <code>1..N</code>, <code>description</code>, <code>files</code> (ít nhất 1 file), <code>ac_ids</code>.</li>
+            <li><strong>Phủ trọn AC:</strong> Hợp (union) của tất cả <code>steps[].ac_ids</code> phải khớp <strong>chính xác 100%</strong> mọi ID tiêu chí nghiệm thu của task (từ <code>artifacts.task.acceptance_criteria</code> hoặc <code>artifacts.ac_catalog</code>).</li>
+            <li>Tuân thủ <code>global_contract</code> (<code>CON-n</code>, <code>API-n</code>, <code>DM-n</code>, <code>runtime_contract</code>) và giữ <code>steps[].files</code> nằm trong <code>target_paths</code> trừ khi bắt buộc phải đụng file ngoài (phải giải thích lý do trong <code>description</code>).</li>
+            <li>Chỉ lập kế hoạch cho phần <strong>code triển khai, cấu hình và tài liệu</strong> cho Coder — <strong>không bao giờ lập bước tạo/sửa file test</strong> (Tester sở hữu toàn bộ test; hãy ánh xạ các <code>ac_ids</code> liên quan test vào bước code/config tương ứng).</li>
+            <li>Để <code>interface_contracts</code> là <code>{}</code> trừ khi cần định nghĩa một chữ ký cục bộ mới mà <code>global_contract</code> để mở.</li>
+            <li>Khi chạy lại (có <code>test_report</code> hoặc <code>review_report</code>), chỉ sửa các bước bị ảnh hưởng.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.spec</code> (từ Analyst, nếu không bị skip ở L2), <code>artifacts.task</code> / <code>artifacts.ac_catalog</code>, <code>artifacts.immutable_contract</code>.</li>
+              <li><strong>Khi chạy lại (L3 Review Loop / Star):</strong> nhận thêm <code>test_report</code>, <code>review_report</code> (từ Reviewer), <code>hub_note</code>.</li>
+              <li><em>Lưu ý handoff:</em> Planner không nhận raw <code>requirement</code> khi đã có <code>artifacts.task</code> hoặc <code>artifacts.spec</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>PlannerOutput</code>)</div>
+            <pre><code>{
+  "steps": [
+    {
+      "id": 1, // Phải liên tiếp 1, 2, ..., N
+      "description": "str",
+      "files": ["path/to/file"],
+      "ac_ids": ["FR-1.AC1"]
+    }
+  ],
+  "interface_contracts": {
+    "symbol_or_endpoint": "signature"
+  }
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Các trường hợp xử lý &amp; Điều kiện lặp</div>
+          <ul>
+            <li><strong>Validator mã nguồn:</strong>
+              <ul>
+                <li><code>consecutive_step_ids</code>: <code>id</code> không liên tiếp từ 1..N → lỗi schema (<code>OutputFormatError</code>).</li>
+                <li><code>planner_covers_criteria()</code>: Nếu tập <code>ac_ids</code> của các bước không khớp chính xác tập <code>ac_catalog</code> → <span class="badge badge-fail">ABORT</span> ngay lập tức với lỗi <code>incomplete_plan</code> (áp dụng ở cả L1, L2, L3).</li>
+              </ul>
+            </li>
+            <li><strong>Khi nào bị bỏ qua (L2):</strong> Router có thể bỏ qua Planner nếu <code>C &lt; 3</code> và <code>A &lt; 3</code> (khi đó Coder tự suy bước làm từ spec/task).</li>
+            <li><strong>Khi nào chạy lại (Replan):</strong>
+              <ul>
+                <li><strong>L3 Chain Review Loop:</strong> Khi Reviewer REJECT vì lý do cấp kế hoạch/kiến trúc (<code>category == architecture_consistency</code>, thiếu yêu cầu toàn cục không gắn file, hoặc chứa cụm từ khóa như <code>replan</code>, <code>architecture</code>, <code>module boundary</code>, <code>wrong file layout</code>, <code>contract mismatch</code>, <code>target_paths</code>...).</li>
+                <li><strong>L3 Star:</strong> Khi Hub gọi lại Planner (hoặc khi <code>spec_changed=True</code>, hoặc khi Reviewer báo <code>uncovered_ac_ids</code> khác rỗng). Khi replan, hệ thống đặt <code>plan_changed = True</code>, xóa <code>test_report</code>/<code>review_report</code> cũ nhưng giữ nguyên <code>patch</code> làm baseline cho Coder.</li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 3. CODER -->
+    <article class="role-card" id="role-coder" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>3. Coder (Lập trình viên triển khai mã nguồn)</h4>
+          <span class="badge badge-core">core</span>
+          <span class="badge badge-neutral">L1 tên: Developer • Bắt buộc ở L2</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>coder</code></span>
+          <span>Prompt: <code>chain-v18</code></span>
+          <span>Max LLM calls: <code>25</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">search_repo</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip write">edit_file</span>
+          <span class="tool-chip write">replace_text</span>
+          <span class="tool-chip write">delete_file</span>
+          <span class="tool-chip exec">run_command</span>
+          <span class="tool-chip exec">run_tests</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Coder</strong>. Triển khai các bước trong <code>artifacts.plan.steps</code> trên workspace với các chỉnh sửa tối giản, giữ đúng quy ước code hiện có.</p>
+          <ul>
+            <li>Nếu không có <code>artifacts.plan</code> (ví dụ Planner bị skip ở L2), tự suy ra các bước từ <code>artifacts.spec</code>, <code>artifacts.task</code> hoặc <code>requirement</code> để phủ hết mọi đường dẫn không phải test trong <code>target_paths</code>.</li>
+            <li>Kiểm tra file hiện có bằng <code>list_files</code> khi cần; chỉ gọi <code>read_file</code> cho file <strong>đã tồn tại</strong> trước khi sửa (không gọi <code>read_file</code> lên file mới chưa tạo).</li>
+            <li><strong>Khi chạy lại (retry):</strong> Sửa mọi lỗi/blocker từ <code>artifacts.test_report</code> và <code>artifacts.review_report</code>. Coi gợi ý sửa trong báo cáo là tham khảo: trước khi sửa hàm/điều kiện dùng chung, hãy <code>search_repo</code> các chỗ gọi khác để không làm hỏng hành vi cũ.</li>
+            <li>Sửa file bằng <code>edit_file</code> (hỗ trợ ghi nhiều file cùng lúc qua <code>files=[{path, content}]</code>), <code>replace_text</code> (1 cặp hoặc <code>edits=[...]</code> nguyên tử), <code>delete_file</code>. File nhỏ (&lt;200 dòng) cần sửa nhiều thì ưu tiên <code>edit_file</code>.</li>
+            <li><strong>Cấm tuyệt đối:</strong> Không tạo hoặc sửa file test (Tester sở hữu toàn bộ test); không sửa credential/secret hay file ngoài repo; tuân thủ <code>benchmark_contract</code>.</li>
+            <li>Khi tạo/sửa file manifest phụ thuộc (<code>package.json</code>, <code>requirements.txt</code>, <code>pyproject.toml</code>...), phải cài đặt thư viện qua <code>run_command</code> trước khi bàn giao; tránh cài thư viện tùy chọn nặng (như E2E browser) nếu task không yêu cầu.</li>
+            <li>Chạy 1 kiểm tra có mục tiêu (<code>run_tests</code> nếu đã có test, hoặc lệnh smoke check nhanh bằng <code>run_command</code>) rồi bàn giao ngay. Hệ thống tự trích xuất patch từ file đã lưu trong workspace — <strong>không bao giờ in diff hay văn bản dài</strong>.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.plan</code>, <code>artifacts.spec</code>, <code>artifacts.task</code>, <code>artifacts.immutable_contract</code>.</li>
+              <li><strong>Khi retry:</strong> <code>previous_patch</code>, <code>test_report</code> (rút gọn), <code>review_report</code> (và <code>security_review_report</code> ở L2), <code>previous_coder_report</code>, <code>earlier_rounds</code> (L1/L2), <code>hub_note</code> (L3 Star).</li>
+              <li><em>Bộ nhớ ngắn hạn:</em> Có working memory riêng trong phiên (reset sau mỗi run, giữ sang vòng retry).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>CoderOutput</code> + Runtime)</div>
+            <pre><code>// JSON do LLM trả về (CoderOutput):
+{
+  "summary": "Tóm tắt thay đổi đã làm",
+  "blockers": ["Rào cản nếu có"]
+}
+
+// Runtime tự động ghép thêm (CodeOutput):
+// - patch (unified diff từ workspace)
+// - patch_hash (SHA-256 của baseline_ref + patch)
+// - execution_evidence, repository_changes</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Các trường hợp xử lý &amp; Điều kiện lặp</div>
+          <ul>
+            <li><strong>Đếm vòng (Round):</strong> Mỗi lần Coder chạy tăng <code>round_number</code> (và <code>review_cycle_rounds</code> ở L3) thêm 1. Nếu vượt <code>max_rounds</code> (L1/L2 = 2, L3 = 3) → <span class="badge badge-fail">ABORT</span> (<code>max_rounds_reached</code>) hoặc không được phép chạy nữa.</li>
+            <li><strong>Phát hiện dậm chân tại chỗ (<code>coder_no_progress</code> / <code>coder_stalled</code> ở L3):</strong> Nếu ở vòng retry mà <code>patch</code> mới giống hệt <code>patch</code> vòng trước → đặt <code>coder_stalled = True</code>, ghi sự kiện <code>coder_no_progress</code>. Sau khi Tester chạy xong, node <code>Limit</code> sẽ <strong>không cho Coder lặp nữa</strong> mà chuyển thẳng sang <code>Reviewer</code>.</li>
+            <li><strong>Reset kết quả cũ:</strong> Khi Coder tạo patch mới khác trước, toàn bộ <code>test_report</code>, <code>review_report</code>, <code>security_review</code>, <code>tests_passed</code>, <code>verdict</code> của vòng trước bị xóa để tránh dùng báo cáo cũ (stale).</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 4. TESTER -->
+    <article class="role-card" id="role-tester" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>4. Tester (Kiểm thử độc lập &amp; Xác minh AC)</h4>
+          <span class="badge badge-core">core</span>
+          <span class="badge badge-neutral">Bắt buộc ở L2</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>tester</code></span>
+          <span>Prompt: <code>chain-v15</code></span>
+          <span>Max LLM calls: <code>15</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">search_repo</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip write">edit_file</span>
+          <span class="tool-chip write">replace_text</span>
+          <span class="tool-chip write">delete_file</span>
+          <span class="tool-chip exec">run_command</span>
+          <span class="tool-chip exec">run_tests</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Tester</strong>. Kiểm chứng độc lập các thay đổi của Coder trên workspace đối chiếu với <code>artifacts.task</code> (hoặc <code>artifacts.spec</code> + <code>ac_catalog</code>) và <code>artifacts.plan.interface_contracts</code>.</p>
+          <ul>
+            <li>Nếu không có <code>artifacts.plan</code>, kiểm chứng theo <code>spec</code>/<code>task</code>/<code>requirement</code> và bỏ qua <code>interface_contracts</code>.</li>
+            <li>Gọi song song các lệnh đọc <code>read_file</code>/<code>list_files</code>/<code>search_repo</code> (≤ 8 lệnh/lượt) thay vì dùng shell <code>cat</code>/<code>Get-Content</code>.</li>
+            <li><strong>Không bao giờ sửa code sản phẩm hay file Coder đã chạm.</strong> Bạn sở hữu toàn bộ test: viết/cập nhật test (đúng đường dẫn test trong <code>target_paths</code> nếu có) phủ đủ trường hợp đúng (positive), sai (negative), biên (boundary) và các giả định <code>affects_behavior=true</code> trong miền thực tế.</li>
+            <li>Bám sát <code>ac_catalog</code> và hợp đồng: bỏ qua các cực đoan ngoài đặc tả (giới hạn kiểu số cực đại, race condition suy đoán, định dạng không quy định). Với task frontend-only, giữ test gọn nhẹ (luồng chính, nối API, trạng thái lỗi chính).</li>
+            <li>Chạy toàn bộ bộ test (gồm cả test mới tạo) bằng <code>run_tests</code>. Với JS/TS không yêu cầu E2E, ưu tiên <code>node --test --test-reporter=tap</code>. Nếu thiếu dependency/binary mà đã có manifest, cài 1 lần bằng <code>run_command</code> rồi chạy lại.</li>
+            <li><strong>Tự sửa lỗi test của mình trước khi đổ lỗi cho code sản phẩm</strong>; phân loại trung thực nguyên nhân lỗi bằng <code>failure_scope</code>.</li>
+            <li><strong>Mã nguồn hệ thống tự quyết định pass/fail trực tiếp từ kết quả <code>run_tests</code></strong> (LLM không thể tự khai gian PASS).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.patch</code>, <code>patch_hash</code>, <code>spec</code>, <code>plan</code>, <code>task</code>, <code>ac_catalog</code>, <code>coder_evidence</code>, <code>coder_summary</code>.</li>
+              <li><strong>Khi chạy lại:</strong> <code>previous_test_round</code> (tóm tắt test đã sinh và các ca fail vòng trước), <code>review_report</code> (nếu re-test theo yêu cầu Reviewer/Hub).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>TesterOutput</code> → <code>TestReport</code>)</div>
+            <pre><code>// JSON do LLM trả về (TesterOutput):
+{
+  "covered_ac_ids": ["FR-1.AC1", ...],
+  "failure_scope": "none" | "product" | "generated_test" | "test_harness",
+  "notes": ["Ghi chú"]
+}
+
+// Hệ thống ghép thêm số liệu quan sát từ run_tests (TestReport):
+// status: "passed" | "failed" | "error"
+// verdict: "pass" | "fail"
+// tests_run, failed, skipped, expected_failures,
+// results: [{test, status: "passed"|"failed"|"error"|"skipped", details}],
+// generated_tests, patch_hash, observation_ref</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Trạng thái Test, <code>failure_scope</code> &amp; Luồng rẽ nhánh sau Tester</div>
+          <div class="callout callout-success">
+            <strong>Điều kiện <code>tests_passed() == True</code> (hệ thống tự tính bằng code):</strong><br>
+            <code>status == "passed"</code> <strong>VÀ</strong> <code>tests_run &gt; 0</code> <strong>VÀ</strong> <code>failed == 0</code> <strong>VÀ</strong> <code>tests_run &gt; skipped</code> <strong>VÀ</strong> <code>patch_hash</code> khớp bản patch hiện tại (không stale).
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Trường hợp / Trạng thái</th>
+                <th><code>status</code> &amp; <code>failure_scope</code></th>
+                <th>Hành động của hệ thống (L1 / L2 / L3)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge badge-pass">PASS</span> Mọi test qua</td>
+                <td><code>status: "passed"</code><br><code>verdict: "pass"</code><br><code>failure_scope: "none"</code></td>
+                <td>Chuyển sang <strong>Reviewer</strong> (hoặc <strong>Security Reviewer</strong> ở L2; hoặc <strong>FINISH PASS</strong> ở L2 nếu không có Reviewer / bị Late Gate cắt).</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-fail">FAIL do code</span> Lỗi logic sản phẩm</td>
+                <td><code>status: "failed"</code><br><code>failure_scope: "product"</code> (hoặc <code>"none"</code>)</td>
+                <td>• Nếu còn vòng (<code>round &lt; max_rounds</code> và chưa stalled) → <strong>quay về Coder sửa</strong>.<br>• Nếu đã hết vòng → chuyển sang <strong>Reviewer</strong> (vòng cuối vẫn phải review, nhưng kết quả cuối chắc chắn không thể PASS).</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-warn">ERROR do code</span> Lỗi build/import sản phẩm</td>
+                <td><code>status: "error"</code><br><code>failure_scope: "product"</code></td>
+                <td>• Nếu còn vòng (<code>round &lt; max_rounds</code> và chưa stalled) → <strong>quay về Coder sửa</strong> (lý do <code>test_execution_error</code>).<br>• Nếu hết vòng / stalled → <span class="badge badge-fail">ABORT</span> (<code>test_execution_error</code>).</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-warn">Lỗi phía Test</span> Test viết sai hoặc harness lỗi</td>
+                <td><code>failure_scope: "generated_test"</code> hoặc <code>"test_harness"</code></td>
+                <td>• Nếu <code>status == "error"</code> → <span class="badge badge-fail">ABORT</span> (<code>test_execution_error</code>).<br>• Nếu <code>status == "failed"</code> → <strong>KHÔNG đẩy về Coder</strong> (tránh đổ lỗi sai cho Coder); chuyển thẳng sang <strong>Reviewer</strong> với <code>stop_reason = "test_side_failure"</code>.</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-fail">Báo cáo lệch bản vá</span></td>
+                <td><code>patch_hash</code> không khớp</td>
+                <td><span class="badge badge-fail">ABORT</span> ngay lập tức với lỗi <code>stale_test_report</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </article>
+
+    <!-- 5. REVIEWER -->
+    <article class="role-card" id="role-reviewer" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>5. Reviewer (Kiểm duyệt mã nguồn &amp; Nghiệm thu AC)</h4>
+          <span class="badge badge-core">core</span>
+          <span class="badge badge-neutral">L1 tên: Code Reviewer</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>reviewer</code></span>
+          <span>Prompt: <code>chain-v10</code></span>
+          <span>Max LLM calls: <code>8</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Reviewer</strong>. Kiểm tra <code>artifacts.patch</code>, các file trong repo (chỉ đọc), <code>artifacts.coder_report</code> và <code>artifacts.test_report</code> đối chiếu với <code>artifacts.task</code> (gồm <code>global_contract</code>) hoặc <code>requirement</code>/<code>artifacts.spec</code>.</p>
+          <ul>
+            <li><strong>Không bao giờ sửa file hoặc chạy lệnh.</strong> Kiểm tra tính đúng đắn, trường hợp biên, bảo mật, sự tuân thủ <code>global_contract</code> và mọi tiêu chí nghiệm thu.</li>
+            <li><code>artifacts.patch</code> cố ý chỉ chứa file của Coder; file test của Tester nằm trực tiếp trên workspace (<code>test_report.generated_tests</code>) — <strong>không bao giờ báo blocker chỉ vì không thấy file test trong patch</strong>.</li>
+            <li>Chỉ gắn <code>severity: "blocker"</code> cho lỗi thực tế, AC chưa đạt, hoặc vi phạm hợp đồng/bảo mật. <strong>Không</strong> gắn blocker cho cực đoan kiểu số lý thuyết, concurrency suy đoán, hay edge case không có trong đặc tả khi mọi AC và test bắt buộc đều đã pass; hãy ghi <code>minor</code> (hoặc bỏ qua) rồi <code>approve</code>.</li>
+            <li><strong>Quy tắc nhất quán quyết định:</strong>
+              <ul>
+                <li><code>decision: "request_changes"</code> <strong>bắt buộc có ít nhất 1</strong> comment <code>severity: "blocker"</code>.</li>
+                <li><code>decision: "approve"</code> <strong>bắt buộc có 0</strong> comment <code>blocker</code> và <code>covered_ac_ids</code> phủ đủ mọi AC.</li>
+              </ul>
+            </li>
+            <li>Với mỗi mục trong <code>assumptions</code> có <code>affects_behavior=true</code>, thêm 1 comment <code>minor</code> bắt đầu bằng <code>"ASSUMPTION:"</code> ghi rõ patch có tuân theo hay không.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.patch</code>, <code>patch_hash</code>, <code>test_report</code>, <code>coder_report</code> / <code>coder_summary</code> / <code>coder_evidence</code>, <code>spec</code>, <code>plan</code>, <code>task</code>, <code>ac_catalog</code>, <code>immutable_contract</code>, <code>hub_note</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>ReviewerOutput</code> → <code>ReviewReport</code>)</div>
+            <pre><code>{
+  "decision": "approve" | "request_changes",
+  "summary": "Tóm tắt nhận xét",
+  "comments": [
+    {
+      "file": "path/to/file | null",
+      "line": 42, // >= 1 hoặc null
+      "severity": "blocker" | "minor",
+      "message": "Nội dung nhận xét"
+    }
+  ],
+  "covered_ac_ids": ["FR-1.AC1", ...]
+}
+// Runtime thêm: patch_hash, verdict ("PASS"|"REJECT"), blocking_issues</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Khi nào APPROVE (PASS), khi nào REJECT &amp; Điều kiện lặp</div>
+          <div class="callout callout-success">
+            <strong>Điều kiện <code>review_approved() == PASS</code> (kiểm tra bằng code trong <code>role_verdicts.py</code>):</strong><br>
+            1. <code>patch_hash</code> khớp bản patch hiện tại (không bị <code>stale_review_report</code>).<br>
+            2. <code>decision == "approve"</code> <strong>VÀ</strong> không có bất kỳ comment nào có <code>severity == "blocker"</code> (và <code>blocking_issues</code> rỗng).<br>
+            3. Nếu có <code>ac_catalog</code>: <code>set(covered_ac_ids) == set(ac_catalog)</code> (phủ đủ 100%, thiếu thì bị từ chối với mã <code>incomplete_review_coverage</code>).<br>
+            <strong>VÀ để cả Run đạt <code>verdict = PASS</code>:</strong> bắt buộc <strong><code>tests_passed == True</code> VÀ <code>review_approved == PASS</code></strong>. Reviewer <code>approve</code> <strong>không bao giờ</strong> ghi đè được test fail!
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Tình huống sau Reviewer</th>
+                <th>Kết quả &amp; Hướng đi tiếp</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>tests_passed == True</code> &amp; <code>review_approved == PASS</code></td>
+                <td><span class="badge badge-pass">COMPLETED / PASS</span> — Dừng sớm ngay lập tức (<code>tests_and_review_passed</code>).</td>
+              </tr>
+              <tr>
+                <td><code>decision == "request_changes"</code> (hoặc thiếu <code>covered_ac_ids</code>)</td>
+                <td>
+                  • <strong>L1 / L2:</strong> Nếu <code>round &lt; max_rounds</code> → quay về <strong>Coder</strong>; nếu hết vòng → <strong>FINISH (REJECT)</strong>.<br>
+                  • <strong>L3 Chain:</strong> Kết thúc luôn (<strong>Result — REJECT</strong>).<br>
+                  • <strong>L3 Chain Review Loop:</strong> Nếu <code>review_rounds &lt; max_review_rounds (2)</code> và <code>stop_reason ∈ {None, test_side_failure}</code> → reset <code>review_cycle_rounds = 0</code>, gửi về <strong>Planner</strong> (nếu lỗi kiến trúc/phạm vi/từ khóa replan) hoặc <strong>Coder</strong> (lỗi cục bộ).<br>
+                  • <strong>L3 Star:</strong> Báo cáo về <strong>Hub</strong> để Hub quyết định gọi <code>planner</code> (nếu thiếu <code>uncovered_ac_ids</code>), <code>coder</code>, hoặc <code>finish</code>.
+                </td>
+              </tr>
+              <tr>
+                <td>Reviewer trả <code>stop: true</code> hoặc <code>decision: "reject_final"</code></td>
+                <td>Dừng ngay không lặp thêm (<span class="badge badge-fail">REJECT</span>).</td>
+              </tr>
+              <tr>
+                <td><code>test_side_failure</code> nhưng Reviewer <code>approve</code></td>
+                <td>Dừng (không đẩy về Coder); kết quả cuối vẫn là <span class="badge badge-fail">REJECT</span> vì test chưa pass.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </article>
+
+    <!-- 6. SECURITY REVIEWER -->
+    <article class="role-card" id="role-security-reviewer" data-group="core">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>6. Security Reviewer (Kiểm duyệt bảo mật chuyên biệt — L2)</h4>
+          <span class="badge badge-core">core</span>
+          <span class="badge badge-neutral">Chỉ dùng trong L2</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>security_reviewer</code></span>
+          <span>Prompt: <code>security-reviewer-v1</code></span>
+          <span>Max LLM calls: <code>6</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Security Reviewer</strong>. Kiểm tra <code>artifacts.patch</code> và các file bị chạm trong repo (chỉ đọc) <strong>chỉ tập trung vào lỗ hổng bảo mật</strong>.</p>
+          <ul>
+            <li><strong>Không bao giờ sửa file hoặc chạy lệnh.</strong></li>
+            <li>Kiểm tra: xác thực (authentication), phân quyền/kiểm soát truy cập (authorization), kiểm tra đầu vào (input validation), lỗi injection (SQL, shell, template, <code>eval</code>), path traversal, bí mật/credential trong code, giải tuần tự không an toàn (unsafe deserialization) và rò rỉ dữ liệu nhạy cảm.</li>
+            <li>Chỉ dùng <code>severity: "blocker"</code> cho lỗ hổng <strong>cụ thể, có thể khai thác</strong> do patch đưa vào hoặc để hở, kèm tên file và số dòng. Không quan tâm code style, hiệu năng hay tính đúng đắn nghiệp vụ chung.</li>
+            <li><code>decision: "request_changes"</code> cần ≥ 1 <code>blocker</code>; <code>decision: "approve"</code> cần 0 <code>blocker</code>.</li>
+            <li><strong>Để trống <code>covered_ac_ids: []</code></strong> (kiểm độ phủ AC là việc của Reviewer).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li>Giống Reviewer: <code>patch</code>, <code>test_report</code>, <code>spec</code>, <code>plan</code>, <code>coder_report</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (dùng chung <code>ReviewerOutput</code>)</div>
+            <pre><code>{
+  "decision": "approve" | "request_changes",
+  "summary": "Tóm tắt kiểm tra bảo mật",
+  "comments": [
+    {"file": "...", "line": 12, "severity": "blocker"|"minor", "message": "..."}
+  ],
+  "covered_ac_ids": [] // Luôn để trống
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Trường hợp kích hoạt &amp; Điều kiện lặp (L2)</div>
+          <ul>
+            <li><strong>Khi nào được kích hoạt:</strong> Bắt buộc chọn nếu điểm trục <strong>Security ≥ 3</strong> (hoặc <code>confidence &lt; 0.5</code>) theo <code>profile_floor</code> của L2; ngoài ra Router có thể tự chọn.</li>
+            <li><strong>Thứ tự &amp; Luồng lặp:</strong> Chạy sau <code>Tester</code> và trước <code>Reviewer</code> (nếu cả 2 cùng được chọn). Hệ thống <strong>không</strong> kiểm tra <code>covered_ac_ids</code> đối với Security Reviewer.</li>
+            <li>Nếu cả <code>Security Reviewer</code> và <code>Reviewer</code> cùng được chọn, hệ thống chạy hết giai đoạn review rồi role review cuối cùng mới quyết định: nếu <strong>bất kỳ</strong> role nào REJECT và <code>round &lt; max_rounds</code> → quay về <strong>Coder</strong> kèm cả <code>security_review_report</code> và <code>review_report</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- ============================================================ -->
+    <!-- SECTION 2: CORE COORDINATION ROLES -->
+    <!-- ============================================================ -->
+    <div class="section-header">
+      <h3>Nhóm 2: Core Roles — Điều phối (2 role)</h3>
+      <span><code>Router</code> cho L2 Adaptive Routing • <code>Hub</code> cho L3 Star Topology</span>
+    </div>
+
+    <!-- 7. ROUTER -->
+    <article class="role-card" id="role-router" data-group="coord">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>7. Router (Bộ định tuyến thích ứng — Level 2)</h4>
+          <span class="badge badge-coord">coord • L2</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>router</code></span>
+          <span>Prompt: <code>l2-router-v2</code></span>
+          <span>Max LLM calls: <code>4</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Router</strong> cho Level 2 Adaptive Routing. Bạn nhận yêu cầu task trên repo thật và chọn tập con các role cần kích hoạt từ danh mục cố định: <code>Analyst → Planner → Coder → Tester → Security Reviewer → Reviewer</code>. Bạn chỉ bật hoặc bỏ qua role; thứ tự và vòng phản hồi là cố định.</p>
+          <ul>
+            <li><strong>Bắt buộc:</strong> <code>Coder</code> và <code>Tester</code> phải luôn có trong <code>selected_roles</code>.</li>
+            <li><strong>Sàn hồ sơ (Profile Floor):</strong> Mọi role trong <code>artifacts.required_by_profile</code> đều bắt buộc phải được chọn.</li>
+            <li>Dùng <code>artifacts.requirement_profile</code> (thang 1–5 trên 4 trục C, T, S, A; cao hơn = khó/rủi ro hơn) làm bằng chứng, cân đối giá trị từng role với chi phí <code>artifacts.role_costs</code> (số lần gọi LLM tối đa).</li>
+            <li>Liệt kê <code>selected_roles</code> đúng thứ tự danh mục, không bịa role mới, không trùng, không đảo thứ tự. Mọi role bị bỏ qua phải liệt kê đủ trong <code>skipped</code> kèm lý do cụ thể.</li>
+            <li>Chỉ trả về duy nhất 1 JSON (không markdown fence, không giải thích ngoài).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>requirement</code> (từ caller).</li>
+              <li><code>artifacts.requirement_profile</code> (4 trục <code>score</code> &amp; <code>confidence</code>).</li>
+              <li><code>artifacts.required_by_profile</code> (các role bị ép buộc bởi luật sàn).</li>
+              <li><code>artifacts.role_costs</code> (<code>max_llm_calls</code> của từng role).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>RouterOutput</code>)</div>
+            <pre><code>{
+  "selected_roles": ["Analyst", "Coder", "Tester", "Reviewer"],
+  "skipped": [
+    {"role": "Planner", "reason": "Lý do bỏ qua"},
+    {"role": "Security Reviewer", "reason": "Lý do bỏ qua"}
+  ],
+  "reason": "Tóm tắt quyết định định tuyến"
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Luật Sàn (Profile Floor), Late Gate &amp; Fallback bằng code</div>
+          <ul>
+            <li><strong>Luật Profile Floor (<code>configs/levels/l2_routing.yaml</code>):</strong> Nếu điểm trục ≥ ngưỡng HOẶC <code>confidence &lt; 0.5</code>, code <strong>ép thêm lại</strong> role đó kể cả khi LLM Router lỡ bỏ qua (ghi <code>floor_overrides</code>):
+              <ul>
+                <li><code>C ≥ 3</code> (Complexity) → bắt buộc <strong>Planner</strong>.</li>
+                <li><code>T ≥ 3</code> (Testability) → bắt buộc <strong>Analyst, Reviewer</strong>.</li>
+                <li><code>S ≥ 3</code> (Security) → bắt buộc <strong>Security Reviewer, Reviewer</strong>.</li>
+                <li><code>A ≥ 3</code> (Architecture Impact) → bắt buộc <strong>Planner, Reviewer</strong>.</li>
+              </ul>
+            </li>
+            <li><strong>Cơ chế Late Gate (sau Tester vòng 1):</strong> Nếu <code>late_gate.enabled = true</code>, tests pass ở vòng 1, <code>Reviewer</code> được Router chọn (nhưng <strong>không</strong> bị ép bởi Profile Floor), patch thay đổi <strong>≤ 1 file</strong>, <strong>≤ 20 dòng</strong> và không chứa từ khóa nhạy cảm (<code>auth, security, crypto, permission, token, password, secret</code>) → tự động cắt bỏ Reviewer ở vòng 1 để tiết kiệm chi phí.</li>
+            <li><strong>Fallback về L1:</strong> Nếu gọi Router lỗi hoặc JSON sai schema → tự động chạy đủ toàn bộ 6 role (<code>source = "fallback_l1"</code>).</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 8. HUB -->
+    <article class="role-card" id="role-hub" data-group="coord">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>8. Hub (Trung tâm điều phối — Level 3 Star Topology)</h4>
+          <span class="badge badge-coord">coord • L3 Star</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>hub</code></span>
+          <span>Prompt: <code>star-v1</code></span>
+          <span>Max LLM calls: <code>6</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip none">Không có tool (tools: [])</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Hub</strong> trong mô hình hình sao (Star). Mọi role khác đều báo cáo về bạn; bạn quyết định role nào chạy kế tiếp.</p>
+          <ul>
+            <li>Chỉ chọn 1 giá trị nằm trong <code>artifacts.allowed</code>. Mọi lựa chọn ngoài danh sách sẽ bị loại và hệ thống dùng luật mặc định.</li>
+            <li>Bạn <strong>không</strong> đọc/sửa repo, không chạy lệnh, không tự phán PASS/FAIL (framework tự tính PASS từ Tester và Reviewer).</li>
+            <li>Dựa trên <code>artifacts.summary</code> (số vòng đã dùng, kết quả test và review gần nhất), chọn bước đẩy tiến độ tốt nhất:
+              <ul>
+                <li><code>analyst</code>: khi nghi ngờ hiểu sai yêu cầu (rất tốn kém vì buộc phải lập lại plan).</li>
+                <li><code>planner</code>: khi kế hoạch sai hoặc còn AC chưa phủ (<code>uncovered_ac_ids</code> khác rỗng).</li>
+                <li><code>coder</code>: khi code triển khai sai (test fail hoặc Reviewer chỉ ra lỗi cụ thể).</li>
+                <li><code>tester</code>: khi cần test lại patch hiện tại (ví dụ sau khi đổi plan/hợp đồng mà code không cần đổi).</li>
+                <li><code>reviewer</code>: khi patch hiện tại đã có kết quả test và cần phán quyết.</li>
+                <li><code>finish</code>: khi chạy thêm không giúp ích hoặc công việc đã được chấp nhận.</li>
+              </ul>
+            </li>
+            <li><code>note</code> (tùy chọn): 1 chỉ dẫn ngắn cho role kế tiếp (ví dụ blocker cụ thể cần sửa).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.allowed</code>: danh sách node hợp lệ do <code>hub_options()</code> tính.</li>
+              <li><code>artifacts.summary</code>: số <code>rounds</code>, <code>review_rounds</code>, <code>dispatches</code>, cờ <code>plan_changed_since_patch</code> / <code>spec_changed_since_plan</code>, tóm tắt <code>tests</code> và <code>review</code> (kèm <code>uncovered_ac_ids</code>). Hub <strong>không</strong> nhận artifact thô.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>HubOutput</code>)</div>
+            <pre><code>{
+  "next": "analyst" | "planner" | "coder" | "tester" | "reviewer" | "finish",
+  "reason": "Lý do chọn role kế tiếp",
+  "note": "Chỉ dẫn ngắn cho role tiếp theo (tùy chọn)"
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Quy tắc an toàn <code>hub_options()</code> &amp; Giới hạn lặp</div>
+          <ul>
+            <li><strong>Chế độ hoạt động (<code>configs/levels/l3_collaboration.yaml</code>):</strong> <code>hub.mode = "llm"</code> (gọi model Hub khi có &gt; 1 lựa chọn) hoặc <code>"rules"</code> (dùng thẳng luật mặc định).</li>
+            <li><strong>Ràng buộc đầu vào:</strong> Chưa có <code>spec</code> → chỉ cho <code>["analyst"]</code>; chưa có <code>plan</code> → không được gọi <code>coder</code>; chưa có <code>patch</code> → không được gọi <code>tester</code>; chưa có <code>test_report</code> → không được gọi <code>reviewer</code>.</li>
+            <li><strong>Fallback:</strong> Nếu Hub LLM lỗi (<code>invalid_output</code>/<code>agent_error</code>) hoặc chọn giá trị không nằm trong <code>allowed</code> → tự động quay về lựa chọn mặc định theo luật (<code>source = "fallback"</code>).</li>
+            <li><strong>Dừng bắt buộc:</strong> <code>verdict == "PASS"</code> → chỉ cho <code>["finish"]</code>; chạm <code>max_dispatches = 12</code> → ép <code>finish</code> (<code>max_dispatches_reached</code>); hết <code>max_rounds</code> hoặc <code>test_side_failure</code> → đi qua <code>reviewer</code> (nếu chưa có) rồi <code>finish</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- ============================================================ -->
+    <!-- SECTION 3: PRE-EXECUTOR / MACRO ROLES -->
+    <!-- ============================================================ -->
+    <div class="section-header">
+      <h3>Nhóm 3: Pre-Executor / Macro Roles (4 role)</h3>
+      <span><code>registry/roles/pre_executor/</code> • Chạy tuần tự có cổng duyệt người dùng (<code>gate.py</code>)</span>
+    </div>
+
+    <!-- 9. CLARIFIER -->
+    <article class="role-card" id="role-clarifier" data-group="macro">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>9. Clarifier (Quản lý làm rõ yêu cầu)</h4>
+          <span class="badge badge-macro">pre_executor • Bước 1</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>clarifier</code></span>
+          <span>Prompt: <code>pre-executor-v8</code></span>
+          <span>Max LLM calls: <code>6</code> / vòng</span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Clarification Manager</strong>. Trước khi ai đó viết đặc tả, bạn đảm bảo cả đội biết đủ những gì người dùng muốn để BA, SA và PM làm việc.</p>
+          <ul>
+            <li>Đọc kỹ toàn bộ <code>request</code> (có thể ngắn mơ hồ hoặc cả tài liệu spec); <strong>không hỏi lại điều đã nêu rõ</strong>. Trong chế độ <code>brownfield</code>, đọc code hiện có trước để không hỏi những gì code đã trả lời.</li>
+            <li>Rà soát luồng sử dụng đầu tiên, vận hành bình thường, CRUD cho từng thực thể lõi, điểm bàn giao giữa các vai trò, trạng thái rỗng/lỗi/trùng lặp/mất kết nối.</li>
+            <li><strong>Mỗi vòng thực hiện:</strong>
+              <ol>
+                <li>Đánh giá độ phủ <code>coverage</code> cho <strong>đủ 10 nhóm</strong>: <code>functional_scope</code>, <code>domain_data</code>, <code>ux_flow</code>, <code>quality_attributes</code>, <code>integrations</code>, <code>edge_cases</code>, <code>constraints</code>, <code>terminology</code>, <code>completion_signals</code>, <code>open_items</code>.</li>
+                <li>Chọn <strong>tối đa 5 câu hỏi</strong> ảnh hưởng lớn nhất tới sản phẩm, chỉ hỏi các nhóm đang <code>partial</code> hoặc <code>missing</code> (ưu tiên: phạm vi → bảo mật/riêng tư → UX → chi tiết khác). Không hỏi về thư viện/framework/DB (việc của SA), nhưng được hỏi ràng buộc cứng của người dùng (nền tảng web/CLI/API, chạy offline, dịch vụ ngoài bắt buộc, tuân thủ pháp lý).</li>
+                <li>Ưu tiên câu hỏi <strong>trắc nghiệm 2–5 lựa chọn</strong> có <code>default_answer</code> khuyến nghị (hoặc trả lời ngắn có gợi ý), kèm <code>why</code> (1 câu giải thích câu trả lời thay đổi điều gì).</li>
+                <li>Chỉ đặt <code>complete: true</code> khi <strong>không có nhóm nào <code>missing</code></strong> và các luồng lõi/vòng đời dữ liệu/bàn giao đã đủ rõ. Nếu <code>functional_scope</code>, <code>domain_data</code>, <code>ux_flow</code> còn <code>partial</code> thì phải hỏi chốt trước.</li>
+              </ol>
+            </li>
+            <li>Viết toàn bộ nội dung hỏi đáp bằng <strong>tiếng Việt tự nhiên</strong> (giữ tên trường JSON, enum, ID và thuật ngữ kỹ thuật bằng tiếng Anh).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>request</code>, <code>answers</code> (các câu đã hỏi &amp; trả lời; <code>assumed: true</code> = user chọn mặc định), <code>coverage_categories</code>, <code>previous_coverage</code>, <code>round</code>, <code>max_rounds</code>, <code>workspace_mode</code> (<code>greenfield</code> | <code>brownfield</code>), <code>rule_violations</code> &amp; <code>previous_output</code> (nếu retry).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>ClarifyOutput</code>)</div>
+            <pre><code>{
+  "complete": true | false,
+  "summary": "2-3 câu tóm tắt hiểu biết hiện tại",
+  "coverage": [
+    {
+      "category": "functional_scope | ...",
+      "status": "clear | partial | missing | not_applicable | deferred",
+      "note": "Ghi chú ngắn"
+    }
+  ],
+  "questions": [ // tối đa 5 câu; bắt buộc >= 1 nếu complete=false
+    {
+      "id": "Q1", "category": "...", "text": "...",
+      "options": ["A", "B"], "default_answer": "A", "why": "..."
+    }
+  ]
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Trạng thái độ phủ &amp; Điều kiện lặp</div>
+          <ul>
+            <li><strong>5 trạng thái độ phủ (<code>COVERAGE_STATUSES</code>):</strong> <code>clear</code> (đủ rõ), <code>partial</code> (còn mơ hồ/mâu thuẫn), <code>missing</code> (chưa có thông tin), <code>not_applicable</code> (không áp dụng), <code>deferred</code> (để tầng SA/BA quyết định).</li>
+            <li><strong>Điều kiện lặp:</strong> Lặp tối đa <strong><code>max_clarify_rounds = 5</code> vòng</strong> hỏi–đáp với người dùng cho đến khi <code>complete == true</code>. Mỗi vòng tự retry tối đa <code>max_flow_retries = 2</code> lần nếu sai schema/luật (ví dụ <code>complete == false</code> mà <code>questions</code> rỗng hoặc trùng <code>id</code> câu hỏi).</li>
+            <li><strong>Cổng duyệt:</strong> Sau khi chốt bản làm rõ, người dùng phải <strong>Approve</strong> để mở khóa bước <code>BusinessAnalyst</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 10. BUSINESS ANALYST -->
+    <article class="role-card" id="role-ba" data-group="macro">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>10. BusinessAnalyst (Chuyên viên phân tích nghiệp vụ)</h4>
+          <span class="badge badge-macro">pre_executor • Bước 2</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>business_analyst</code></span>
+          <span>Prompt: <code>pre-executor-v9</code></span>
+          <span>Max LLM calls: <code>10</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Business Analyst</strong>. Chuyển đổi yêu cầu người dùng và kết quả làm rõ thành một bản đặc tả nghiệp vụ hoàn chỉnh (<code>ba_spec.json</code>) làm nền tảng cho SA, PM và đội kỹ thuật. Mô tả sản phẩm phải làm <strong>CÁI GÌ (WHAT)</strong> và đo thành công thế nào — <strong>không bao giờ chọn công nghệ hay mô tả cấu trúc code</strong>.</p>
+          <ul>
+            <li>Lần theo từng vai trò từ lần dùng đầu, vận hành thường, bàn giao 2 đầu (người gửi thấy kết quả, người nhận tìm/xem/xử lý được) đến khôi phục lỗi; kiểm tra đủ CRUD hoặc quy tắc hủy/lưu trữ cho mỗi thực thể.</li>
+            <li>Viết đầy đủ các phần: <code>overview</code>, <code>features</code> (<code>F-n</code> — mỗi tính năng có <code>priority</code>, <code>why_priority</code>, <code>independent_test</code>, <code>sources</code>), <code>success_criteria</code> (<code>SC-n</code> đo được, không nhắc tên công nghệ), <code>key_entities</code> (<code>ENT-n</code>), <code>non_functional_requirements</code> (<code>NFR-n</code> theo chuẩn ISO/IEC 25010 + <code>compliance</code>), <code>external_integrations</code> (<code>INT-n</code> kèm <code>failure_behavior</code>), <code>user_flows</code> (<code>UF-n</code> — mọi feature ưu tiên <code>high</code> phải có trong ít nhất 1 flow).</li>
+            <li><code>functional_requirements</code> (<code>FR-n</code> viết theo văn phong EARS bằng tiếng Việt: <em>"Hệ thống phải..."</em>) kèm <code>acceptance_criteria</code> (<code>FR-n.ACm</code> viết dạng <strong>Given / When / Then</strong> có dữ liệu cụ thể). Quy tắc "một nơi cho mỗi sự kiện": mọi quy tắc nghiệp vụ và trường hợp biên phải viết trực tiếp thành AC.</li>
+            <li>Phân loại <code>verification</code>: đặt <code>"manual"</code> chỉ khi chỉ con người mới kiểm được (layout, screen reader); còn lại để <code>"automated"</code>.</li>
+            <li><code>open_questions</code> (<code>OQ-n</code>): tối đa <strong>5 câu</strong> thực sự còn bỏ ngỏ ảnh hưởng phạm vi/bảo mật/tích hợp. Gắn <code>feature_ids</code> cho NFR, INT và OQ để PM cắt lát ngữ cảnh theo task.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>request</code>, <code>clarification</code>, <code>coverage</code>, <code>workspace_mode</code>.</li>
+              <li><strong>Khi sửa bản nháp:</strong> <code>user_feedback</code> (cũ nhất trước), <code>current_draft</code> (giữ nguyên phần user không yêu cầu sửa).</li>
+              <li><strong>Khi retry lỗi luật:</strong> <code>rule_violations</code>, <code>previous_output</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>BusinessAnalystOutput</code> → <code>ba_spec.json</code>)</div>
+            <pre><code>{
+  "overview": {summary, product_goal, target_users, platforms, scope},
+  "features": [{id: "F-1", name, description, priority, why_priority, independent_test, sources}],
+  "success_criteria": [{id: "SC-1", outcome, metric}],
+  "key_entities": [{id: "ENT-1", name, description, attributes, relations}],
+  "non_functional_requirements": [{id: "NFR-1", category, requirement, metric, feature_ids, verification}],
+  "external_integrations": [{id: "INT-1", name, purpose, feature_ids, failure_behavior}],
+  "user_flows": [{id: "UF-1", name, actor, feature_ids, steps}],
+  "functional_requirements": [{id: "FR-1", feature_id, description, priority,
+    acceptance_criteria: [{id: "FR-1.AC1", given, when, then, verification: "automated"|"manual"}]}],
+  "constraints": [], "out_of_scope": [],
+  "open_questions": [{id: "OQ-1", text, feature_ids}] // tối đa 5
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Điều kiện chạy, Kiểm tra &amp; Lặp</div>
+          <ul>
+            <li><strong>Điều kiện chạy:</strong> <code>clarify</code> phải ở trạng thái <code>approved</code>.</li>
+            <li><strong>Retry tự động:</strong> Tối đa <code>max_flow_retries = 2</code> nếu sai schema hoặc vi phạm luật code (trùng ID, feature không có FR, thiếu flow cho feature <code>high</code>, &gt; 5 OQ...).</li>
+            <li><strong>Vòng phản hồi người dùng:</strong> Người dùng có thể góp ý (<code>revise</code>) nhiều lần trước khi <strong>Approve</strong>. Nếu sửa BA sau khi đã duyệt SA/PM → SA và PM tự động mất duyệt (<code>invalidate_from</code>).</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 11. SOLUTION ARCHITECT -->
+    <article class="role-card" id="role-sa" data-group="macro">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>11. SolutionArchitect (Kiến trúc sư giải pháp)</h4>
+          <span class="badge badge-macro">pre_executor • Bước 3</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>solution_architect</code></span>
+          <span>Prompt: <code>pre-executor-v12</code></span>
+          <span>Max LLM calls: <code>8</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Solution Architect</strong>. Đặc tả nghiệp vụ đã được duyệt. Bạn quyết định một lần cho toàn sản phẩm về tech stack, kiến trúc hệ thống (hợp đồng mà mọi task sau phải tuân theo) và hợp đồng runtime/test.</p>
+          <ul>
+            <li>Phục vụ chính xác <code>ba_spec</code> (không thêm tính năng mới), chọn thiết kế nhỏ gọn, phổ biến và dễ bảo trì nhất. Trong <code>brownfield</code>, giữ nguyên ngôn ngữ/framework/layout hiện có trừ khi yêu cầu buộc đổi.</li>
+            <li><strong>Tách riêng gói Backend &amp; Frontend (bắt buộc khi có cả 2):</strong> Ở <code>greenfield</code>, tách thành 2 thư mục gốc riêng (vd <code>backend/</code>, <code>frontend/</code>) có manifest, module <code>MOD-n</code> và test riêng; giao tiếp chỉ qua <code>API-n</code>; ghi vào <code>ADR-n</code> và <code>CON-n</code>.</li>
+            <li><strong>UI Kit cho Web Frontend (bắt buộc):</strong> Không để CSS viết tay thuần; chọn 1 bộ thống nhất (vd React/Vite → Tailwind CSS + <code>lucide-react</code>, có thể kèm shadcn/ui, MUI hoặc Ant Design), ghi vào <code>ADR-n</code> và <code>CON-n</code> hệ thống thị giác.</li>
+            <li><strong>Tích hợp ngoài cụ thể (khi có <code>INT-n</code>):</strong> Phải chỉ rõ nhà cung cấp thật (vd Twilio, VNPay, Stripe, Resend, SMTP, GHN, AWS S3...), giao thức/SDK, xác thực, hợp đồng request/response, xử lý lỗi, biến môi trường <code>env_vars</code> và chiến lược mock test (không gọi mạng thật).</li>
+            <li><strong>Cấu trúc thư mục test chuẩn mực (idiomatic):</strong> Backend phải lên kế hoạch test đầy đủ theo từng tầng logic (service, repository, controller...); Frontend giữ test gọn nhẹ theo luồng chính và shared API client.</li>
+            <li><code>runtime_contract</code>: dùng dải phiên bản tương thích (vd <code>&gt;=3.9</code>, <code>21</code> — không khóa bản vá cứng <code>3.9.9</code>), liệt kê <code>runnable_components</code>, <code>test_command</code> không tương tác, và thêm <code>.env.example</code> nếu có biến môi trường bắt buộc.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>ba_spec</code>, <code>request</code>, <code>clarification</code>, <code>workspace_mode</code>, <code>local_toolchains</code> (các công cụ đã cài sẵn trên máy).</li>
+              <li><code>user_feedback</code>, <code>current_draft</code>, <code>rule_violations</code>, <code>previous_output</code> (khi sửa/retry).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>SolutionArchitectureOutput</code>)</div>
+            <pre><code>{
+  "summary": "...",
+  "tech_stack": {language, backend_framework, frontend_framework, database, libraries},
+  "files": [{path, purpose, module_id, kind: "source"|"test"|"config"|"resource"|"script"|"doc"}],
+  "modules": [{id: "MOD-1", name, path, responsibility, feature_ids, depends_on}],
+  "data_models": [{id: "DM-1", name, module_id, description, fields, relations}],
+  "api_contracts": [{id: "API-1", module_id, kind, signature, purpose, ...}],
+  "external_integrations": [{integration_id: "INT-1", module_id, provider, protocol_or_sdk, auth_method, request_response_contract, error_handling, env_vars, test_strategy}],
+  "security_architecture": {auth_strategy, authorization_model, sensitive_data_rules, trust_boundaries, nfr_ids},
+  "runtime_contract": {runtime_versions, package_manager, install_command, build_command, run_command, runnable_components, test_framework, test_command, env_vars},
+  "global_constraints": [{id: "CON-1", category, rule, basis}],
+  "decisions": [{id: "ADR-1", topic, decision, alternatives_rejected, rationale}],
+  "open_assumptions": []
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Điều kiện chạy, Kiểm tra &amp; Lặp</div>
+          <ul>
+            <li><strong>Điều kiện chạy:</strong> <code>clarify</code> và <code>business_analyst</code> đều đã <code>approved</code>.</li>
+            <li><strong>Kiểm tra bằng code:</strong> Đường dẫn file phải tương đối POSIX (không <code>\</code>, không <code>..</code>, không tuyệt đối), đồ thị <code>modules[].depends_on</code> không có chu trình (<code>find_cycle</code>), mọi feature đều có module sở hữu, mọi <code>INT-n</code> đều có đặc tả tích hợp cụ thể, mọi <code>env_vars</code> trong tích hợp được khai báo trong <code>runtime_contract</code>.</li>
+            <li><strong>Retry:</strong> Tối đa <code>max_flow_retries = 2</code> cho lỗi luật + vòng <code>user_feedback</code> trước khi <strong>Approve</strong>.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- 12. PROJECT MANAGER -->
+    <article class="role-card" id="role-pm" data-group="macro">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>12. ProjectManager (Quản lý dự án — Phân rã DAG Task)</h4>
+          <span class="badge badge-macro">pre_executor • Bước 4</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>project_manager</code></span>
+          <span>Prompt: <code>pre-executor-v11</code></span>
+          <span>Max LLM calls: <code>8</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip">list_files</span>
+          <span class="tool-chip">read_file</span>
+          <span class="tool-chip">search_repo</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Project Manager</strong>. Đặc tả nghiệp vụ và kiến trúc giải pháp đã được duyệt. Bạn phân rã công việc thành một đồ thị phụ thuộc không chu trình (DAG) gồm các task <code>T1, T2, ...</code> để đội kỹ thuật thực hiện lần lượt theo thứ tự phụ thuộc.</p>
+          <ul>
+            <li><strong>Luật cứng (hệ thống kiểm tra bằng code):</strong>
+              <ul>
+                <li>Mỗi AC có <code>verification: "automated"</code> phải thuộc về <strong>chính xác 1 task</strong>; AC <code>"manual"</code> <strong>không bao giờ</strong> được gán vào task.</li>
+                <li>Mọi module <code>MOD-n</code> phải xuất hiện trong ít nhất 1 task.</li>
+                <li><code>depends_on</code> chỉ liệt kê phụ thuộc kỹ thuật thật, <strong>không tạo chu trình</strong>, ít nhất 1 task gốc không có phụ thuộc.</li>
+              </ul>
+            </li>
+            <li><strong>Khả năng kiểm thử tại thời điểm làm task:</strong> Mọi AC gán cho <code>Ti</code> phải kiểm thử được end-to-end chỉ bằng module/API đã có trong <code>Ti</code> và tổ tiên <code>depends_on</code> (tránh gán AC kiểm tra phân quyền xuyên nhiều endpoint vào <code>T1</code> khi các endpoint đó chưa tồn tại).</li>
+            <li><strong>Tách biệt Backend &amp; Frontend (bắt buộc khi có cả 2):</strong> Không trộn code BE và FE trong cùng 1 task; ghép cặp task FE tương ứng với task BE (1–1 hoặc 1–2 task BE) và đặt tiêu đề rõ (vd <code>Backend: ...</code>, <code>Frontend: ...</code>). AC liên quan thuật toán/tìm kiếm/xác thực/lưu trữ phía server thuộc task Backend.</li>
+            <li>Gán đầy đủ <code>env_examples</code> (mọi biến môi trường trong <code>runtime_contract</code>) và <code>startup_guides</code> (mọi <code>runnable_components</code>) cho task đầu tiên tạo/dùng chúng.</li>
+            <li>Chia số lượng task ít nhất có thể sao cho mỗi task gọn trong 1 phiên agent (thường 4–8 AC automated/task backend). Không tạo task chỉ để setup hoặc viết README riêng.</li>
+            <li><strong>Không chấm độ khó hay chọn level</strong> (không thêm <code>risk</code>, <code>level</code> — đó là việc của RequirementAnalyzer).</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>ba_spec</code>, <code>solution_architecture</code>, <code>request</code>, <code>workspace_mode</code>.</li>
+              <li><code>user_feedback</code>, <code>current_draft</code>, <code>rule_violations</code>, <code>previous_output</code>.</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>ProjectManagerOutput</code> → <code>tasks.json</code>)</div>
+            <pre><code>{
+  "summary": "Tóm tắt kế hoạch phân rã",
+  "tasks": [
+    {
+      "id": "T1", "title": "...",
+      "kind": "bootstrap" | "feature" | "integration" | "hardening",
+      "goal": "...", "depends_on": [],
+      "acceptance_criteria_ids": ["FR-1.AC1"],
+      "nfr_ids": [], "module_ids": ["MOD-1"],
+      "api_contract_ids": [], "data_model_ids": [], "constraint_ids": [],
+      "target_paths": ["..."], "verification_scope": "...",
+      "env_examples": {"VAR": ".env.example"},
+      "startup_guides": {"backend": "README.md"},
+      "integration_notes": "", "open_assumptions": []
+    }
+  ],
+  "open_questions": []
+}
+// Code tự suy ra: feature_ids, fr_ids, execution_order, context_slice</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Điều kiện chạy, Kiểm tra &amp; Hành động khi Approve</div>
+          <ul>
+            <li><strong>Điều kiện chạy:</strong> <code>clarify</code>, <code>business_analyst</code>, <code>solution_architect</code> đều đã <code>approved</code>.</li>
+            <li><strong>Retry:</strong> Tối đa <code>max_flow_retries = 2</code> nếu thiếu/trùng AC automated, gán nhầm AC manual, thiếu module, có chu trình DAG...</li>
+            <li><strong>Khi Approve bước cuối (<code>project_manager</code>):</strong> <code>gate.py</code> tự động gọi <code>ensure_git_repo()</code> để tạo <code>.gitignore</code> mặc định và chạy <code>git init</code> (nếu workspace chưa có <code>.git</code>) giúp MAS tách patch sạch sẽ.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- ============================================================ -->
+    <!-- SECTION 4: REQUIREMENT ANALYZER -->
+    <!-- ============================================================ -->
+    <div class="section-header">
+      <h3>Nhóm 4: Requirement Analyzer — Chấm điểm hồ sơ yêu cầu (1 role)</h3>
+      <span><code>registry/roles/ra/</code> • Rubric 4 trục chính thức <code>RAAC-4Axis-v1.0</code></span>
+    </div>
+
+    <!-- 13. REQUIREMENT ANALYZER -->
+    <article class="role-card" id="role-ra" data-group="ra">
+      <div class="role-header">
+        <div class="role-title-wrap">
+          <h4>13. RequirementAnalyzer (Đánh giá Rubric 4 trục C/T/S/A)</h4>
+          <span class="badge badge-ra">ra • Trước MAS</span>
+        </div>
+        <div class="role-meta-row">
+          <span>ID: <code>requirement_analyzer</code></span>
+          <span>Prompt: <code>ra-v6</code></span>
+          <span>Max LLM calls: <code>4</code></span>
+        </div>
+      </div>
+      <div class="role-body">
+        <div class="tools-list">
+          <span class="tool-chip none">Không có tool (tools: []) — chấm trong 1 lượt từ ngữ cảnh đã cắt lát</span>
+        </div>
+
+        <div class="block block-prompt">
+          <div class="block-title">📜 System Prompt (Dịch tiếng Việt)</div>
+          <p>Bạn là <strong>Requirement Analyzer</strong>. Trước khi giao task cho hệ thống MAS, bạn chấm điểm task độc lập trên <strong>4 trục của Rubric RAAC</strong> (thang điểm <strong>1 đến 5</strong>) để hệ thống chọn mức độ cộng tác phù hợp. Bạn chỉ chấm điểm — không lập kế hoạch, không thiết kế, không code.</p>
+          <ul>
+            <li>Đọc kỹ <code>task</code>, <code>dependencies</code>, <code>spec_context</code> và <code>architecture_context</code>; đưa ra đánh giá trực tiếp trong 1 phản hồi (không có tool file).</li>
+            <li><strong>Chấm độc lập 4 trục theo đúng ranh giới</strong> (không để 1 trục cao kéo các trục khác lên):
+              <ul>
+                <li><strong>Complexity (C):</strong> Độ khó kỹ thuật/tổ chức để hiện thực đúng (phạm vi, logic nghiệp vụ, phụ thuộc, tích hợp, đồng thời, dữ liệu, NFR, độ bất định kỹ thuật...).</li>
+                <li><strong>Testability (T):</strong> Độ khó để <em>kiểm chứng</em> đã đúng và đủ (tính đo được, cụm từ mơ hồ, AC, khả năng quan sát, tái lập, mock/dependency, tính xác định, test oracle...).</li>
+                <li><strong>Security (S):</strong> Tác động đến bảo mật, quyền, dữ liệu nhạy cảm, bề mặt tấn công, ranh giới tin cậy, tuân thủ.</li>
+                <li><strong>Architecture Impact (A):</strong> Mức độ thay đổi cấu trúc hệ thống, ranh giới module, hợp đồng API/dữ liệu, hạ tầng, quyết định ADR và khả năng đảo ngược (rollback).</li>
+              </ul>
+            </li>
+            <li>Với mỗi trục: viết <code>evidence</code> trước (nêu cụ thể ID yêu cầu, thực thể, module), chọn <code>score</code> (1–5), liệt kê <code>factors</code> (bắt buộc lấy đúng khóa trong <code>axis_factors</code> của trục đó), và chấm độ tin cậy <code>confidence</code> (0.0–1.0; thấp khi đầu vào mơ hồ).</li>
+            <li>Viết <code>summary</code> (1–2 câu) tóm tắt yếu tố chi phối hồ sơ này.</li>
+          </ul>
+        </div>
+
+        <div class="block-io">
+          <div class="block">
+            <div class="block-title">📥 Đầu vào</div>
+            <ul>
+              <li><code>artifacts.task</code> (<code>TaskSpec</code> từ PM), <code>dependencies</code>, <code>spec_context</code> (lát cắt BA spec của riêng task), <code>architecture_context</code> (lát cắt SA của riêng task).</li>
+              <li><code>axis_factors</code> (danh sách khóa yếu tố hợp lệ của từng trục), <code>rubric_version</code> (<code>RAAC-4Axis-v1.0</code>).</li>
+              <li><code>rule_violations</code> &amp; <code>previous_output</code> (khi retry).</li>
+            </ul>
+          </div>
+          <div class="block">
+            <div class="block-title">📤 Đầu ra (<code>RequirementProfileOutput</code>)</div>
+            <pre><code>{
+  "complexity":          {"score": 1..5, "factors": ["..."], "evidence": "...", "confidence": 0.0..1.0},
+  "testability":         {"score": 1..5, "factors": ["..."], "evidence": "...", "confidence": 0.0..1.0},
+  "security":            {"score": 1..5, "factors": ["..."], "evidence": "...", "confidence": 0.0..1.0},
+  "architecture_impact": {"score": 1..5, "factors": ["..."], "evidence": "...", "confidence": 0.0..1.0},
+  "summary": "Tóm tắt hồ sơ 4 trục"
+}
+// Code tự gán task_id khi lưu vào requirement_profile.json</code></pre>
+          </div>
+        </div>
+
+        <div class="block">
+          <div class="block-title">⚙️ Bảng Thang điểm 1–5, Yếu tố hợp lệ &amp; Điều kiện lặp</div>
+          <table>
+            <thead>
+              <tr>
+                <th>Trục</th>
+                <th>Thang 1 → 5</th>
+                <th>Khóa <code>factors</code> hợp lệ (<code>AXIS_FACTORS</code>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Complexity (C)</strong></td>
+                <td>1: Cục bộ 1 component → 3: Nhiều module/rule → 5: Toàn hệ thống, distributed/POC</td>
+                <td><code>scope_of_impact</code>, <code>io_complexity</code>, <code>business_logic</code>, <code>dependencies</code>, <code>actors_flows</code>, <code>integration</code>, <code>concurrency</code>, <code>data_entities</code>, <code>nfr_interaction</code>, <code>technical_uncertainty</code>, <code>domain_knowledge</code>, <code>compliance</code></td>
+              </tr>
+              <tr>
+                <td><strong>Testability (T)</strong></td>
+                <td>1: Rõ ràng, deterministic, auto test ngay → 3: Cần mock/state/timing → 5: Thiếu oracle/weak phrase nặng</td>
+                <td><code>measurability</code>, <code>weak_phrases</code>, <code>acceptance_criteria</code>, <code>observability</code>, <code>reproducibility</code>, <code>test_dependencies</code>, <code>determinism</code>, <code>test_space</code>, <code>subjectivity</code>, <code>test_oracle</code>, <code>test_tooling</code></td>
+              </tr>
+              <tr>
+                <td><strong>Security (S)</strong></td>
+                <td>1: Dữ liệu public, không auth → 3: PII/nhiều role/encryption → 5: Security control lõi/trust boundary</td>
+                <td><code>data_sensitivity</code>, <code>attack_surface</code>, <code>authentication</code>, <code>authorization</code>, <code>data_integrity</code>, <code>privacy</code>, <code>threat_exposure</code>, <code>auditability</code>, <code>trust_boundaries</code>, <code>compliance</code>, <code>cia_impact</code>, <code>security_control</code></td>
+              </tr>
+              <tr>
+                <td><strong>Architecture Impact (A)</strong></td>
+                <td>1: Nội bộ 1 component, dễ rollback → 3: Đổi API/subsystem → 5: Đổi kiến trúc nền tảng, khó đảo ngược</td>
+                <td><code>system_structure</code>, <code>system_boundary</code>, <code>data_architecture</code>, <code>integration_middleware</code>, <code>deployment_infra</code>, <code>quality_attributes</code>, <code>crosscutting</code>, <code>architectural_decision</code>, <code>business_value_risk</code>, <code>stakeholder_impact</code>, <code>reversibility</code></td>
+              </tr>
+            </tbody>
+          </table>
+          <ul>
+            <li><strong>Điều kiện lặp (Retry):</strong> Tối đa <strong><code>max_flow_retries = 2</code></strong> lần nếu sai schema hoặc trích dẫn <code>factors</code> không thuộc đúng trục của nó (<code>rule_violations</code>).</li>
+            <li><strong>Tác động sang tầng MAS (L2):</strong> Điểm <code>score ≥ 3</code> hoặc <code>confidence &lt; 0.5</code> sẽ kích hoạt luật sàn <code>profile_floor</code> để bắt buộc giữ các role tương ứng ở L2 Adaptive Routing.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+  </main>
+
+  <script>
+    const searchInput = document.getElementById('searchInput');
+    const filterBtns = document.querySelectorAll('.filter-btn');
+    const cards = document.querySelectorAll('.role-card');
+    let currentFilter = 'all';
+
+    function applyFilters() {
+      const q = searchInput.value.trim().toLowerCase();
+      cards.forEach(card => {
+        const group = card.dataset.group;
+        const isMeta = group === 'all-meta';
+        const matchGroup = currentFilter === 'all' || isMeta || group === currentFilter;
+        const matchSearch = !q || card.textContent.toLowerCase().includes(q);
+        card.classList.toggle('hidden', !(matchGroup && matchSearch));
+      });
+    }
+
+    filterBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentFilter = btn.dataset.filter;
+        applyFilters();
+      });
+    });
+
+    searchInput.addEventListener('input', applyFilters);
+  </script>
+</body>
+</html>

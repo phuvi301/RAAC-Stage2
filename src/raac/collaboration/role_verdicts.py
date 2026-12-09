@@ -106,6 +106,37 @@ def error_kind(exc: BaseException) -> str:
     return type(exc).__name__
 
 
+def _apply_stdout_counts(exit_status: str, counts: Any) -> tuple[str, int, int, int, str]:
+    """Merge the exit-code fact with the counts the Tester read from raw stdout (no parsed report).
+
+    The exit code is authoritative for failure: a non-zero exit always fails, whatever the Tester counted.
+    A zero exit passes only when the Tester saw executed, non-skipped tests and no failures in the output.
+    """
+    if hasattr(counts, "model_dump"):
+        counts = counts.model_dump()
+    data = counts if isinstance(counts, Mapping) else {}
+    seen = data.get("tests_run")
+    run = seen if isinstance(seen, int) and seen >= 0 else None
+    bad = data.get("failed") if isinstance(data.get("failed"), int) and data.get("failed") >= 0 else 0
+    skip = data.get("skipped") if isinstance(data.get("skipped"), int) and data.get("skipped") >= 0 else 0
+    if exit_status == "failed":
+        failed = max(1, bad)
+        tests_run = max(run or 0, failed)
+        skipped = min(skip, tests_run - failed)
+        return "failed", tests_run, failed, skipped, "Test command exited non-zero (no parsed report)."
+    if run is None:
+        return ("error", 0, 0, 0, "Test command exited 0 but no report was parsed and the Tester reported no "
+                "stdout_counts, so no executed test is evidenced.")
+    if bad:
+        failed = min(bad, run) or 1
+        tests_run = max(run, failed)
+        return ("failed", tests_run, failed, min(skip, tests_run - failed),
+                "Test command exited 0 but the Tester read failing tests in its output.")
+    if run - min(skip, run) <= 0:
+        return "error", 0, 0, 0, "Test command exited 0 but the Tester read no executed tests in its output."
+    return "passed", run, 0, min(skip, run), f"Exit code 0; Tester read {run} test(s) from stdout (no parsed report)."
+
+
 def build_test_report(
     output: Mapping[str, Any], runtime: Mapping[str, Any] | None, patch_hash: str
 ) -> TestReport:
@@ -114,7 +145,7 @@ def build_test_report(
         raise TypeError("Tester output must be a JSON mapping")
     wire = {
         key: output[key]
-        for key in ("covered_ac_ids", "failure_scope", "notes")
+        for key in ("covered_ac_ids", "failure_scope", "notes", "stdout_counts")
         if key in output
     }
     rt = dict(runtime or {})
@@ -127,6 +158,11 @@ def build_test_report(
     expected_failures = int(rt.get("expected_failures", 0))
     test_cases = list(rt.get("test_cases") or [])
     generated_tests = list(rt.get("generated_tests") or [])
+    if rt.get("report_mode") == "raw_stdout" and status in {"passed", "failed"}:
+        status, tests_run, failed, skipped, note = _apply_stdout_counts(status, output.get("stdout_counts"))
+        expected_failures = 0
+        rt["summary"] = note + "\n" + str(rt.get("summary") or "")
+        rt["results"] = None  # the observed placeholder carried the exit-code status; rebuild it below
     raw_results = rt.get("results") or (
         [
             {

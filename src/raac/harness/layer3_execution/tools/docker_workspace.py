@@ -355,7 +355,7 @@ class DockerWorkspaceTools(WorkspaceTools):
 
     async def run_tests(self, **kwargs):
         # The JUnit report run_tests writes for itself is a tool artifact, not a source edit, and is never exported.
-        spec = kwargs if kwargs.get("command") is not None else (self.contract_test_spec or self.test_spec or {})
+        spec = kwargs if kwargs.get("command") is not None else (self.default_test_spec() or {})
         if spec.get("report_path"):
             name = posixpath.normpath(posixpath.join(spec.get("cwd") or ".", spec["report_path"]))
             if not name.startswith("..") and name not in self.baseline_files and name not in self.coder_paths:

@@ -10,7 +10,7 @@ Luật (bằng code, chỉ cấu trúc): id duy nhất; đường dẫn tương 
 module có file; module chỉ phụ thuộc module có thật, không vòng; mọi F-n có module phụ trách; data model/API trỏ module
 có thật, API trỏ FR-n có thật; mọi INT-n trong ba_spec có đặc tả nhà cung cấp/giao thức cụ thể trong
 external_integrations (không dùng placeholder, trỏ module và env_vars có thật); `basis` của CON là ADR-n/NFR-n có thật
-hoặc "request"; NFR security được nêu trong security_architecture; env_vars và đặc tả tích hợp không chứa giá trị trông
+hoặc "request"; CON không cấp sẵn từ 2 số phiên bản migration trở lên (chỉ nêu quy tắc đánh số); NFR security được nêu trong security_architecture; env_vars và đặc tả tích hợp không chứa giá trị trông
 như secret thật.
 """
 
@@ -31,6 +31,9 @@ OUTPUT_FILE = "solution_architecture.json"
 SECRET_LIKE = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|github_pat_\w{8,}|AIza[0-9A-Za-z_-]{8,}"
                          r"|AKIA[0-9A-Z]{12,}|xox[abprs]-[\w-]{8,})")
 EXACT_PATCH_VERSION = re.compile(r"^\d+\.\d+\.\d+(?:\.\d+)?$")
+# Số phiên bản migration cụ thể (V1, V9, V2_1...) trong một CON-n: số thứ tự chỉ là dự kiến lúc lập kế hoạch và sẽ
+# lệch khi các task chạy, nên ràng buộc chỉ được nêu quy tắc đánh số (vd. V{n} kế tiếp), không cấp sẵn từng số.
+MIGRATION_VERSION_TOKEN = re.compile(r"(?<![\w{])V\d+(?:_\d+)*(?![\w}])")
 PLACEHOLDER_PROVIDER = re.compile(
     r"^(tbd|todo|n/?a|none|unknown|chưa chọn|chưa xác định|tùy chọn|bất kỳ|generic|external service|"
     r"third[- ]party(?: service| provider)?|dịch vụ bên ngoài|nhà cung cấp bên ngoài)$",
@@ -146,6 +149,12 @@ def check_against(ba_spec: dict, mode: str = "greenfield"):
             if constraint.basis not in decisions | nfrs | {"request"}:
                 problems.append(f"constraint {constraint.id} has basis {constraint.basis!r}: point it to an ADR-n, "
                                 "an NFR-n or \"request\"; do not restate functional requirements as constraints")
+            versions = set(MIGRATION_VERSION_TOKEN.findall(constraint.rule))
+            if len(versions) >= 2:
+                problems.append(f"constraint {constraint.id} pre-assigns migration version numbers "
+                                f"{sorted(versions)}: numbering drifts as tasks run, so state only the rule "
+                                "(for example: each change adds a new V{n}__description.sql with the next free n "
+                                "and never edits an existing migration)")
 
         architecture = output.security_architecture
         missing = [nid for nid in architecture.nfr_ids if nid not in nfrs]

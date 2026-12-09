@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.2"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.5"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -186,11 +186,11 @@ FORBIDDEN_WORD_TOKENS = ("stop", "category")
 def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
     expected_versions = {
-        "analyst": "chain-v11",
-        "planner": "chain-v10",
-        "coder": "chain-v18",
-        "tester": "chain-v15",
-        "reviewer": "chain-v10",
+        "analyst": "chain-v12",
+        "planner": "chain-v11",
+        "coder": "chain-v20",
+        "tester": "chain-v17",
+        "reviewer": "chain-v12",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     read_only_tools = {"list_files", "read_file", "search_repo"}
@@ -227,7 +227,7 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     assert "failure_scope" in registry.prompts["tester"]
     for role_id in ("coder", "tester"):  # L2 may route without a Planner
         assert "When `artifacts.plan` is absent" in registry.prompts[role_id], role_id
-    assert registry.get_role("router").prompt_version == "l2-router-v2"
+    assert registry.get_role("router").prompt_version == "l2-router-v3"
     assert "required_by_profile" in registry.prompts["router"]
     assert "Security Reviewer" in registry.prompts["router"]
     assert "run_tests" in registry.prompts["tester"]
@@ -254,7 +254,7 @@ def test_compacted_coder_tool_declarations_fit_footprint_budget():
 
 def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     registry = load_registry(REAL_REGISTRY)
-    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v12"
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v13"
     assert registry.get_role("project_manager").prompt_version == "pre-executor-v11"
 
     sa_prompt = " ".join(registry.prompts["solution_architect"].split())

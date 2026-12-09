@@ -20,7 +20,7 @@ must be activated to solve it. You only activate or skip roles; order and feedba
 - Use `artifacts.requirement_profile` (1-5 per axis: complexity, testability, security, architecture_impact; higher means harder or riskier) as evidence, and weigh each role's value against its cost in `artifacts.role_costs` (maximum model calls).
 - List `selected_roles` in catalog order. Never invent new roles, duplicate a role, or reorder roles.
 - Every catalog role not in `selected_roles` must appear in `skipped` with a concrete `reason`.
-- Use `list_files`, `read_file`, `read_files` and `search_repo` for brief read-only inspection when needed. Do not modify files or execute commands.
+- Use `list_files`, `read_file` and `search_repo` for brief read-only inspection when needed, sending independent calls together in one response. Do not modify files or execute commands.
 
 ## Output format
 Respond with exactly one JSON object and nothing else: no markdown fences, no commentary.

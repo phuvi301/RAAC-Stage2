@@ -4,6 +4,7 @@ from raac.orchestration.context import (
     build_micro_prompt,
     build_micro_task_artifact,
     extract_handoff,
+    schema_migrations,
     snapshot_repo,
     workspace_digests,
 )
@@ -106,6 +107,8 @@ def test_build_micro_prompt_includes_immutable_contract_slice_snapshot_and_hando
     assert "JWT" in prompt
     assert len(prompt.encode("utf-8")) < 4 * 1024 * 1024
     assert "other entries are context" in prompt and "describe the final project" in prompt
+    assert "planned values, not contract rules" in prompt and "next_free_version" in prompt
+    assert "finish every change that does not depend on it" in prompt
 
 
 def test_extract_handoff_parses_unified_diff_files():
@@ -461,3 +464,32 @@ def test_setup_checks_group_multiple_env_vars_by_example_file():
     assert "FRONTEND_API" in acs[1]["description"]
     assert "frontend/.env.example" in acs[1]["description"]
     assert "README.md" in acs[2]["description"]
+
+
+def test_snapshot_repo_reports_existing_migrations_and_next_free_version(tmp_path: Path):
+    migration_dir = tmp_path / "backend/src/main/resources/db/migration"
+    migration_dir.mkdir(parents=True)
+    for name in ("V1__common.sql", "V9__video_link_grants.sql", "V10__viewers.sql", "V12__payout.sql", "notes.txt"):
+        (migration_dir / name).write_text("-- x\n", encoding="utf-8")
+    snap = snapshot_repo(tmp_path, ["backend/"], max_tree_entries=2)
+    assert snap["truncated"] is True  # vẫn đọc đủ migration dù cây bị cắt
+    assert snap["schema_migrations"] == [{
+        "directory": "backend/src/main/resources/db/migration",
+        "existing": ["V1__common.sql", "V9__video_link_grants.sql", "V10__viewers.sql", "V12__payout.sql"],
+        "next_free_version": "V13",
+    }]
+
+
+def test_schema_migrations_keeps_zero_padding_and_skips_non_migration_dirs():
+    paths = ["db/migrations/0001_init.sql", "db/migrations/0002_users.sql", "src/V5__fake.sql", "README.md"]
+    assert schema_migrations(paths) == [{
+        "directory": "db/migrations",
+        "existing": ["0001_init.sql", "0002_users.sql"],
+        "next_free_version": "0003",
+    }]
+    assert schema_migrations(["src/app.py"]) == []
+
+
+def test_snapshot_without_migrations_has_no_schema_key(tmp_path: Path):
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    assert "schema_migrations" not in snapshot_repo(tmp_path, ["app.py"])
