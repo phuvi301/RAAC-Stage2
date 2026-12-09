@@ -64,6 +64,7 @@ def test_missing_cache_never_becomes_a_complete_zero(usage):
     tracker.add(context(),usage)
     result=tracker.snapshot(run_id="cache-run")
     assert result["cached_tokens"] is None
+    assert result["observed_cached_tokens"] == 6
     assert not result["cache_usage_complete"]
     assert result["usage_complete"] == (usage is not None)
 

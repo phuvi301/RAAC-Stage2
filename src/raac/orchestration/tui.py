@@ -46,7 +46,7 @@ from raac.tui.state import redactor
 
 from . import config as cfg_mod
 from . import runner
-from .store import OrchestrationArtifacts, macro_only_usage
+from .store import OrchestrationArtifacts, _sum_usage, macro_only_usage
 from .tui_view import (
     TuiTelemetry,
     format_elapsed,
@@ -541,7 +541,7 @@ class OrchestrationApp(App):
             yield Static("[ MACRO ]", id="hdr-phase")
             yield Static("", id="hdr-spacer")
             yield Static("00:00", id="hdr-elapsed")
-            yield Static("0/500k", id="hdr-tokens")
+            yield Static("in 0 · out 0 · cache 0 · total 0/500k", id="hdr-tokens")
 
         with Horizontal(id="main-body"):
             with VerticalScroll(id="flightdeck"):
@@ -641,19 +641,12 @@ class OrchestrationApp(App):
             )
             screen.query_one("#log", RichLog).write(line)
 
-    def _usage_totals(self) -> tuple[dict[str, int], dict[str, int], int, int]:
+    def _usage_totals(self) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
         macro = macro_only_usage(self.pre_artifacts)
         ra = RaArtifacts(self.workspace).usage_total()
         state = self.orch_store.load_state()
-        micro_calls = 0
-        micro_tokens = 0
-        if state:
-            for rec in state.tasks.values():
-                for att in rec.attempts:
-                    u = att.usage or {}
-                    micro_calls += u.get("calls") or 0
-                    micro_tokens += (u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0)
-        return macro, ra, micro_tokens, micro_calls
+        attempts = [att.usage for rec in state.tasks.values() for att in rec.attempts] if state else ()
+        return macro, ra, _sum_usage(attempts)
 
     def _is_completed(self, state) -> bool:
         return bool(state and state.tasks and all(r.status in {"passed", "skipped"} for r in state.tasks.values()))
@@ -730,10 +723,31 @@ class OrchestrationApp(App):
             return
         p = self._palette()
         self.telemetry.spin_tick += 1
-        macro, ra, micro_tokens, micro_calls = self._usage_totals()
+        macro, ra, micro = self._usage_totals()
         macro_tokens = (macro.get("prompt_tokens") or 0) + (macro.get("completion_tokens") or 0)
         ra_tokens = (ra.get("prompt_tokens") or 0) + (ra.get("completion_tokens") or 0)
-        total_tokens = macro_tokens + ra_tokens + micro_tokens
+        micro_tokens = (micro.get("prompt_tokens") or 0) + (micro.get("completion_tokens") or 0)
+        micro_calls = micro.get("calls") or 0
+        prompt_tokens = (
+            (macro.get("prompt_tokens") or 0)
+            + (ra.get("prompt_tokens") or 0)
+            + (micro.get("prompt_tokens") or 0)
+            + self.telemetry.live_input_tokens
+        )
+        output_tokens = (
+            (macro.get("completion_tokens") or 0)
+            + (ra.get("completion_tokens") or 0)
+            + (micro.get("completion_tokens") or 0)
+            + self.telemetry.live_output_tokens
+        )
+        cached_tokens = (
+            (macro.get("cached_tokens") or 0)
+            + (ra.get("cached_tokens") or 0)
+            + (micro.get("cached_tokens") or 0)
+            + self.telemetry.live_cached_tokens
+        )
+        input_tokens = prompt_tokens
+        total_tokens = prompt_tokens + output_tokens
         state = self.orch_store.load_state()
         completed = self._is_completed(state)
 
@@ -742,7 +756,8 @@ class OrchestrationApp(App):
         )
         screen.query_one("#hdr-elapsed", Static).update(format_elapsed(self.telemetry.elapsed_seconds()))
         screen.query_one("#hdr-tokens", Static).update(
-            f"{format_tokens(total_tokens)}/{format_tokens(self._token_limit)}"
+            f"in {format_tokens(input_tokens)} · out {format_tokens(output_tokens)} "
+            f"· cache {format_tokens(cached_tokens)} · total {format_tokens(total_tokens)}/{format_tokens(self._token_limit)}"
         )
 
         lvl_sel = self._selected_force_level() or "auto"
@@ -752,6 +767,9 @@ class OrchestrationApp(App):
             self.telemetry.render_metrics(
                 mode=f"{lvl_sel}/{appr_sel}",
                 effort_level=effort,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cached_tokens=cached_tokens,
                 total_tokens=total_tokens,
                 token_limit=self._token_limit,
                 palette=p,
@@ -773,7 +791,8 @@ class OrchestrationApp(App):
                 f"[{p['success']}]✓ Hoàn tất {passed}/{len(state.tasks)} task[/{p['success']}]"
                 + (f" [{p['warning']}](skip {skipped})[/{p['warning']}]" if skipped else ""),
                 f"[dim]Elapsed :[/dim] {format_elapsed(self.telemetry.elapsed_seconds())}",
-                (f"[dim]Tokens  :[/dim] [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}] "
+                (f"[dim]Tokens  :[/dim] in {format_tokens(input_tokens)} · out {format_tokens(output_tokens)} "
+                 f"· cache {format_tokens(cached_tokens)} · total [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}] "
                  f"(Macro {format_tokens(macro_tokens)} · RA {format_tokens(ra_tokens)} · Micro {format_tokens(micro_tokens)} / {micro_calls} calls)"),
                 f"[dim]Cost    :[/dim] [{p['success']}]n/a[/{p['success']}]",
                 (f"[dim]Tools   :[/dim] allowed={self.telemetry.perm_allowed}, denied={self.telemetry.perm_denied} "
@@ -902,6 +921,7 @@ class OrchestrationApp(App):
                     model=self.model,
                     event_handler=self.on_trace,
                 )
+                self.telemetry.reset_live_usage()
                 self._stop_activity(f"Macro · {flow} đã hoàn tất.")
                 self._refresh_dashboard()
                 return result
@@ -1049,6 +1069,8 @@ class OrchestrationApp(App):
             self.active_stage = "ra"
             self._start_activity(f"{tid} · đang chấm Requirement Profile (C,T,S,A)")
             self.write(f"{tid} Đang chấm Requirement Profile (C,T,S,A)...", phase="ra")
+        elif kind == "task_ra_completed":
+            self.telemetry.reset_live_usage()
         elif kind == "task_decided":
             dec = event["decision"]
             topo = str(dec.get("topology") or "fixed")
@@ -1063,10 +1085,12 @@ class OrchestrationApp(App):
             self._start_activity(f"{tid} · đang chạy Task Gate")
             self.write(f"{tid} Đang chạy Task Gate...", phase="micro", tag="gate")
         elif kind == "task_passed":
+            self.telemetry.reset_live_usage()
             self.active_stage = ""
             self._stop_activity()
             self.write(f"{tid} PASS (run_id={event.get('mas_run_id')})", phase="micro", tag="pass")
         elif kind == "task_failed":
+            self.telemetry.reset_live_usage()
             self.active_stage = ""
             self._stop_activity()
             self.write(f"{tid} FAIL: {event.get('error')}", phase="micro", tag="error")

@@ -109,14 +109,19 @@ def build_orchestration_provenance(
 
 
 def _sum_usage(items: Sequence[dict[str, Any] | None]) -> dict[str, int]:
-    totals = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+    totals = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "calls": 0}
     for usage in items:
         if not isinstance(usage, dict):
             continue
-        for key in totals:
+        for key in ("prompt_tokens", "completion_tokens", "calls"):
             value = usage.get(key)
             if isinstance(value, int):
                 totals[key] += value
+        cached = usage.get("cached_tokens")
+        if cached is None:
+            cached = usage.get("observed_cached_tokens")
+        if isinstance(cached, int) and cached > 0:
+            totals["cached_tokens"] += cached
     return totals
 
 

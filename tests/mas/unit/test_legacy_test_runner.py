@@ -386,3 +386,19 @@ def test_empty_output_with_exit_zero_is_an_error(tmp_path, python):
     (nested / "silent.py").write_text("pass\n", encoding="utf-8")
     _, report = helper_run(tmp_path, python, command=[python, "silent.py"])
     assert report["status"] == "error" and report["tests_run"] == 0
+
+
+@pytest.mark.parametrize("python", RUNTIMES)
+def test_utf8_node_tap_output_decodes_cleanly(tmp_path, python):
+    nested = tmp_path / "repo/nested"
+    nested.mkdir(parents=True)
+    tap_script = nested / "emit_tap.py"
+    tap_script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write('npm notice run kanban@0.1.0 test\\n"
+        "\\u2139 tests 5\\n\\u2139 pass 5\\n\\u2139 fail 0\\n\\u2139 skipped 0\\n'.encode('utf-8'))\n",
+        encoding="utf-8",
+    )
+    process, report = helper_run(tmp_path, python, command=[python, str(tap_script)])
+    assert process.returncode == 0, report
+    assert (report["status"], report["tests_run"], report["failed"]) == ("passed", 5, 0)

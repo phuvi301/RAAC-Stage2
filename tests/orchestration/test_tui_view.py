@@ -58,6 +58,28 @@ def test_telemetry_tracks_agents_tools_permissions_and_ttft():
     assert "Allowed:[/dim] 1" in tel.render_gate() and "Denied : 1" in tel.render_gate()
     assert "effort" in tel.render_metrics(mode="auto/manual", effort_level=3, total_tokens=1000, token_limit=10000)
 
+    tel.record_trace({
+        "event": "llm_call",
+        "role": "Coder",
+        "usage": {"prompt_tokens": 2000, "completion_tokens": 500, "cached_tokens": 1200},
+    })
+    assert (tel.live_input_tokens, tel.live_output_tokens, tel.live_cached_tokens) == (2000, 500, 1200)
+    metrics = tel.render_metrics(
+        mode="auto/manual",
+        effort_level=3,
+        input_tokens=2000,
+        output_tokens=500,
+        cached_tokens=1200,
+        total_tokens=2500,
+        token_limit=10000,
+    )
+    assert metrics.index("input") < metrics.index("output") < metrics.index("cache") < metrics.index("total")
+    assert "input  [/dim] 2.0k" in metrics
+    assert "1.2k (60%)" in metrics
+    assert "2.5k[/#58a6ff]/10k" in metrics
+    tel.reset_live_usage()
+    assert (tel.live_input_tokens, tel.live_output_tokens, tel.live_cached_tokens) == (0, 0, 0)
+
 
 def test_format_log_line_escapes_brackets_and_keeps_tags():
     line = format_log_line("micro", "bad [/red] bracket", tag="error")

@@ -112,21 +112,31 @@ class Artifacts:
     def usage_for_run(self, run_id: str | None) -> dict:
         """Token đã ghi cho run này (mọi lần chạy flow trước), để tách token của lần chạy hiện tại."""
         total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        cached = 0
         for run in (self.read_json("usage.json") or {}).get("runs", []):
             if run["run_id"] == run_id:
                 for key in total:
                     total[key] += run[key]
+                if isinstance(run.get("cached_tokens"), int):
+                    cached += run["cached_tokens"]
+        if cached:
+            total["cached_tokens"] = cached
         return total
 
     # ---- token đã dùng (số do provider báo, như MAS)
     def add_usage(self, flow: str, run_id: str, usage: dict) -> None:
         data = self.read_json("usage.json") or {"runs": [], "flows": {}}
         entry = {key: usage.get(key) or 0 for key in ("prompt_tokens", "completion_tokens", "calls")}
+        cached = usage.get("cached_tokens")
+        if cached is None:
+            cached = usage.get("observed_cached_tokens")
+        if isinstance(cached, int) and cached > 0:
+            entry["cached_tokens"] = cached
         data["runs"].append({"run_id": run_id, "flow": flow, **entry,
                              "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         total = data["flows"].setdefault(flow, {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0, "runs": 0})
         for key, value in entry.items():
-            total[key] += value
+            total[key] = total.get(key, 0) + value
         total["runs"] += 1
         self.write_json("usage.json", data)
 
@@ -135,7 +145,12 @@ class Artifacts:
 
     def usage_total(self) -> dict:
         total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        cached = 0
         for values in self.usage_by_flow().values():
             for key in total:
                 total[key] += values[key]
+            if isinstance(values.get("cached_tokens"), int):
+                cached += values["cached_tokens"]
+        if cached:
+            total["cached_tokens"] = cached
         return total
