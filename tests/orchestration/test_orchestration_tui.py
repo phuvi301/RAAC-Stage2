@@ -51,8 +51,31 @@ def test_tui_header_palette_button_prompt_toggle_and_completion_summary(tmp_path
         store.write_json("requirement_profile.json", data)
         return {"status": "done", "profile": [4, 2, 5, 3]}
 
+    mas_calls = 0
+
     async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
-        return {"run_id": "chain-done", "status": "completed", "verdict": "PASS", "diff": "", "usage": {}}
+        nonlocal mas_calls
+        mas_calls += 1
+        # Simulate one task with incomplete cache reporting (cached_tokens=None, observed_cached_tokens=1500)
+        usage = (
+            {
+                "prompt_tokens": 3000,
+                "completion_tokens": 500,
+                "cached_tokens": None,
+                "observed_cached_tokens": 1500,
+                "cache_usage_complete": False,
+                "calls": 2,
+            }
+            if mas_calls == 1
+            else {"prompt_tokens": 3000, "completion_tokens": 500, "cached_tokens": 1500, "calls": 2}
+        )
+        return {
+            "run_id": "chain-done",
+            "status": "completed",
+            "verdict": "PASS",
+            "diff": "",
+            "usage": usage,
+        }
 
     async def fake_gate(workspace, runtime_contract, **kwargs):
         return TaskGateResult(passed=True, command=["pytest"], exit_code=0, status="completed", summary="ok")
@@ -88,6 +111,11 @@ def test_tui_header_palette_button_prompt_toggle_and_completion_summary(tmp_path
             assert app.query_one("#panel-summary").display is True
             assert app.query_one("#panel-micro").display is False
             assert "Hoàn tất 2/2 task" in str(app.query_one("#summary-body", Static).render())
+            hdr_tokens = str(app.query_one("#hdr-tokens", Static).render())
+            assert hdr_tokens.index("in ") < hdr_tokens.index("out ") < hdr_tokens.index("cache ") < hdr_tokens.index("total ")
+            assert "in 6.0k" in hdr_tokens and "out 1.0k" in hdr_tokens and "cache 3.0k" in hdr_tokens and "total 7.0k/" in hdr_tokens
+            summary_text = str(app.query_one("#summary-body", Static).render())
+            assert summary_text.index("in 6.0k") < summary_text.index("out 1.0k") < summary_text.index("cache 3.0k") < summary_text.index("total 7.0k")
 
             # Toggle back to inspect panels and verify RA 4-Axis block bars rendered
             await pilot.click("#toggle-summary")

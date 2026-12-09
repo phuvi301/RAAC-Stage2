@@ -636,6 +636,7 @@ def ensure_node_dependencies(command, cwd, env, enabled=True):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
             errors="replace",
             env=env,
         )
@@ -893,7 +894,7 @@ def main():
             position = command.index("--") if "--" in command else len(command)
             command.insert(position, "--junitxml=" + str(report))
         completed = subprocess.run(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   text=True, errors="replace", env=run_env)
+                                   text=True, encoding="utf-8", errors="replace", env=run_env)
         exit_code, text = completed.returncode, completed.stdout
         if bootstrap and not bootstrap.get("ok"):
             prefix = "[auto-install failed: " + str(bootstrap.get("note", "")) + "]\n"

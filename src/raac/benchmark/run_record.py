@@ -22,6 +22,7 @@ class RunUsage(RecordModel):
     completion_tokens: Count | None = None
     total_tokens: Count | None = None
     cached_tokens: Count | None = None
+    observed_cached_tokens: Count | None = None
     calls: Count = 0
     usage_complete: bool = False
     cache_usage_complete: bool = False

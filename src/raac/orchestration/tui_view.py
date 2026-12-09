@@ -197,6 +197,14 @@ class TuiTelemetry:
     agents: dict[str, str] = field(default_factory=dict)  # role -> active | done | failed | idle
     active_role: str | None = None
     spin_tick: int = 0
+    live_input_tokens: int = 0
+    live_output_tokens: int = 0
+    live_cached_tokens: int = 0
+
+    def reset_live_usage(self) -> None:
+        self.live_input_tokens = 0
+        self.live_output_tokens = 0
+        self.live_cached_tokens = 0
 
     def elapsed_seconds(self) -> float:
         return monotonic() - self.started_at
@@ -230,8 +238,22 @@ class TuiTelemetry:
             if self.request_started_at is not None:
                 self.last_ttft_ms = (monotonic() - self.request_started_at) * 1000.0
                 self.request_started_at = None
-            if event == "llm_call" and record.get("error"):
-                return "error"
+            if event == "llm_call":
+                usage = record.get("usage")
+                if isinstance(usage, dict):
+                    prompt = usage.get("prompt_tokens")
+                    completion = usage.get("completion_tokens")
+                    if type(prompt) is int and prompt >= 0:
+                        self.live_input_tokens += prompt
+                    if type(completion) is int and completion >= 0:
+                        self.live_output_tokens += completion
+                    cached = usage.get("cached_tokens")
+                    if cached is None and isinstance(usage.get("prompt_tokens_details"), dict):
+                        cached = usage["prompt_tokens_details"].get("cached_tokens")
+                    if type(cached) is int and cached >= 0:
+                        self.live_cached_tokens += cached
+                if record.get("error"):
+                    return "error"
         elif event == "llm_public_summary":
             return "reasoning"
         elif event == "tool_call_started":
@@ -259,19 +281,30 @@ class TuiTelemetry:
         effort_level: int,
         total_tokens: int,
         token_limit: int,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        cached_tokens: int = 0,
         palette: dict[str, str] | None = None,
     ) -> str:
         p = palette or DEFAULT_PALETTE
         effort_bar = render_bar(effort_level, 4, width=4, filled="▮", empty="▯")
         ctx_bar = render_bar(total_tokens, token_limit, width=8, filled="▰", empty="▱")
         pct = min(100, int((total_tokens / token_limit) * 100)) if token_limit > 0 else 0
+        cache_pct = (
+            f" ({round(cached_tokens * 100 / input_tokens)}%)"
+            if cached_tokens > 0 and input_tokens > 0
+            else ""
+        )
         ttft = f"{self.last_ttft_ms / 1000:.1f}s" if self.last_ttft_ms is not None else "-"
         return "\n".join([
             f"[dim]effort [/dim] [{p['primary']}]{effort_bar}[/{p['primary']}]",
             f"[dim]mode   [/dim] {escape(mode)}",
             f"[dim]context[/dim] [{p['primary']}]{ctx_bar}[/{p['primary']}] {pct}%",
-            "[dim]cost   [/dim] [dim]n/a[/dim]",
             f"[dim]ttft   [/dim] {ttft}",
+            f"[dim]input  [/dim] {format_tokens(input_tokens)}",
+            f"[dim]output [/dim] {format_tokens(output_tokens)}",
+            f"[dim]cache  [/dim] {format_tokens(cached_tokens)}{cache_pct}",
+            f"[dim]total  [/dim] [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}]/{format_tokens(token_limit)}",
         ])
 
     def render_gate(self, *, palette: dict[str, str] | None = None) -> str:

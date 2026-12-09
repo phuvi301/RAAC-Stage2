@@ -94,4 +94,5 @@ class UsageTracker:
         result["total_tokens"] = result["prompt_tokens"] + result["completion_tokens"]
         result["cache_usage_complete"] = result["usage_complete"] and cache_reports == result["calls"]
         result["cached_tokens"] = cached if result["cache_usage_complete"] else None
+        result["observed_cached_tokens"] = cached
         return result

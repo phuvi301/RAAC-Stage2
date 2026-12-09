@@ -30,6 +30,7 @@ class AgentState:
     ended: str = ''
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cached_tokens: int | None = None
     usage_missing: bool = False
     entries: deque = field(default_factory=lambda: deque(maxlen=1000))
     version: int = 0
@@ -132,6 +133,11 @@ class RunState:
             if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0 for k in ('prompt_tokens', 'completion_tokens')):
                 agent.input_tokens = (agent.input_tokens or 0) + usage['prompt_tokens']
                 agent.output_tokens = (agent.output_tokens or 0) + usage['completion_tokens']
+                cached = usage.get('cached_tokens')
+                if cached is None and isinstance(usage.get('prompt_tokens_details'), dict):
+                    cached = usage['prompt_tokens_details'].get('cached_tokens')
+                if type(cached) is int and cached >= 0:
+                    agent.cached_tokens = (agent.cached_tokens or 0) + cached
             else:
                 agent.usage_missing = True
         # Full payloads remain in JSONL and are loaded by detail pages only.

@@ -39,10 +39,10 @@ def test_adapter_dynamic_replay_usage_and_bad_events():
         state.apply(item)
     assert len(state.agents) == 2
     assert len(state.agents[('run', 'one')].entries) == 2
-    state.apply(dict(event(4), event='llm_call', usage={'prompt_tokens': 20, 'completion_tokens': 3}))
+    state.apply(dict(event(4), event='llm_call', usage={'prompt_tokens': 20, 'completion_tokens': 3, 'cached_tokens': 12}))
     state.apply(dict(event(5), event='llm_call', usage=None))
     agent = state.agents[('run', 'one')]
-    assert (agent.input_tokens, agent.output_tokens, agent.usage_missing) == (20, 3, True)
+    assert (agent.input_tokens, agent.output_tokens, agent.cached_tokens, agent.usage_missing) == (20, 3, 12, True)
     for bad in [None, [], {}, {'event': 3}, {'event': 'llm_call', 'run_id': []}]:
         assert state.apply(bad) is None
     state.apply(dict(event(6), timestamp=None, phase=['bad']))

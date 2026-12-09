@@ -279,7 +279,15 @@ class AgentPanel(Vertical):
             missing = agent.usage_missing
             incoming = agent.input_tokens if agent.input_tokens is not None and not missing else '—'
             outgoing = agent.output_tokens if agent.output_tokens is not None and not missing else '—'
-            self.query_one('.usage', Static).update(f'Tokens in {incoming} / out {outgoing} | {"Live" if self.follow else "Paused scroll"}')
+            cached = agent.cached_tokens if agent.cached_tokens is not None and not missing else '—'
+            total = (
+                agent.input_tokens + agent.output_tokens
+                if agent.input_tokens is not None and agent.output_tokens is not None and not missing
+                else '—'
+            )
+            self.query_one('.usage', Static).update(
+                f'Tokens in {incoming} / out {outgoing} / cache {cached} / total {total} | {"Live" if self.follow else "Paused scroll"}'
+            )
             self.version = agent.version
 
     def on_focus(self):
