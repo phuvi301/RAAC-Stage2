@@ -193,7 +193,7 @@ def test_solution_architect_and_pm_prompts_include_ui_kit_guidance():
     reg = load_registry(Path("registry"))
     sa = reg.get("SolutionArchitect")
     pm = reg.get("ProjectManager")
-    assert sa.spec.prompt_version == "pre-executor-v12"
+    assert sa.spec.prompt_version == "pre-executor-v13"
     assert "Tailwind CSS" in sa.system_prompt and "lucide-react" in sa.system_prompt
     assert ".env.example" in sa.system_prompt and "cd <pkg>" in sa.system_prompt
     assert pm.spec.prompt_version == "pre-executor-v11"

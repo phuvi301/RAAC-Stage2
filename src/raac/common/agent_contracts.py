@@ -81,11 +81,20 @@ class TestResult(StructuredOutput):
     details: str = ""
 
 
+class StdoutTestCounts(StructuredOutput):
+    """Counts the Tester read from the real output of its last suite run (used when no report was parsed)."""
+
+    tests_run: int = Field(ge=0)
+    failed: int = Field(default=0, ge=0)
+    skipped: int = Field(default=0, ge=0)
+
+
 class TesterOutput(StructuredOutput):
     __test__ = False
     covered_ac_ids: list[Text] = Field(default_factory=list)
     failure_scope: Literal["product", "generated_test", "test_harness", "none"] = "none"
     notes: list[Text] = Field(default_factory=list)
+    stdout_counts: StdoutTestCounts | None = None
 
 
 class ReviewComment(StructuredOutput):

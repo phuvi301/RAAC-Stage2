@@ -911,13 +911,21 @@ def main():
         if stats is None:
             stats = node_tap_report(text) or unittest_text_report(text)
     if not stats or stats["tests_run"] <= 0:
+        # Không có báo cáo có cấu trúc: harness không đoán số test từ văn bản (mỗi runner một định dạng, regex dễ
+        # khớp nhầm như "pkg@1.0.0 test"). Sự thật cứng duy nhất là exit code; Tester đọc stdout và tự báo số test
+        # qua stdout_counts (role_verdicts.build_test_report). Chỉ báo lỗi khi có bằng chứng rõ: báo cáo có cấu
+        # trúc ghi 0 test, hoặc lệnh exit 0 mà không in gì.
         clean = _ANSI_RE.sub("", text or "").strip()
-        zero_tests = exit_code == 0 and (not clean or _ZERO_TESTS_RE.search(clean) is not None)
-        if zero_tests:
+        reason = None
+        if exit_code == 0 and stats is not None:
+            reason = "The structured test report lists 0 executed tests."
+        elif exit_code == 0 and not clean:
+            reason = "The test command exited 0 with empty output: no evidence that any test ran."
+        if reason:
             report = {
                 "status": "error", "tests_run": 0, "failed": 0, "skipped": 0,
                 "test_cases": [], "report_mode": "raw_stdout",
-                "summary": "No tests appeared to execute (empty output or 0 tests reported).\n" + text[-14000:],
+                "summary": reason + "\n" + text[-14000:],
             }
         else:
             report = {

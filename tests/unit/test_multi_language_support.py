@@ -126,41 +126,44 @@ def test_parse_text_report_dispatches_all_registered_runners():
     assert ltr.parse_text_report("just some random log line\n") is None
 
 
-def test_contract_only_exit_code_fallback_preserves_strict_default(tmp_path: Path):
+def test_unparsed_runner_output_reports_exit_code_and_leaves_counting_to_the_tester(tmp_path: Path):
+    """Runner lạ (không có báo cáo): harness chỉ báo exit code ở chế độ raw_stdout, không đoán số test từ văn bản.
+
+    Số test do Tester đọc từ stdout (stdout_counts, xem test_role_verdicts); harness chỉ báo lỗi khi có bằng
+    chứng rõ ràng như exit 0 mà không in gì.
+    """
     (tmp_path / "custom_ok.py").write_text("print('All checks green')\n", encoding="utf-8")
-    (tmp_path / "custom_zero.py").write_text("print('Ran 0 tests')\n", encoding="utf-8")
+    (tmp_path / "custom_version.py").write_text("print('npm notice run app@1.0.0 test')\n", encoding="utf-8")
+    (tmp_path / "custom_silent.py").write_text("pass\n", encoding="utf-8")
     (tmp_path / "custom_fail.py").write_text("import sys; print('Assertion failed'); sys.exit(1)\n", encoding="utf-8")
 
     executor = LocalExecutor(LocalExecutionPolicy(timeout_seconds=30.0))
     ws = WorkspaceTools(tmp_path, executor, requirement="Test multi-language fallback")
 
-    # 1. Lệnh tự ý của model không phải contract -> vẫn từ chối báo cáo không có parser (strict anti-hallucination).
-    strict_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd="."))
-    assert strict_res["status"] == "error" and strict_res["tests_run"] == 0
+    ok_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd="."))
+    assert ok_res["status"] == "passed" and ok_res["report_mode"] == "raw_stdout"
 
-    # 2. Lệnh khớp contract_test_spec dùng runner lạ -> chấp nhận exit_code_fallback khi có output thật.
+    # Không còn regex "0 test": chuỗi version "1.0.0 test" không bị hiểu là 0 test chạy.
+    version_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_version.py"], cwd="."))
+    assert version_res["status"] == "passed" and version_res["report_mode"] == "raw_stdout"
+
+    silent_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_silent.py"], cwd="."))
+    assert silent_res["status"] == "error" and silent_res["tests_run"] == 0
+
+    fail_res = asyncio.run(ws.run_tests(command=[sys.executable, "custom_fail.py"], cwd="."))
+    assert fail_res["status"] == "failed" and fail_res["failed"] == 1
+    assert fail_res["report_mode"] == "raw_stdout"
+
+    # run_tests({}) lặp lại lệnh hợp đồng kèm env Tester đã thêm, nhưng không thay bằng lệnh khác.
     ws.contract_test_spec = {"command": [sys.executable, "custom_ok.py"], "cwd": ".", "env": {}, "report_path": None}
     ws.test_spec = dict(ws.contract_test_spec)
-    ok_res = asyncio.run(ws.run_tests())
-    assert ok_res["status"] == "passed" and ok_res["report_mode"] == "exit_code_fallback"
-    trial = asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd=".",
-                                     env={"JAVA_TOOL_OPTIONS": "-Duser.timezone=UTC"}))
-    assert trial["matches_contract"] is False and trial["status"] == "error"
+    asyncio.run(ws.run_tests(command=[sys.executable, "custom_ok.py"], cwd=".",
+                             env={"JAVA_TOOL_OPTIONS": "-Duser.timezone=UTC"}))
+    replay = asyncio.run(ws.run_tests())
+    assert replay["matches_contract"] is False and ws.test_spec["env"] == {"JAVA_TOOL_OPTIONS": "-Duser.timezone=UTC"}
+    asyncio.run(ws.run_tests(command=[sys.executable, "custom_fail.py"], cwd="."))
     verified = asyncio.run(ws.run_tests())
     assert verified["matches_contract"] and verified["status"] == "passed"
-
-    # 3. Lệnh contract nhưng in ra "Ran 0 tests" -> vẫn từ chối để tránh pass giả.
-    ws.contract_test_spec = {"command": [sys.executable, "custom_zero.py"], "cwd": ".", "env": {}, "report_path": None}
-    ws.test_spec = dict(ws.contract_test_spec)
-    zero_res = asyncio.run(ws.run_tests())
-    assert zero_res["status"] == "error" and zero_res["tests_run"] == 0
-
-    # 4. Lệnh contract exit != 0 -> báo failed rõ ràng (không bị che thành error).
-    ws.contract_test_spec = {"command": [sys.executable, "custom_fail.py"], "cwd": ".", "env": {}, "report_path": None}
-    ws.test_spec = dict(ws.contract_test_spec)
-    fail_res = asyncio.run(ws.run_tests())
-    assert fail_res["status"] == "failed" and fail_res["failed"] == 1
-    assert fail_res["report_mode"] == "exit_code_fallback"
 
 
 @pytest.mark.parametrize(

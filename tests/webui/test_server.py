@@ -791,7 +791,8 @@ def test_mid_pipeline_env_request_cancel_stops_cleanly(server, tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_mas_runner_forwards_acceptance_criteria_and_task_artifact(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stream_options, expected_stream", [({}, True), ({"model_stream": False}, False)])
+async def test_mas_runner_forwards_task_and_stream_options(tmp_path, monkeypatch, stream_options, expected_stream):
     from types import SimpleNamespace
     from raac import mas_cli
 
@@ -806,11 +807,35 @@ async def test_mas_runner_forwards_acceptance_criteria_and_task_artifact(tmp_pat
     monkeypatch.setattr(mas_cli, "run_local", fake_run_local)
     state = WebState(tmp_path)
     job = SimpleNamespace(meta={}, log=lambda *_a, **_k: None, on_trace=lambda *_a, **_k: None, approve=None)
-    run = state._mas_runner(job, "all")
+    run = state._mas_runner(job, "all", **stream_options)
 
     criteria = [{"id": "FR-1.AC1", "description": "Must work"}]
     task_art = {"id": "T1", "title": "Init"}
-    await run(tmp_path, "Build it", acceptance_criteria=criteria, task_artifact=task_art)
+    # The orchestrator requests streaming when it passes a trace subscriber.
+    # Studio independently chooses whether to stream model responses.
+    await run(tmp_path, "Build it", stream=True, acceptance_criteria=criteria, task_artifact=task_art)
 
     assert captured["acceptance_criteria"] == criteria
     assert captured["task_artifact"] == task_art
+    assert captured["stream"] is expected_stream
+    assert captured["event_handler"] is job.on_trace
+
+
+def test_model_stream_option_reaches_each_mas_entry_point(server, tmp_path, monkeypatch):
+    state = WebState(tmp_path)
+
+    def capture(*args, model_stream):
+        return {"model_stream": model_stream}
+
+    monkeypatch.setattr(state, "start_task", capture)
+    monkeypatch.setattr(state, "start_resume_role", capture)
+    client = server(state)
+    for path, body in (
+        ("/api/micro/run", {"task": "T1"}),
+        ("/api/micro/run", {}),
+        ("/api/orch/resume_role", {"task": "T1", "run_id": "chain-1", "role": "tester"}),
+    ):
+        for options, expected in (({}, True), ({"model_stream": True}, True), ({"model_stream": False}, False)):
+            response = client.post(path, json={**body, **options})
+            assert response.status_code == 200
+            assert response.json()["model_stream"] is expected

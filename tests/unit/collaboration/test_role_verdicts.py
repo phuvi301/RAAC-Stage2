@@ -227,3 +227,37 @@ def test_build_reports_reject_non_mapping_outputs_with_type_error():
         build_review_report("not a dict", None, "h1")
     with pytest.raises(TypeError):
         build_test_report("not a dict", None, "h1")
+
+
+def test_raw_stdout_report_uses_tester_counts_and_exit_code_is_authoritative():
+    raw_pass = {"status": "passed", "tests_run": 1, "failed": 0, "skipped": 0, "report_mode": "raw_stdout",
+                "summary": "npm notice run kanban-board@1.0.0 test\n  14 passed (4.1s)",
+                "results": [{"test": "<observed test execution>", "status": "passed", "details": "x"}]}
+    wire = {"covered_ac_ids": ["AC1"], "failure_scope": "none", "notes": []}
+
+    counted = build_test_report({**wire, "stdout_counts": {"tests_run": 14, "failed": 0, "skipped": 0}},
+                                raw_pass, "h1")
+    assert counted.status == "passed" and counted.verdict == "pass"
+    assert counted.tests_run == 14 and counted.stdout_counts.tests_run == 14
+    assert tests_passed(counted.model_dump(), patch_hash="h1") is True
+
+    missing = build_test_report(wire, raw_pass, "h1")
+    assert missing.status == "error" and missing.tests_run == 0 and missing.verdict == "fail"
+    assert missing.results[0].status == "error"
+
+    none_ran = build_test_report({**wire, "stdout_counts": {"tests_run": 2, "failed": 0, "skipped": 2}},
+                                 raw_pass, "h1")
+    assert none_ran.status == "error" and none_ran.verdict == "fail"
+
+    failing_output = build_test_report({**wire, "stdout_counts": {"tests_run": 3, "failed": 1}}, raw_pass, "h1")
+    assert failing_output.status == "failed" and failing_output.failed == 1
+
+    # A non-zero exit fails even when the Tester claims everything passed.
+    raw_fail = {**raw_pass, "status": "failed", "failed": 1}
+    forged = build_test_report({**wire, "stdout_counts": {"tests_run": 14, "failed": 0}}, raw_fail, "h1")
+    assert forged.status == "failed" and forged.verdict == "fail" and forged.failed == 1
+
+    # Parsed reports keep their own counts; stdout_counts is ignored there.
+    parsed = build_test_report({**wire, "stdout_counts": {"tests_run": 99}},
+                               {"status": "passed", "tests_run": 2, "failed": 0, "summary": "2 passed"}, "h1")
+    assert parsed.tests_run == 2

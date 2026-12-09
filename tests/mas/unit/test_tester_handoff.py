@@ -8,7 +8,8 @@ from raac.harness.layer3_execution.tool_orchestrator import RunCommand, RunTests
 
 
 def report(covered, *, failure_scope="none", notes=()):
-    return {"covered_ac_ids": covered, "failure_scope": failure_scope, "notes": list(notes)}
+    # stdout_counts is optional and normalized to None when the Tester omits it.
+    return {"covered_ac_ids": covered, "failure_scope": failure_scope, "notes": list(notes), "stdout_counts": None}
 
 
 def handoff_request():

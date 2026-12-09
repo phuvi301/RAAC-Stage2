@@ -16,7 +16,7 @@ const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)
   architecture_impact: "Architecture impact (A)" };
 
 const app = { graphRun: null, graphSnap: null, resumeNote: "", overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
-  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain" },
+  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain", model_stream: true },
   promptedEnvIds: new Set(), envModalMode: null, envModalReqId: null };
 
 // ---------------------------------------------------------------- tiện ích
@@ -316,6 +316,9 @@ async function renderTasks(view) {
     h("label", {}, h("input", { type: "checkbox", checked: opts.approve === "all", onchange: (e) => { opts.approve = e.target.checked ? "all" : "ask"; } }), " Tự duyệt mọi lệnh của agent"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.gate, onchange: (e) => { opts.gate = e.target.checked; } }), " Task Gate (chạy ", h("code", {}, data.test_command || "test_command"), ")"),
     h("label", {}, h("input", { type: "checkbox", checked: opts.force, onchange: (e) => { opts.force = e.target.checked; } }), " Cho chạy khi task phụ thuộc chưa passed"),
+    h("label", { title: "Bật để hiện phản hồi của model từng phần. Khi tắt, Studio vẫn cập nhật tiến độ, tool và Task Gate." },
+      h("input", { type: "checkbox", checked: opts.model_stream, onchange: (e) => { opts.model_stream = e.target.checked; } }),
+      " Streaming model"),
     h("label", { title: "Harness cắt bớt kết quả tool cũ và nội dung file đã đọc để giảm token mỗi lượt gọi. Tắt: model giữ đủ ngữ cảnh, không phải đọc lại file (mặc định theo configs/harness.yaml)." },
       h("input", { type: "checkbox", checked: opts.context ?? data.context_compaction,
         onchange: (e) => { opts.context = e.target.checked; } }), " Cắt bớt context (compaction)"),

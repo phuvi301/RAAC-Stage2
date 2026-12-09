@@ -225,6 +225,9 @@ def _security(**changes):
      "env var OPENAI_KEY looks like a real secret"),
     (sa_output(runtime_contract={**sa_output()["runtime_contract"], "runtime_versions": {"maven": "3.9.9"}}),
      "pins exact patch version '3.9.9'"),
+    (sa_output(global_constraints=[{**sa_output()["global_constraints"][0],
+                                    "rule": "Schema chỉ đổi bằng Flyway. Các phiên bản đã cấp: V1 common … V9 payout."}]),
+     "constraint CON-1 pre-assigns migration version numbers ['V1', 'V9']"),
 ])
 def test_rule_violations_are_sent_back_then_fixed(tmp_path, bad, problem):
     artifacts = ready(tmp_path)
@@ -365,3 +368,13 @@ def test_runs_through_the_real_agent_runner_with_a_viewable_log(tmp_path):
     assert "Giỏ hàng" in json.dumps(seen[0], ensure_ascii=False)
     events = [json.loads(line)["event"] for line in runtime.log_path.read_text(encoding="utf-8").splitlines()]
     assert events[:2] == ["run_started", "flow_started"] and "llm_request" in events and events[-1] == "flow_completed"
+
+
+@pytest.mark.parametrize("rule", [
+    "Mỗi thay đổi schema thêm file V{n}__mo_ta.sql mới với n kế tiếp, không sửa migration đã có.",
+    "Migration đầu tiên là V1__init.sql; sau đó mỗi thay đổi thêm V{n}__mo_ta.sql.",
+])
+def test_migration_numbering_rules_without_allocations_pass(rule):
+    from raac.pre_executor.flows.solution_architect import MIGRATION_VERSION_TOKEN
+
+    assert len(set(MIGRATION_VERSION_TOKEN.findall(rule))) < 2

@@ -94,7 +94,13 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     if llm_config is None:
         load_dotenv(project / ".env")
         decision_model = model if level == "RA" and model else None
-        llm_config = load_llm_config(llm_path, model=model, decision_model=decision_model, base_url=None)  # chỉ đổi model mặc định của lần chạy này
+        llm_config = load_llm_config(llm_path, model=model, decision_model=decision_model)
+        # A 9Router alias is not a SystemOne model. Use the existing decision
+        # fallback so the model, endpoint, and credentials stay together.
+        if (decision_model and "/" in decision_model and llm_config.decision is not None
+                and llm_config.effective_reasoning().provider == "9router"
+                and llm_config.decision.provider == "naceai"):
+            llm_config.decision.model = None
     registry = load_registry(registry_dir or project / "registry")
     policy = LocalExecutionPolicy.model_validate(harness["execution"])
     context_policy = RoleContextPolicy.model_validate(harness.get("context", {}))

@@ -2,7 +2,7 @@ id: router
 role: Router
 group: core
 prompt: prompts/router.md
-prompt_version: l2-router-v2
+prompt_version: l2-router-v3
 tools:
   - list_files
   - read_file

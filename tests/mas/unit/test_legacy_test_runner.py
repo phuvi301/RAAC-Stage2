@@ -350,3 +350,39 @@ def test_helper_auto_installs_node_modules_and_collects_playwright_junit(tmp_pat
     assert report["test_cases"] == ["home", "login"]
     assert "Auto-installed Node dependencies" in report.get("bootstrap_note", "")
     assert (nested / "node_modules").is_dir()
+
+
+PLAYWRIGHT_STDOUT = (
+    "npm notice run kanban-board@1.0.0 test\n"
+    "npm notice run vite build && playwright test\n"
+    "Running 14 tests using 2 workers\n"
+    "  ok   1 [chromium] tests/board.spec.js:38:1 FR-1.AC1 (255ms)\n"
+    "  14 passed (4.1s)\n"
+)
+
+
+@pytest.mark.parametrize("python", [sys.executable])
+def test_unparsed_output_is_not_guessed_as_zero_tests(tmp_path, python):
+    # Regression: "kanban-board@1.0.0 test" used to match a "0 test" regex and abort a passing run.
+    nested = tmp_path / "repo/nested"
+    nested.mkdir(parents=True)
+    (nested / "suite.py").write_text("import sys\nsys.stdout.write(" + repr(PLAYWRIGHT_STDOUT) + ")\n",
+                                     encoding="utf-8")
+    _, report = helper_run(tmp_path, python, command=[python, "suite.py"])
+    assert report["report_mode"] == "raw_stdout"
+    assert report["status"] == "passed" and report["exit_code"] == 0
+    assert "kanban-board@1.0.0 test" in report["summary"]
+
+    (nested / "suite.py").write_text("import sys\nsys.stdout.write(" + repr(PLAYWRIGHT_STDOUT) + ")\nsys.exit(1)\n",
+                                     encoding="utf-8")
+    _, failed = helper_run(tmp_path, python, command=[python, "suite.py"])
+    assert failed["status"] == "failed" and failed["report_mode"] == "raw_stdout"
+
+
+@pytest.mark.parametrize("python", [sys.executable])
+def test_empty_output_with_exit_zero_is_an_error(tmp_path, python):
+    nested = tmp_path / "repo/nested"
+    nested.mkdir(parents=True)
+    (nested / "silent.py").write_text("pass\n", encoding="utf-8")
+    _, report = helper_run(tmp_path, python, command=[python, "silent.py"])
+    assert report["status"] == "error" and report["tests_run"] == 0

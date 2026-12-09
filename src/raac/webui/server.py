@@ -571,7 +571,8 @@ class WebState:
             )
 
     def start_task(self, task_id: str | None, level: str, approve: str, force: bool, gate_enabled: bool,
-                   topology: str | None = None, context_compaction: bool | None = None) -> dict:
+                   topology: str | None = None, context_compaction: bool | None = None, *,
+                   model_stream: bool = True) -> dict:
         """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1/L2/L3).
         topology: topology khi task chạy L3 (chain | chain_review_loop | star); None = theo configs/orchestration.yaml.
         context_compaction: bật/tắt cắt bớt context của harness cho lần chạy này; None = theo configs/harness.yaml."""
@@ -601,7 +602,7 @@ class WebState:
                     + (f" · model: {', '.join(model_note)}" if model_note else ""))
             cfg = orch_cfg.load_config()
             cfg.task_gate.run_test_command = gate_enabled
-            mas = self.mas or self._mas_runner(job, approve)
+            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream)
 
             def on_event(event: dict) -> None:
                 kind, tid = event.get("event"), event.get("task_id", "")
@@ -665,7 +666,7 @@ class WebState:
             )
         return self.jobs.start("task", label, work).snapshot()
 
-    def _mas_runner(self, job, approve: str):
+    def _mas_runner(self, job, approve: str, *, model_stream: bool = True):
         from raac import mas_cli
 
         async def approve_all(request):
@@ -674,7 +675,7 @@ class WebState:
             return ApprovalDecision(**{k: request[k] for k in ("invocation_id", "revision", "operation_id",
                                                                "arguments_hash")}, approve=True)
 
-        async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=True,
+        async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3",
                       event_handler=None, model=None, hub=None, test_spec=None, context_enabled=None,
                       role_models=None, acceptance_criteria=None, resume_from=None, task_artifact=None,
                       requirement_profile=None, run_handler=None, **_kwargs):
@@ -685,7 +686,7 @@ class WebState:
             return await mas_cli.run_local(
                 workspace, requirement, topology=topology,
                 approval_handler=approve_all if approve == "all" else (approval_handler or job.approve),
-                level=level, stream=True, event_handler=event_handler or job.on_trace,
+                level=level, stream=model_stream, event_handler=event_handler or job.on_trace,
                 run_handler=started, model=model, hub=hub, test_spec=test_spec,
                 context_enabled=context_enabled, role_models=role_models,
                 acceptance_criteria=acceptance_criteria, resume_from=resume_from,
@@ -710,6 +711,8 @@ class WebState:
         topology: str | None = None,
         context_compaction: bool | None = None,
         note: str | None = None,
+        *,
+        model_stream: bool = True,
     ) -> dict:
         """Chạy tiếp hoặc chạy lại một task L3 bắt đầu từ `role`, dùng lại đầu ra các role trước của `run_id`."""
         workspace = self.workspace or self.artifacts().workspace
@@ -745,7 +748,7 @@ class WebState:
                     + (f" · ghi chú: {clean_note}" if clean_note else ""))
             cfg = orch_cfg.load_config()
             cfg.task_gate.run_test_command = gate_enabled
-            mas = self.mas or self._mas_runner(job, approve)
+            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream)
 
             def on_event(event: dict) -> None:
                 kind, tid = event.get("event"), event.get("task_id", "")
@@ -1015,7 +1018,8 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                                                            bool(body.get("force")), body.get("gate", True) is not False,
                                                            str(body["topology"]) if body.get("topology") else None,
                                                            None if body.get("context") is None
-                                                           else bool(body.get("context"))),
+                                                           else bool(body.get("context")),
+                                                           model_stream=body.get("model_stream", True) is not False),
                 "/api/env": lambda: state.save_env(body.get("values"), delete=body.get("delete")),
                 "/api/env/submit": lambda: state.submit_env_request(
                     str(body.get("id", "")), body.get("values"), cancel=bool(body.get("cancel"))
@@ -1032,6 +1036,7 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                     str(body["topology"]) if body.get("topology") else None,
                     None if body.get("context") is None else bool(body.get("context")),
                     str(body.get("note", "")) or None,
+                    model_stream=body.get("model_stream", True) is not False,
                 ),
                 "/api/job/stop": lambda: state.stop_job(),
                 "/api/approval": lambda: {"ok": bool(state.jobs.current and state.jobs.current.answer(

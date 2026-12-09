@@ -23,6 +23,31 @@ from .paths import excluded_artifact_file, excluded_directory, excluded_runtime_
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
+def extends_test_spec(spec, base):
+    """True khi SPEC là lệnh test BASE (cùng cwd, cùng chương trình, cùng đối số đầu) chỉ thêm cờ/env/report_path."""
+    from ..local_test_runner import _command_executable_stem
+
+    if not isinstance(spec, dict) or not isinstance(base, dict):
+        return False
+    command, base_command = spec.get("command"), base.get("command")
+    if not isinstance(command, list) or not isinstance(base_command, list) or not base_command:
+        return False
+    norm = lambda value: (value or ".").replace("\\", "/").rstrip("/") or "."
+    if norm(spec.get("cwd")) != norm(base.get("cwd")):
+        return False
+    if _command_executable_stem(command) != _command_executable_stem(base_command):
+        return False
+    if command[1:len(base_command)] != base_command[1:]:
+        return False
+    # Chỉ nhận cờ thêm vào (`--`, `--reporter=...`); đối số vị trí như một file test cụ thể sẽ thu hẹp suite.
+    if any(not arg.startswith("-") for arg in command[len(base_command):] if isinstance(arg, str)):
+        return False
+    env, base_env = spec.get("env") or {}, base.get("env") or {}
+    if any(env.get(key) != value for key, value in base_env.items()):
+        return False
+    return base.get("report_path") in (None, spec.get("report_path"))
+
+
 def _compile_glob(pattern: str) -> tuple[re.Pattern[str], bool]:
     """Biên dịch glob POSIX (`*`, `?`, `[...]`, `**`) thành regex tương thích Python 3.11+."""
     if not isinstance(pattern, str):
@@ -770,6 +795,21 @@ class WorkspaceTools:
         return await self.executor.run_command(self.root, command=command, cwd=cwd,
                                                env=env, timeout_seconds=timeout_seconds, **({"unlimited": True} if unlimited else {}))
 
+    def default_test_spec(self):
+        """Cấu hình `run_tests({})` chạy lại: lệnh hợp đồng, trừ khi lệnh gần nhất là chính lệnh đó có thêm cờ.
+
+        Tester thường chạy lệnh hợp đồng kèm reporter/env/report_path (ví dụ `npm test -- --reporter=line,junit`).
+        Lần chạy kiểm chứng phải lặp lại đúng cấu hình đó để đọc được báo cáo, nhưng vẫn không được thay suite
+        hợp đồng bằng một lệnh hẹp hơn.
+        """
+        contract = getattr(self, "contract_test_spec", None)
+        current = self.test_spec
+        if contract is None:
+            return current
+        if current is not None and extends_test_spec(current, contract):
+            return current
+        return contract
+
     # async/await cho phép chờ tiến trình local mà không chặn toàn bộ event loop.
     # command là argv, cwd tính từ repo, env bổ sung cho môi trường tiến trình local;
     # report_path là báo cáo test mà runner đọc. require_generated là tham số cũ,
@@ -780,7 +820,7 @@ class WorkspaceTools:
         command, report_path = normalize_pytest_report(command, report_path)
         contract = getattr(self, "contract_test_spec", None)
         spec = ({"command": command, "cwd": cwd or ".", "env": env or {}, "report_path": report_path}
-                if command is not None else (contract or self.test_spec))
+                if command is not None else self.default_test_spec())
         if spec is None:
             return {"status": "error", "tests_run": 0, "failed": 0, "test_cases": [],
                     "summary": "Inspect repo and select run_tests(command=[...], cwd=...). No test command was selected."}
