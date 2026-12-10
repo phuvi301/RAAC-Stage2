@@ -140,8 +140,7 @@ async def run(sources, store, runtime, config, task_id: str, *, prompt_path: Pat
         "axis_factors": {axis: list(factors) for axis, factors in AXIS_FACTORS.items()},
         "rubric_version": RUBRIC_VERSION,
     }
-    # work_id riêng cho từng lần chấm: harness không đưa lượt chấm của task khác, hay lần chấm trước của chính task
-    # này (đầu vào có thể đã đổi), vào previous_attempt; các lần chạy lại vì vi phạm luật trong lần này vẫn dùng chung.
+    # work_id riêng cho từng lần chấm; các lần chạy lại vì vi phạm luật trong lần này vẫn dùng chung.
     attempt_id = uuid.uuid4().hex[:8]
     output = await run_role(runtime, f"{FLOW}:{task_id}:{attempt_id}", ROLE, RequirementProfileOutput, payload,
                             check_against(), retries=config.max_flow_retries, level="RA")

@@ -1,8 +1,9 @@
 """Assemble one agent from a Registry role and the four harness layers.
 
-Layer 1 owns the lifecycle (``AgentRunner``); Layer 2 context/memory policy and the
-Layer 3 tool orchestrator are read from that runner so a role never runs with a
-different policy than the one checkpointed. Layer 4 connectors are an optional,
+Layer 1 owns the lifecycle (``AgentRunner``); the Layer 3 tool orchestrator is
+read from that runner so a role never runs with a different policy than the one
+checkpointed. Layer 2 currently has no configurable policy (context compaction
+was removed pending redesign), so ``layer2`` is empty. Layer 4 connectors are an optional,
 currently interface-only extension point.
 """
 
@@ -30,7 +31,7 @@ class Agent:
 
     @property
     def layer2(self):
-        return {"context": self.runner.context_policy, "memory": self.runner.memory_policy}
+        return {}
 
     @property
     def layer3(self):

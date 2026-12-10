@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -26,7 +27,6 @@ from raac.collaboration.role_verdicts import (
 )
 from raac.collaboration.state import CollaborationState
 from raac.collaboration.topologies import TopologySpec, TopologyStep
-from raac.common.report_context import compact_test_report
 
 L1_ROLES: tuple[str, ...] = (
     "Requirement Analyst", "Planner", "Developer", "Tester", "Code Reviewer",
@@ -129,7 +129,7 @@ def retry_artifacts(state: CollaborationState) -> dict[str, Any]:
     """Artifacts a Developer retry receives: the report that triggered the loop plus earlier rounds."""
     feedback = state.get("feedback") or {}
     artifacts: dict[str, Any] = {"previous_patch": _patch(state),
-                                 "test_report": compact_test_report(state.get("test_results"))}
+                                 "test_report": deepcopy(state.get("test_results"))}
     if feedback.get("from") in {"Code Reviewer", "Reviewer"}:  # L1 label / L2 role name
         artifacts["review_report"] = state.get("review")
     # The latest round is above; earlier rounds are otherwise invisible.
@@ -321,12 +321,12 @@ class L1Fixed(BaseLevel):
                             "error": {"agent_id": "tester", "kind": "test_execution_error"}}
             passed = tests_passed(report, ac_catalog=state_ac_catalog(state), patch_hash=patch_hash)
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "tester",
-                                     "tests_passed": passed, "test_report": compact_test_report(report)}]
+                                     "tests_passed": passed, "test_report": deepcopy(report)}]
             next_state = {**state, **update}
             next_route = route_after_tester(next_state, settings)
             if next_route == "developer":
                 reason = "test_execution_error" if is_product_test_error(report) else "tests_failed"
-                update["feedback"] = {"from": "Tester", "reason": reason, "content": compact_test_report(report)}
+                update["feedback"] = {"from": "Tester", "reason": reason, "content": deepcopy(report)}
                 log(state, "feedback_loop", source="Tester", target="Developer", reason=reason)
             return update
 
@@ -335,18 +335,18 @@ class L1Fixed(BaseLevel):
                 return {}
             patch = _patch(state)
             test_results = state.get("test_results")
-            compact_report = compact_test_report(test_results)
+            report_view = deepcopy(test_results)
             artifacts: dict[str, Any] = {
                 "spec": state.get("analysis"),
                 "plan": state.get("plan"),
                 "patch": patch,
-                "test_report": compact_report,
+                "test_report": report_view,
             }
             if state.get("coder_report"):
                 artifacts["coder_report"] = state.get("coder_report")
             update = dict(await invoke(
                 "Code Reviewer", state,
-                incoming_message={"from": "Tester", "content": compact_report},
+                incoming_message={"from": "Tester", "content": report_view},
                 artifacts=artifacts,
                 output_key="review",
             ))

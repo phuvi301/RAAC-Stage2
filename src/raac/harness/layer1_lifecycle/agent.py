@@ -22,21 +22,7 @@ from raac.common.errors import (
     RunGuardError,
     WorkspaceSnapshotError,
 )
-from raac.harness.layer2_core.context_manager import (
-    CONCISE_VERSION,
-    RoleContextPolicy,
-    compact_tools,
-    compact_transcript_message,
-    find_active_read_in_messages,
-    mask_old_observations,
-    prepare_messages,
-)
-from raac.harness.layer2_core.context_metrics import estimate_tokens, request_metrics
-from raac.harness.layer2_core.memory.short_term import (
-    ShortTermMemory,
-    ShortTermMemoryPolicy,
-    action_receipt,
-)
+from raac.harness.layer2_core.context_metrics import request_metrics
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
 from raac.llm.client import CompletionFormatError, has_dsml_tool_call
 from raac.registry.output_formats import validate_unified_diff
@@ -56,8 +42,6 @@ class AgentRunner:
         *,
         provenance: dict,
         token_limit: int | None = 50000,
-        context_policy: RoleContextPolicy | None = None,
-        memory_policy: ShortTermMemoryPolicy | None = None,
         auto_approve: bool = True,
         approval_handler=None,
         approval_tools: frozenset[str] | None = None,
@@ -80,16 +64,11 @@ class AgentRunner:
         self.registry, self.client, self.tools = registry, client, tools
         self.provenance = provenance
         self.token_limit = token_limit
-        self.context_policy = context_policy or RoleContextPolicy()
-        self.memory_policy = memory_policy or ShortTermMemoryPolicy()
-        self._memory_sessions = {}
         self.auto_approve = auto_approve
         self.approval_handler = approval_handler
         self.approval_tools = approval_tools
         self.checkpoints = CheckpointStore(client.log_path.parent / "lifecycle.sqlite3")
         self._active_states = {}
-        # (run, work, role) -> the role's most recent turn, handed to its next turn as previous_attempt.
-        self._last_transcripts = {}
         # (run_id, task_id, work_id) -> saved Coder conversation for append-only continuation across retry rounds.
         self._coder_sessions = {}
 
@@ -161,7 +140,7 @@ class AgentRunner:
                     return continued
                 # Plan/spec/model changed: drop stale session and start fresh.
                 self._coder_sessions.pop(key, None)
-        return hydrate_messages(role, request, compact=False)
+        return hydrate_messages(role, request)
 
     def _save_coder_session(self, result: dict) -> None:
         context = result.get("context") or {}
@@ -214,138 +193,11 @@ class AgentRunner:
         if self.token_limit is not None and usage["total_tokens"] >= self.token_limit:
             raise RunGuardError("budget_exceeded")
 
-    def _keep_transcript(self, state):
-        """Keep the role's full conversation for its next turn and, with content tracing on, write it to disk."""
-        context, request = state["context"], state["request"]
-        transcript = {
-            "version": 1, "run_id": request["run_id"], "work_id": request.get("work_id"),
-            "role": context["role"], "round": request.get("round", 0),
-            "status": state["status"], "turns": state["turn"], "agent_call_id": context["agent_call_id"],
-            "messages": self.client.trace.redact(deepcopy(state["messages"])),
-        }
-        key = (request["run_id"], request.get("work_id"), context["role"])
-        self._last_transcripts[key] = transcript
-        if not self.client.trace_content:
-            return
-        folder = self.client.log_path.parent / "memory"
-        folder.mkdir(parents=True, exist_ok=True)
-        name = f"{context['role'].lower()}-r{transcript['round']}-{context['agent_call_id'][:12]}.transcript.json"
-        (folder / name).write_text(json.dumps(transcript, ensure_ascii=False, indent=1), encoding="utf-8")
-
-    def _stored_transcript(self, request, role_name):
-        """The newest transcript of this role written for the same run and work, if any."""
-        folder = self.client.log_path.parent / "memory"
-        newest = None
-        for path in folder.glob(f"{role_name.lower()}-r*.transcript.json") if folder.is_dir() else ():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if data.get("run_id") != request["run_id"] or data.get("work_id") != request.get("work_id"):
-                continue
-            rank = (data.get("round", 0), path.stat().st_mtime)
-            if newest is None or rank > newest[0]:
-                newest = (rank, data)
-        return newest[1] if newest else None
-
-    def _previous_attempt(self, request, role_name):
-        """Newest messages of this role's previous turn within the token budget (chars / 4); older ones are counted."""
-        budget = self.memory_policy.previous_attempt_tokens
-        if not budget:
-            return None
-        if role_name == "Coder" and self.memory_policy.enabled:
-            budget = min(budget, 2500)
-        transcript = self._last_transcripts.get((request["run_id"], request.get("work_id"), role_name))
-        if transcript is None:
-            transcript = self._stored_transcript(request, role_name)  # a fresh runner, e.g. after a resume
-        if transcript is None:
-            return None
-        history = transcript["messages"][2:]  # the system prompt and the task message are sent again anyway
-        call_names = {}
-        for msg in history:
-            if isinstance(msg, dict) and msg.get("role") == "assistant":
-                for call in msg.get("tool_calls") or ():
-                    if isinstance(call, dict) and call.get("id"):
-                        call_names[call["id"]] = (call.get("function") or {}).get("name", "unknown")
-        compacted = [
-            compact_transcript_message(
-                msg,
-                tool_name=call_names.get(msg.get("tool_call_id"), "unknown") if isinstance(msg, dict) else "unknown",
-            )
-            for msg in history
-        ]
-        model_name = self._model_name(self.registry.get(role_name).spec) if role_name in self.registry.roles or any(r.role == role_name for r in self.registry.roles.values()) else None
-        kept, used = [], 0
-        for message in reversed(compacted):
-            size = estimate_tokens(message, model=model_name)
-            if used + size > budget:
-                break
-            kept.append(message)
-            used += size
-        kept.reverse()
-        return {"round": transcript["round"], "status": transcript["status"], "turns": transcript["turns"],
-                "omitted_earlier_messages": len(history) - len(kept), "estimated_tokens": used,
-                "messages": kept}
-
-    def _remember(self, context, kind, **data):
-        memory = self._memory_sessions.get(context.get("agent_call_id"))
-        if memory is None:
-            return
-        metrics = memory.append(
-            kind,
-            round_number=context.get("round", 0),
-            snapshot_transform=action_receipt if kind != "working_notes" else None,
-            **data,
-        )
-        # Memory is an audit artifact even when full LLM content tracing is off.
-        self.client.trace.emit(context, event="memory_saved", **metrics)
-        if metrics["compacted"]:
-            self.client.trace.emit(
-                context, event="memory_compacted", memory=memory.view(), **metrics
-            )
-        return metrics
-
-    def _write_working_notes(self, context, notes):
-        metrics = self._remember(context, "working_notes", notes=notes)
-        return {
-            "saved": True,
-            "revision": metrics["revision"],
-            "notes": metrics["stored_entry"]["notes"],
-        }
-
     async def _perform_tool(self, role, name, arguments, *, context, **kwargs):
-        try:
-            observation = await self.tools.execute(
-                role, name, arguments, context=context,
-                exclude_tools=self._excluded_tools(role), **kwargs
-            )
-        except (Exception, asyncio.CancelledError) as exc:
-            self._remember(
-                context,
-                "tool",
-                tool=name,
-                tool_call_id=kwargs.get("tool_call_id"),
-                arguments=arguments,
-                observation={"ok": False, "error_kind": type(exc).__name__},
-            )
-            raise
-        self._remember(
-            context,
-            "tool",
-            tool=name,
-            tool_call_id=kwargs.get("tool_call_id"),
-            arguments=arguments,
-            observation=observation,
+        return await self.tools.execute(
+            role, name, arguments, context=context,
+            exclude_tools=self._excluded_tools(role), **kwargs
         )
-        return observation
-
-    def _file_matches(self, path, digest):
-        try:
-            workspace = self.tools.workspace
-            text = workspace._read(workspace._path(path))
-            return hashlib.sha256(text.encode()).hexdigest() == digest
-        except (OSError, ValueError, UnicodeError):
-            return False
 
     async def __call__(self, name: str, request: dict) -> dict | str | RoleHandoff:
         with self.checkpoints.lock(request["run_id"]):
@@ -423,77 +275,12 @@ class AgentRunner:
                 "never edits baseline tests or implementation. All roles may read existing tests. "
                 "Coder candidate excludes Tester development tests. This benchmark contract overrides local demo test-edit guidance."
             )
-        if name == "Coder" and self.memory_policy.enabled:
-            identity = {
-                key: context[key]
-                for key in (
-                    "run_id",
-                    "task_id",
-                    "work_id",
-                    "scope",
-                    "agent_id",
-                    "registry_version",
-                    "prompt_version",
-                    "prompt_hash",
-                )
-            }
-            identity["baseline_ref"] = request.get(
-                "baseline_ref", self.tools.workspace.baseline_ref
-            )
-            memory = ShortTermMemory(
-                self.client.log_path.parent / "memory",
-                identity,
-                self.memory_policy,
-                redact=self.client.trace.redact,
-            )
-            if memory.revision:
-                request["role_memory"] = memory.view()
-                self.client.trace.emit(
-                    context,
-                    event="memory_loaded",
-                    path=str(memory.path),
-                    revision=memory.revision,
-                    memory=request["role_memory"],
-                )
-            self._memory_sessions[context["agent_call_id"]] = memory
-            if self.context_policy.enabled:
-                self.tools.bind_memory(
-                    context,
-                    lambda notes, call_context: self._write_working_notes(
-                        call_context, notes
-                    ),
-                )
-            report = request.get("artifacts", {}).get("test_report") or {}
-            self._remember(
-                context,
-                "round_started",
-                feedback={
-                    key: report[key]
-                    for key in ("status", "tests_run", "failed", "blocking_issues")
-                    if key in report
-                },
-            )
-        artifacts = request.get("artifacts") if isinstance(request.get("artifacts"), dict) else {}
-        # Coder có role_memory + previous_coder_report, Tester có previous_test_round (test đã sinh + ca fail):
-        # không gửi lặp transcript vòng trước.
-        summarized = ((name == "Coder" and request.get("role_memory"))
-                      or (name == "Tester" and artifacts.get("previous_test_round")))
-        if name != "Hub" and self.memory_policy.enabled and not summarized:
-            previous = self._previous_attempt(request, name)
-            if previous is not None:
-                request["previous_attempt"] = previous
         self.client.trace_event(context, "agent_started", request=request)
         try:
             output = await self._run(role, request, context)
         except AgentPaused:
             raise
         except (Exception, asyncio.CancelledError) as exc:
-            self._remember(
-                context,
-                "failure",
-                error_kind=type(exc).__name__,
-                code=getattr(exc, "code", getattr(exc, "reason", None)),
-            )
             frames = [
                 {
                     "file": Path(frame.filename).name,
@@ -512,9 +299,6 @@ class AgentRunner:
                 stack=frames,
             )
             raise
-        finally:
-            self.tools.unbind_memory(context)
-            self._memory_sessions.pop(context["agent_call_id"], None)
         self.client.trace_event(
             context,
             "agent_completed",
@@ -542,8 +326,6 @@ class AgentRunner:
                 "registry": self.registry.snapshot(),
                 "provenance": self.provenance,
                 "llm": self.client.config.model_dump(mode="json"),
-                "context": self.context_policy.model_dump(),
-                "memory": self.memory_policy.model_dump(),
                 "configs": {
                     str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in sorted((root / "configs").rglob("*.yaml"))
@@ -604,48 +386,27 @@ class AgentRunner:
                 )
             self._guard(state)
             context = state["context"]
-            saved_memory = state.get("memory")
-            if saved_memory:
-                memory = ShortTermMemory(
-                    self.client.log_path.parent / "memory",
-                    saved_memory["identity"],
-                    self.memory_policy,
-                    redact=self.client.trace.redact,
-                )
-                if memory.view() != saved_memory:
-                    raise LifecycleError("resume_memory_mismatch")
-                self._memory_sessions[invocation_id] = memory
-                if self.context_policy.enabled:
-                    self.tools.bind_memory(
-                        context, lambda notes, ctx: self._write_working_notes(ctx, notes)
-                    )
-            try:
-                if approval is not None:
-                    if not approval.approve:
-                        self._transition(state, "FAILED")
-                        state["error"] = "approval_rejected"
-                        self._save(state)
-                        raise LifecycleError("approval_rejected")
-                    state["approved_operation"] = state["pending_approval"]
-                self._emit(state, event="lifecycle_resumed", revision=state["revision"])
-                result = await self._drive(state)
-                self.client.trace_event(
-                    context,
-                    "agent_completed",
-                    output=result.output if isinstance(result, RoleHandoff) else result,
-                    runtime=result.runtime if isinstance(result, RoleHandoff) else {},
-                )
-                return result
-            finally:
-                self.tools.unbind_memory(context)
-                self._memory_sessions.pop(invocation_id, None)
+            if approval is not None:
+                if not approval.approve:
+                    self._transition(state, "FAILED")
+                    state["error"] = "approval_rejected"
+                    self._save(state)
+                    raise LifecycleError("approval_rejected")
+                state["approved_operation"] = state["pending_approval"]
+            self._emit(state, event="lifecycle_resumed", revision=state["revision"])
+            result = await self._drive(state)
+            self.client.trace_event(
+                context,
+                "agent_completed",
+                output=result.output if isinstance(result, RoleHandoff) else result,
+                runtime=result.runtime if isinstance(result, RoleHandoff) else {},
+            )
+            return result
 
     def _save(self, state):
         started = time.perf_counter()
         state["runtime"] = self.tools.snapshot_runtime(refresh_workspace=False)
         state["usage"] = self.client.usage.export_run(state["run_id"])
-        memory = self._memory_sessions.get(state["invocation_id"])
-        state["memory"] = memory.view() if memory else None
         snapshot_done = time.perf_counter()
         import base64
 
@@ -785,12 +546,7 @@ class AgentRunner:
                     pass
             raise
         finally:
-            latest = self._active_states.pop(identifier, None)
-            if latest is not None:
-                try:
-                    self._keep_transcript(latest)
-                except (OSError, TypeError, ValueError):
-                    pass  # The transcript is an aid; it never changes the role's outcome.
+            self._active_states.pop(identifier, None)
 
     def _guard(self, state):
         self._check_budget(state["request"])
@@ -856,32 +612,12 @@ class AgentRunner:
         messages = state["messages"]
         tail_notes: list[str] = []
         # Giữ messages[0] (system) và messages[1] (user_init) bất biến 100% suốt vòng đời activation để giữ KV-cache.
-        # Mọi trạng thái động (working_notes mới cập nhật, cảnh báo gần hết lượt, tiến độ Coder, gần deadline <120s)
+        # Mọi trạng thái động (cảnh báo gần hết lượt, tiến độ Coder, gần deadline <120s)
         # chỉ được nối vào tin nhắn `[Harness note]` ở cuối `prepared` (không sửa prefix).
-        memory = self._memory_sessions.get(state["invocation_id"])
-        if memory:
-            notes = next(
-                (
-                    item
-                    for item in memory.entries
-                    if item.get("kind") == "working_notes"
-                ),
-                None,
-            )
-            initial_rev = state.setdefault("initial_memory_revision", memory.revision if turn == 1 else 0)
-            if notes and memory.revision > initial_rev:
-                tail_notes.append(
-                    "Active working_notes (updated in this activation, rev "
-                    f"{memory.revision}): "
-                    + json.dumps(notes["notes"], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-                )
         preparation_started = time.perf_counter()
         raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
-        prepared, metrics = prepare_messages(
-            messages, self.context_policy, file_validator=self._file_matches
-        )
-        if metrics["after_chars"] < metrics["before_chars"]:
-            self.client.trace_event(call_context, "context_compacted", **metrics)
+        # Model nhận nguyên vẹn lịch sử (không cắt/nén); bản sao nông chỉ để nối `[Harness note]` mà không sửa state.
+        prepared = list(messages)
         remaining = effective_max - turn
         handoff_turn = effective_max - 1 if effective_max >= 3 else effective_max
         tool_turns_left = max(0, handoff_turn - turn)
@@ -954,19 +690,14 @@ class AgentRunner:
             )
         if tail_notes:
             prepared.append({"role": "user", "content": "[Harness note]\n" + "\n".join(tail_notes)})
-        declarations = raw_declarations
-        if self.context_policy.enabled:
-            declarations = compact_tools(declarations)
         # Giữ nguyên `tools_schema` cả ở lượt final_call (chỉ tắt bằng tool_choice="none") để bảo toàn KV-cache.
-        effective_tools = declarations
+        effective_tools = raw_declarations
         effective_tool_choice = "none" if (final_call and effective_tools) else "auto"
         model_name = self._model_name(role.spec)
         call_context["context_metrics"] = {
             "before": request_metrics(messages, raw_declarations, model=model_name),
             "after": request_metrics(prepared, effective_tools, model=model_name),
             "preparation_ms": round((time.perf_counter() - preparation_started) * 1000, 3),
-            "policy": self.context_policy.model_dump(),
-            "concise_version": CONCISE_VERSION if self.context_policy.concise_output else None,
         }
         state["inflight"] = {"kind": "llm", "turn": turn}
         self._save(state)
@@ -1060,8 +791,6 @@ class AgentRunner:
                 "Preserve all required fields and acceptance criteria; avoid repeated explanations.",
             )
             return
-        if message.get("content"):
-            self._remember(context, "assistant", content=message["content"])
         calls = message.get("tool_calls") or []
         for call in calls if isinstance(calls, list) else ():
             # A tool without parameters may arrive with empty arguments (streamed calls send no argument delta).
@@ -1205,13 +934,6 @@ class AgentRunner:
         except (ValueError, KeyError, TypeError) as exc:
             detail = f"Invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}" if isinstance(exc, json.JSONDecodeError) else "Tool arguments must be a JSON object"
             observation = {"ok": False, "error": detail}
-            self._remember(
-                context,
-                "tool",
-                tool=function.get("name"),
-                arguments=function.get("arguments"),
-                observation=observation,
-            )
             self.client.trace_event(
                 context,
                 "tool_arguments_invalid",
@@ -1245,37 +967,6 @@ class AgentRunner:
     async def _observe(self, state):
         call = state["calls"][state["tool_index"]]
         observation = state.pop("observation")
-        fn = call.get("function") if isinstance(call, dict) else None
-        if (
-            self.context_policy.enabled
-            and isinstance(fn, dict)
-            and fn.get("name") == "read_file"
-            and isinstance(observation, dict)
-            and observation.get("ok")
-        ):
-            data = observation.get("result")
-            if isinstance(data, dict) and isinstance(data.get("content"), str) and len(data["content"]) > 240:
-                try:
-                    req_args = json.loads(fn.get("arguments") or "{}")
-                except (ValueError, TypeError):
-                    req_args = {}
-                path = data.get("path") or req_args.get("path")
-                start_line = int(req_args.get("start_line") or 1)
-                end_line = req_args.get("end_line")
-                sha = hashlib.sha256(data["content"].encode("utf-8")).hexdigest()
-                if path and find_active_read_in_messages(state["messages"], path, start_line, end_line, sha):
-                    observation = {
-                        "ok": True,
-                        "result": {
-                            "path": path,
-                            "start_line": start_line,
-                            **({"end_line": end_line} if end_line is not None else {}),
-                            "unchanged": True,
-                            "already_in_context": True,
-                            "sha256": sha,
-                            "note": "File content is unchanged and already present in an earlier message above.",
-                        },
-                    }
         state["messages"].append(
             {
                 "role": "tool",

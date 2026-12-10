@@ -674,4 +674,5 @@ class CoderReportHandoffTests(unittest.IsolatedAsyncioTestCase):
         for role, req in agents.calls:
             self.assertNotIn("requirement", req, role)
             self.assertEqual(req["artifacts"]["task"], task_artifact, role)
+            self.assertNotIn("task_artifact", req, role)  # sent once, as artifacts.task
             self.assertNotIn("ac_catalog", req["artifacts"], role)

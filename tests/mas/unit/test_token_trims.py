@@ -1,12 +1,10 @@
-"""Giảm token cho Coder/Tester: spec bỏ phần trùng (AC có trong ac_catalog), run_tests luôn được rút gọn."""
+"""Giảm token cho Coder/Tester: spec bỏ phần trùng (AC có trong ac_catalog); không còn rút gọn output run_tests."""
 
-import json
 from pathlib import Path
 
 import yaml
 
 from raac.collaboration.levels.l3_collaboration.chain_handoff import prepare_role_request
-from raac.harness.layer2_core.context_manager import RoleContextPolicy, compact_test_messages, prepare_messages
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
 from raac.registry.loader import load_registry
 
@@ -40,32 +38,6 @@ def test_other_roles_and_requests_without_ac_catalog_keep_the_full_spec():
     assert prepare_role_request(plain, role="Coder")["artifacts"]["spec"] == SPEC
 
 
-def run_tests_messages(summary, results=40, stdout="x" * 20000):
-    report = {"tests_run": results, "failed": 1, "summary": summary,
-              "results": [{"test": f"t{i}", "status": "failed" if i == 3 else "passed",
-                           "details": "AssertionError: boom" if i == 3 else ""} for i in range(results)],
-              "execution": {"stdout": stdout, "stderr": ""}}
-    return [{"role": "system", "content": "s"}, {"role": "user", "content": "{}"},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "c1", "type": "function", "function": {"name": "run_tests", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"ok": True, "result": report})}]
-
-
-def test_run_tests_output_is_compacted_even_when_context_compaction_is_off():
-    log = "[INFO] start\n" + "noise line\n" * 3000 + "[ERROR] Tests run: 40, Failures: 1\n[INFO] BUILD FAILURE\n"
-    messages = run_tests_messages(log)
-    compact = compact_test_messages(messages, 8000)
-    content = compact[-1]["content"]
-    result = json.loads(content)["result"]
-    assert len(content) < 8000 and result["failed"] == 1 and "stdout" not in result["execution"]
-    assert any(item["status"] == "failed" and "boom" in item["details"] for item in result["results"])
-    assert result["summary"].rstrip().endswith("BUILD FAILURE") and result["summary"].startswith("[INFO] start")
-    prepared, _ = prepare_messages(messages, RoleContextPolicy(enabled=False, max_tool_output_chars=8000))
-    assert len(prepared[-1]["content"]) < 8000
-    small = run_tests_messages("ok", results=2, stdout="")
-    assert compact_test_messages(small, 8000)[-1]["content"] == small[-1]["content"]  # nhỏ thì giữ nguyên
-
-
 def test_hydrate_messages_uses_concise_json_for_coder_and_omits_absent_sections():
     registry = load_registry(ROOT / "registry")
     coder = registry.get("Coder")
@@ -94,13 +66,9 @@ def test_hydrate_messages_uses_concise_json_for_coder_and_omits_absent_sections(
         "Return one JSON object matching output_schema without Markdown fences or prose."
     )
 
-    with_history = {**base_request, "role_memory": {"conclusions": []}, "previous_attempt": []}
-    hydrated_suffix = hydrate_messages(coder, with_history)[0]["content"][len(coder.system_prompt):]
-    assert "role_memory" in hydrated_suffix
-    assert "previous_attempt" in hydrated_suffix
 
-
-def test_harness_yaml_defaults_keep_recent_turns_three_and_memory_disabled():
-    harness = yaml.safe_load((ROOT / "configs" / "harness.yaml").read_text(encoding="utf-8"))
-    assert harness["context"]["recent_tool_turns"] == 3
-    assert harness["memory"]["enabled"] is False
+def test_harness_yaml_has_no_memory_or_context_compaction_section():
+    for name in ("harness.yaml", "experiments/harness-no-budget.yaml"):
+        harness = yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))
+        assert "memory" not in harness
+        assert "context" not in harness

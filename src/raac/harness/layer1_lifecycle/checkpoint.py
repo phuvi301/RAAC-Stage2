@@ -39,7 +39,6 @@ class InvocationState(BaseModel):
     call_budget: int | None = Field(default=None, ge=1)
     call_extensions: int = Field(default=0, ge=0)
     last_extension_edit_count: int = Field(default=0, ge=0)
-    initial_memory_revision: int = Field(default=0, ge=0)
     output_recoveries: int = Field(default=0, ge=0, le=1)
     completion_error: Literal["empty_completion", "truncated_completion"] | None = None
     messages: list[dict[str, Any]]
@@ -54,7 +53,6 @@ class InvocationState(BaseModel):
     approved_operation: dict[str, Any] | None
     runtime: dict[str, Any]
     usage: list[dict[str, Any]]
-    memory: dict[str, Any] | None
     message: dict[str, Any] | None = None
     call_context: dict[str, Any] | None = None
     calls: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
@@ -195,6 +193,9 @@ class CheckpointStore:
                 or state.get("invocation_id") != invocation_id
             ):
                 raise LifecycleError("checkpoint_identity_or_version")
+            # Checkpoints written before short-term memory was removed carry these keys.
+            state.pop("memory", None)
+            state.pop("initial_memory_revision", None)
             if "phase" in state:
                 InvocationState.model_validate(state)
             return state

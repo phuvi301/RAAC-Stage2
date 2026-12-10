@@ -24,7 +24,6 @@ SLIM_PROVENANCE_EVENTS = frozenset({
     "llm_response",
     "llm_output_delta",
     "llm_tool_call_delta",
-    "context_compacted",
     "context_metrics",
 })
 

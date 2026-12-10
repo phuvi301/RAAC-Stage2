@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -29,7 +30,6 @@ from raac.common.agent_contracts import (
     RouterOutput,
     parse_role_output,
 )
-from raac.common.report_context import compact_test_report
 
 # L2 routes over its own fixed five-role catalog; L1 now uses a separate fixed workflow.
 L2_CATALOG: tuple[str, ...] = (
@@ -591,11 +591,11 @@ class L2Routing(BaseLevel):
                              "level": settings.level, **revision})
             update["iterations"] = [{"round": state.get("rounds", 0), "stage": "tester",
                                      "tests_passed": _state_tests_ok(next_state),
-                                     "test_report": compact_test_report(report)}]
+                                     "test_report": deepcopy(report)}]
             if route_after_l2_tester(next_state, settings) == "coder":
                 reason = "test_execution_error" if is_product_test_error(report) else "tests_failed"
                 update["feedback"] = {"from": "Tester", "reason": reason,
-                                      "content": compact_test_report(report)}
+                                      "content": deepcopy(report)}
                 engine._log({"event": "feedback_loop", "run_id": state.get("run_id"),
                              "level": settings.level, "round": state.get("rounds", 0),
                              "source": "Tester", "target": "Coder", "reason": reason})

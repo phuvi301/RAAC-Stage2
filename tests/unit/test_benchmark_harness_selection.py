@@ -21,7 +21,7 @@ async def test_selected_harness_reaches_level_and_provenance(tmp_path, monkeypat
 
     task = next(iter(load_tasks(ROOT / "data/tasks/benchmark105-v1.json").values()))
     harness_path = tmp_path / "harness.yaml"
-    harness = yaml.safe_load((ROOT / "configs/experiments/token_reduction/concise.yaml").read_text())
+    harness = yaml.safe_load((ROOT / "configs/experiments/harness-no-budget.yaml").read_text())
     harness_path.write_text(yaml.safe_dump(harness))
     config = yaml.safe_load((ROOT / "configs/benchmark.yaml").read_text())
     config["harness_config"] = str(harness_path)
@@ -46,7 +46,7 @@ async def test_selected_harness_reaches_level_and_provenance(tmp_path, monkeypat
     assert "configs/harness.yaml" not in configs
     assert configs[harness_path.as_posix()]["sha256"] == hashlib.sha256(harness_path.read_bytes()).hexdigest()
     assert result.provenance["effective_config"]["harness"] == harness
-    harness["context"]["concise_output"] = "yes"
+    harness["trace_content"] = "yes"  # strict schema: a non-boolean value is rejected before Docker/model
     harness_path.write_text(yaml.safe_dump(harness))
     with pytest.raises(ValueError):
         await run_task(task, level=level, repetition=1, output_dir=tmp_path / "invalid", config_path=config_path)
@@ -79,7 +79,7 @@ async def test_external_harness_change_rejects_batch_resume(tmp_path, monkeypatc
     await run_benchmark_batch(**kwargs)
     await run_benchmark_batch(**kwargs, resume=True)
     assert len(calls) == 3
-    harness["context"]["concise_output"] = True
+    harness["agent_timeout_seconds"] = 4096
     harness_path.write_text(yaml.safe_dump(harness))
     with pytest.raises(ValueError, match="fingerprint"):
         await run_benchmark_batch(**kwargs, resume=True)

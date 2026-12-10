@@ -24,8 +24,6 @@ from raac.collaboration.levels.l3_collaboration import (
 from raac.common.provenance import collect_provenance
 from raac.common.tracing import JSONLTrace
 from raac.harness.layer1_lifecycle import AgentRunner
-from raac.harness.layer2_core.context_manager import RoleContextPolicy
-from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
 from raac.harness.layer3_execution.local_executor import (
     LocalExecutionPolicy,
     LocalExecutor,
@@ -92,11 +90,6 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         agent_timeout_seconds=harness["agent_timeout_seconds"],
     )
     policy = LocalExecutionPolicy.model_validate(harness["execution"])
-    context_settings = dict(harness.get("context", {}))
-    if getattr(args, "context_enabled", None) is not None:  # bật/tắt cắt context theo từng lần chạy (web, orchestration)
-        context_settings["enabled"] = bool(args.context_enabled)
-    context_policy = RoleContextPolicy.model_validate(context_settings)
-    memory_policy = ShortTermMemoryPolicy.model_validate(harness.get("memory", {}))
 
     # Nạp registry và role models, chuẩn bị workspace và client LLM.
     registry = load_registry(project / "registry")
@@ -141,8 +134,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                  "coordinator_decision": engine_config or decision.model_dump(),
                  "trace_content": harness["trace_content"],
                  "stream": getattr(args, "stream", True),
-                 "execution": policy.model_dump(), "context": context_policy.model_dump(),
-                 "token_limit": harness["token_limit"], "memory": memory_policy.model_dump()}
+                 "execution": policy.model_dump(),
+                 "token_limit": harness["token_limit"]}
     provenance = collect_provenance(project, registry, [llm_path, harness_path, level_path], effective)
     provenance["task_snapshot"] = workspace.baseline_ref
     provenance["workspace"] = {"mode": "in_place", "project_dir": str(workspace.project),
@@ -183,8 +176,6 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         tools, # thực thi tool
         provenance=provenance, # Thông tin tin đi kèm log
         token_limit=harness["token_limit"], # Giới hạn token cho mỗi lần gọi LLM
-        context_policy=context_policy,  # quản lý ngữ cảnh cho các vai trò
-        memory_policy=memory_policy,
         auto_approve=not local,
         approval_handler=request_approval if approval_handler is not None else None,
         approval_tools=frozenset({"run_command", "run_tests"}),
@@ -323,13 +314,12 @@ async def terminal_approval(request):
 
 async def run_local(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", stream=False,
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
-                    max_review_rounds=None, max_dispatches=None, test_spec=None, context_enabled=None,
+                    max_review_rounds=None, max_dispatches=None, test_spec=None,
                     role_models=None, acceptance_criteria=None, resume_from=None,
                     task_artifact=None, requirement_profile=None):
     """Run one local request. No handler means process execution is denied.
 
     test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay.
-    context_enabled: ghi đè `context.enabled` của configs/harness.yaml.
     role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
     acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any.
     resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3.
@@ -342,7 +332,7 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                            topology=topology, level=level, model=model, base_url=None,
                            hub=hub, max_rounds=max_rounds, max_review_rounds=max_review_rounds,
                            max_dispatches=max_dispatches, stream=stream, test_spec=test_spec,
-                           context_enabled=context_enabled, role_models=role_models,
+                           role_models=role_models,
                            acceptance_criteria=list(acceptance_criteria or []),
                            resume_from=resume_from,
                            task_artifact=task_artifact, requirement_profile=requirement_profile)
@@ -395,7 +385,6 @@ def main(argv=None) -> int:
     parser.add_argument("--run-id", help="show-log: ID run cần đọc")
     parser.add_argument("--log", help="show-log: đường dẫn llm.jsonl hoặc file JSONL được dán")
     parser.add_argument("--details", action="store_true", help="show-log: mở nội dung trao đổi/tool")
-    parser.add_argument("--memory", action="store_true", help="show-log terminal: xem thêm snapshot và nhật ký memory Coder")
     parser.add_argument("--agent", help="show-log: lọc một role, ví dụ coder")
     parser.add_argument("--follow", action="store_true", help="show-log: theo dõi tới khi run kết thúc")
     parser.add_argument("--web", action="store_true", help="show-log: xem luồng trao đổi trên trình duyệt, tự cập nhật")
@@ -438,7 +427,7 @@ def main(argv=None) -> int:
                 serve_trace(log, port=args.port, agent=args.agent, open_browser=not args.no_open,
                             emit=lambda line: print(line, flush=True))
             else:
-                show_trace(log, details=args.details, agent=args.agent, follow=args.follow, memory=args.memory,
+                show_trace(log, details=args.details, agent=args.agent, follow=args.follow,
                            emit=lambda line: print(line, flush=True))
         except KeyboardInterrupt:
             return 130

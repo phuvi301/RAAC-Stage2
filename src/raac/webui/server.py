@@ -91,15 +91,6 @@ MODELS_FILE = ".raac/webui_models.json"
 MODEL_COMMENT_RE = re.compile(r"^\s*#\s*([A-Za-z0-9._-]+/[A-Za-z0-9._:-]+)\s*$")
 
 
-def harness_context_enabled(project: Path = PROJECT) -> bool:
-    """Giá trị mặc định `context.enabled` trong configs/harness.yaml (ô "Cắt bớt context" trên web bắt đầu từ đây)."""
-    try:
-        data = yaml.safe_load((project / "configs/harness.yaml").read_text(encoding="utf-8-sig")) or {}
-    except (OSError, ValueError):
-        return False
-    return bool((data.get("context") or {}).get("enabled", True))
-
-
 def _load_yaml_safe(path: Path) -> dict:
     try:
         if path.is_file():
@@ -463,7 +454,7 @@ class WebState:
                           "micro": micro_row})
         return {"state": gate.state(artifacts, "project_manager"), "tasks": items, "levels": list(LEVELS),
                 "summary": plan.get("summary", ""), "test_command": (plan.get("global_runtime_contract") or {}).get(
-                    "test_command", ""), "context_compaction": harness_context_enabled(self.project)}
+                    "test_command", "")}
 
     def task_detail(self, task_id: str) -> dict:
         artifacts = self.artifacts()
@@ -571,11 +562,9 @@ class WebState:
             )
 
     def start_task(self, task_id: str | None, level: str, approve: str, force: bool, gate_enabled: bool,
-                   topology: str | None = None, context_compaction: bool | None = None, *,
-                   model_stream: bool = True) -> dict:
+                   topology: str | None = None, *, model_stream: bool = True) -> dict:
         """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1/L2/L3).
-        topology: topology khi task chạy L3 (chain | chain_review_loop | star); None = theo configs/orchestration.yaml.
-        context_compaction: bật/tắt cắt bớt context của harness cho lần chạy này; None = theo configs/harness.yaml."""
+        topology: topology khi task chạy L3 (chain | chain_review_loop | star); None = theo configs/orchestration.yaml."""
         workspace = self.workspace or self.artifacts().workspace
         if topology not in (None, *TOPOLOGIES):
             raise ApiError(f"Topology phải là một trong {', '.join(TOPOLOGIES)}")
@@ -597,8 +586,6 @@ class WebState:
             if role_models:
                 model_note.extend(f"{k}={v}" for k, v in role_models.items())
             job.log(f"▶ {label}" + (" · tự duyệt mọi lệnh" if approve == "all" else "")
-                    + ("" if context_compaction is None else
-                       f" · cắt bớt context: {'bật' if context_compaction else 'tắt'}")
                     + (f" · model: {', '.join(model_note)}" if model_note else ""))
             cfg = orch_cfg.load_config()
             cfg.task_gate.run_test_command = gate_enabled
@@ -643,7 +630,7 @@ class WebState:
                     approval_handler=None if approve == "all" else job.approve,
                     env_handler=job.request_env,
                     event_handler=job.on_trace, on_task_event=on_event,
-                    run_ra=self.run_ra, run_mas=mas, context_compaction=context_compaction,
+                    run_ra=self.run_ra, run_mas=mas,
                 )
                 return {"tasks": res["completed_tasks"], "passed": res["status"] == "completed", **res}
 
@@ -662,7 +649,7 @@ class WebState:
                 approval_handler=None if approve == "all" else job.approve,
                 env_handler=job.request_env,
                 event_handler=job.on_trace, on_task_event=on_event,
-                run_ra=self.run_ra, run_mas=mas, context_compaction=context_compaction,
+                run_ra=self.run_ra, run_mas=mas,
             )
         return self.jobs.start("task", label, work).snapshot()
 
@@ -676,7 +663,7 @@ class WebState:
                                                                "arguments_hash")}, approve=True)
 
         async def run(workspace, requirement, topology="chain", approval_handler=None, *, level="L3",
-                      event_handler=None, model=None, hub=None, test_spec=None, context_enabled=None,
+                      event_handler=None, model=None, hub=None, test_spec=None,
                       role_models=None, acceptance_criteria=None, resume_from=None, task_artifact=None,
                       requirement_profile=None, run_handler=None, **_kwargs):
             def started(info):  # MAS báo run_id/log/topology ngay khi bắt đầu: web vẽ graph trực tiếp
@@ -688,7 +675,7 @@ class WebState:
                 approval_handler=approve_all if approve == "all" else (approval_handler or job.approve),
                 level=level, stream=model_stream, event_handler=event_handler or job.on_trace,
                 run_handler=started, model=model, hub=hub, test_spec=test_spec,
-                context_enabled=context_enabled, role_models=role_models,
+                role_models=role_models,
                 acceptance_criteria=acceptance_criteria, resume_from=resume_from,
                 task_artifact=task_artifact, requirement_profile=requirement_profile,
             )
@@ -709,7 +696,6 @@ class WebState:
         approve: str,
         gate_enabled: bool,
         topology: str | None = None,
-        context_compaction: bool | None = None,
         note: str | None = None,
         *,
         model_stream: bool = True,
@@ -742,8 +728,6 @@ class WebState:
                 model_note.extend(f"{k}={v}" for k, v in role_models.items())
             job.log(f"▶ {label} (từ {run_id})"
                     + (" · tự duyệt mọi lệnh" if approve == "all" else "")
-                    + ("" if context_compaction is None else
-                       f" · cắt bớt context: {'bật' if context_compaction else 'tắt'}")
                     + (f" · model: {', '.join(model_note)}" if model_note else "")
                     + (f" · ghi chú: {clean_note}" if clean_note else ""))
             cfg = orch_cfg.load_config()
@@ -777,7 +761,7 @@ class WebState:
                 approval_handler=None if approve == "all" else job.approve,
                 env_handler=job.request_env,
                 event_handler=job.on_trace, on_task_event=on_event,
-                run_mas=mas, context_compaction=context_compaction,
+                run_mas=mas,
                 note=clean_note, results_dir=results_dir, project=self.project,
             )
         return self.jobs.start("resume_role", label, work).snapshot()
@@ -1017,8 +1001,6 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                                                            "all" if body.get("approve") == "all" else "ask",
                                                            bool(body.get("force")), body.get("gate", True) is not False,
                                                            str(body["topology"]) if body.get("topology") else None,
-                                                           None if body.get("context") is None
-                                                           else bool(body.get("context")),
                                                            model_stream=body.get("model_stream", True) is not False),
                 "/api/env": lambda: state.save_env(body.get("values"), delete=body.get("delete")),
                 "/api/env/submit": lambda: state.submit_env_request(
@@ -1034,7 +1016,6 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                     "all" if body.get("approve") == "all" else "ask",
                     body.get("gate", True) is not False,
                     str(body["topology"]) if body.get("topology") else None,
-                    None if body.get("context") is None else bool(body.get("context")),
                     str(body.get("note", "")) or None,
                     model_stream=body.get("model_stream", True) is not False,
                 ),

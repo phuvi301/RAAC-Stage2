@@ -19,7 +19,6 @@ from pydantic import (
 )
 
 from raac.common.errors import WorkspaceIntegrityError
-from raac.common.working_memory import WorkingMemoryNotes
 
 from .local_executor import execution_context
 from .local_test_runner import normalize_pytest_report
@@ -225,13 +224,6 @@ class ToolOrchestrator:
         self.trace = trace
         self._evidence = {}
         self._observations = {}
-        self._memory_writers = {}
-
-    def bind_memory(self, context, writer):
-        self._memory_writers[(context.get("run_id"), context.get("agent_call_id"))] = writer
-
-    def unbind_memory(self, context):
-        self._memory_writers.pop((context.get("run_id"), context.get("agent_call_id")), None)
 
     @staticmethod
     def _sort_schema(value):

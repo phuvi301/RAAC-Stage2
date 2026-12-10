@@ -1,4 +1,4 @@
-"""Tests for tool cleanup, compaction-gated update_memory, list_files glob pattern, and run_tests compaction."""
+"""Tests for tool cleanup, removed update_memory, list_files glob pattern, and unclipped run_tests observations."""
 
 import json
 from pathlib import Path
@@ -8,8 +8,6 @@ import httpx
 import pytest
 
 from raac.harness.layer1_lifecycle import AgentRunner
-from raac.harness.layer2_core.command_output import compact_test_observation, strip_spring_boot_noise
-from raac.harness.layer2_core.context_manager import RoleContextPolicy, compact_test_messages, prepare_messages
 from raac.harness.layer3_execution.tool_orchestrator import DESCRIPTIONS, SCHEMAS, ToolOrchestrator
 from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
 from raac.llm.client import LLMClient
@@ -62,7 +60,7 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
         for role in registry.roles.values():
             assert removed not in role.tools
 
-    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.5; environment bị gỡ hoàn toàn.
+    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.6; environment bị gỡ hoàn toàn.
     coder = registry.get("Coder")
     tester = registry.get("Tester")
     assert "environment" not in registry.roles
@@ -91,7 +89,7 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_update_memory_is_only_exposed_when_compaction_is_enabled(tmp_path: Path):
+async def test_update_memory_is_never_exposed(tmp_path: Path):
     registry = load_registry(ROOT / "registry")
     notes = {
         "conclusions": [{"statement": "README exists", "evidence": ["README.md:1"]}],
@@ -99,8 +97,8 @@ async def test_update_memory_is_only_exposed_when_compaction_is_enabled(tmp_path
         "next_steps": ["Done"],
     }
 
-    async def run_with_compaction(enabled: bool):
-        sub = tmp_path / f"compaction-{enabled}"
+    async def run_once():
+        sub = tmp_path / "update-memory"
         workspace = _make_workspace(sub)
         tools = ToolOrchestrator(workspace)
         seen_tool_names: list[list[str]] = []
@@ -138,26 +136,19 @@ async def test_update_memory_is_only_exposed_when_compaction_is_enabled(tmp_path
             trace_content=True,
         )
         req = {
-            "run_id": f"run-{enabled}", "task_id": "t1", "work_id": "t1", "scope": "task",
+            "run_id": "run-update-memory", "task_id": "t1", "work_id": "t1", "scope": "task",
             "round": 1, "baseline_ref": workspace.baseline_ref, "output_schema": {},
         }
         try:
-            runner = AgentRunner(
-                registry, client, tools, provenance={},
-                context_policy=RoleContextPolicy(enabled=enabled),
-            )
+            runner = AgentRunner(registry, client, tools, provenance={})
             await runner("Coder", req)
         finally:
             await client.aclose()
         return seen_tool_names[0], seen_tool_results
 
-    tools_off, results_off = await run_with_compaction(False)
-    assert "update_memory" not in tools_off
-    assert results_off and results_off[0]["ok"] is False and results_off[0]["error_kind"] == "ToolNotAllowed"
-
-    tools_on, results_on = await run_with_compaction(True)
-    assert "update_memory" not in tools_on
-    assert results_on and results_on[0]["ok"] is False and results_on[0]["error_kind"] == "ToolNotAllowed"
+    tool_names, results = await run_once()
+    assert "update_memory" not in tool_names
+    assert results and results[0]["ok"] is False and results[0]["error_kind"] == "ToolNotAllowed"
 
 
 @pytest.mark.asyncio
@@ -214,7 +205,7 @@ async def test_list_files_glob_pattern_filtering(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_run_tests_compaction_keeps_all_failures_strips_spring_noise_and_preserves_full_observation_ref(tmp_path: Path):
+async def test_run_tests_observation_is_returned_unclipped_and_stored_by_observation_ref(tmp_path: Path):
     spring_log = (
         "[INFO] Scanning for projects...\n"
         "[INFO] --- surefire:3.5.4:test ---\n"
@@ -235,15 +226,6 @@ async def test_run_tests_compaction_keeps_all_failures_strips_spring_noise_and_p
         + "[INFO] Tests run: 40, Failures: 5, Errors: 1, Skipped: 0\n"
         + "[INFO] BUILD FAILURE\n"
     )
-    cleaned_log, filtered = strip_spring_boot_noise(spring_log)
-    assert filtered is True
-    assert "HikariPool-2 - Starting" not in cleaned_log
-    assert "Database JDBC URL" not in cleaned_log
-    assert ":: Spring Boot ::" not in cleaned_log
-    assert "AssertionError expected 400 got 201" in cleaned_log
-    assert "Tests run: 40, Failures: 5, Errors: 1, Skipped: 0" in cleaned_log
-    assert "BUILD FAILURE" in cleaned_log
-
     # Tạo report thật với 40 ca: 5 failed + 1 error + 34 passed, kèm execution.stdout trùng lặp 25KB & Mockito warning.
     all_results = []
     for i in range(40):
@@ -295,38 +277,12 @@ async def test_run_tests_compaction_keeps_all_failures_strips_spring_noise_and_p
     obs_ref = raw_obs["result"]["observation_ref"]
     assert obs_ref
 
-    messages = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "{}"},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "t1", "type": "function", "function": {"name": "run_tests", "arguments": "{}"}}
-        ]},
-        {"role": "tool", "tool_call_id": "t1", "content": json.dumps(raw_obs)},
-    ]
-
-    # Kiểm tra cả hai chế độ compaction OFF và ON đều nén tốt và giữ đủ mọi ca failed/error.
-    for enabled in (False, True):
-        prepared, _ = prepare_messages(messages, RoleContextPolicy(enabled=enabled, max_tool_output_chars=8000))
-        tool_msg = next(m for m in prepared if m.get("role") == "tool")
-        compacted_obs = json.loads(tool_msg["content"])
-        assert len(tool_msg["content"]) < 8000
-        res = compacted_obs["result"]
-        assert res["tests_run"] == 40 and res["failed"] == 6 and res["skipped"] == 0
-        assert res["observation_ref"] == obs_ref
-        assert "stdout" not in res["execution"]
-        assert "Mockito is currently self-attaching" not in res["execution"]["stderr"]
-        assert "HikariPool-2 - Starting" not in res["summary"]
-        assert "BUILD FAILURE" in res["summary"]
-        # Mọi ca failed/error (cả 6 ca) đều phải được giữ nguyên vẹn không sót ca nào!
-        kept_bad = [item for item in res["results"] if item["status"] in {"failed", "error"}]
-        assert {item["test"] for item in kept_bad} == {
-            *(f"vn.clinic.TestClass.failCase{i}" for i in range(5)),
-            "vn.clinic.TestClass.errorCase",
-        }
-        # Danh sách ca passed đã được rút gọn và ghi rõ số lượng bị lược.
-        assert res["report_context"]["passed_cases_omitted"] > 0
-        assert res["report_context"]["result_status_counts"] == {"failed": 5, "error": 1, "passed": 34}
-        assert res["report_context"]["spring_boot_logs_filtered"] is True
+    # Không còn rút gọn: model nhận nguyên vẹn summary, mọi ca và execution.stdout của run_tests.
+    res = raw_obs["result"]
+    assert res["summary"] == spring_log
+    assert len(res["results"]) == 40
+    assert res["execution"]["stdout"] == full_report["execution"]["stdout"]
+    assert "report_context" not in res
 
     # Kiểm tra bản đầy đủ lưu trong observation_ref vẫn còn nguyên vẹn cả 40 kết quả & full summary qua read_tool_result!
     from raac.registry.loader import LoadedRole

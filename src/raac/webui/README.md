@@ -42,8 +42,8 @@ linear-routed, L3 chain/star/...):
 - token vào/ra và số lượt gọi model của từng role, tool gần nhất;
 - tổng token, thứ tự role đã chạy, lý do dừng;
 - nút mở trace viewer đầy đủ của MAS;
-- bấm vào một role để xem **đầu vào** (request đầu tiên mỗi lần role được kích hoạt: các phần lớn như artifacts,
-  previous_attempt, role_memory xếp trước kèm số ký tự, system prompt, JSON gốc) và **bản bàn giao** của nó (đầu ra
+- bấm vào một role để xem **đầu vào** (request đầu tiên mỗi lần role được kích hoạt: các phần lớn như artifacts
+  xếp trước kèm số ký tự, system prompt, JSON gốc) và **bản bàn giao** của nó (đầu ra
   mỗi lần role đó chạy xong, hoặc lỗi), mỗi trường là một mục
   mở/đóng, kèm JSON gốc.
 

@@ -2,7 +2,6 @@
 
 import {indexUsage, tokenLabel, summarizeCache} from "/usage.mjs";
 import {layout, summarize, STATUS_LABELS, topologyForRun} from "/graph.mjs";
-import {memorySummary, memoryEntryTitle, mergeMemoryPage, memoryRevisionLabel, memoryChangeSummary, mergeMemoryHistory} from "/memory.mjs";
 
 // All log content is inserted as text, including code and nested JSON strings.
 const $ = id => document.getElementById(id);
@@ -32,10 +31,9 @@ async function refreshRuns() {
 }
 const colors = {router:"#556db4",environment:"#477b9e",analyst:"#6186b9",planner:"#9170ae",coder:"#248e83",tester:"#c18a38",reviewer:"#a46f82",mas:"#6f8792"};
 const names = {router:"Router",environment:"Environment",analyst:"Analyst",planner:"Planner",coder:"Coder",tester:"Tester",reviewer:"Reviewer",mas:"MAS"};
-const labels = {requirement:"Yêu cầu",incoming_message:"Bàn giao đầu vào",artifacts:"Tài liệu và kết quả",spec:"Đặc tả",plan:"Kế hoạch",summary:"Tóm tắt",acceptance_criteria:"Tiêu chí nghiệm thu",constraints:"Ràng buộc",approach:"Phương án",steps:"Các bước",risks:"Rủi ro",content:"Nội dung",messages:"Messages",role:"Vai trò",tool_calls:"Yêu cầu tool",arguments:"Tham số",result:"Kết quả",execution:"Thực thi",stdout:"stdout",stderr:"stderr",tests_run:"Số test",failed:"Test lỗi",status:"Trạng thái",verdict:"Phán quyết",notes:"Ghi chú",patch:"Patch",test_cases:"Các test case",code:"Mã lỗi",error:"Lỗi",error_kind:"Loại lỗi",path:"Đường dẫn",command:"Lệnh",repository_files:"Danh sách file",repository_changes:"File thay đổi",from:"Bên gửi",output_schema:"Cấu trúc kết quả yêu cầu",role_memory:"Memory các vòng trước",entries:"Các bản ghi",identity:"Phạm vi memory",revision:"Revision",compactions:"Số lần compact",estimated_tokens:"Token ước lượng",kind:"Loại bản ghi",round:"Vòng",sequence:"Thứ tự",observation:"Quan sát thực tế",tool:"Tool",feedback:"Phản hồi",preview:"Nội dung rút gọn",tool_counts:"Số lần dùng tool",changed_files:"File đã thay đổi",working_notes:"Ghi chú làm việc",conclusions:"Kết luận",ruled_out:"Giả thuyết đã loại",next_steps:"Bước tiếp theo",statement:"Kết luận",evidence:"Bằng chứng tham chiếu",hypothesis:"Giả thuyết",reason:"Lý do",detail_ref:"Chi tiết trong journal"};
+const labels = {requirement:"Yêu cầu",incoming_message:"Bàn giao đầu vào",artifacts:"Tài liệu và kết quả",spec:"Đặc tả",plan:"Kế hoạch",summary:"Tóm tắt",acceptance_criteria:"Tiêu chí nghiệm thu",constraints:"Ràng buộc",approach:"Phương án",steps:"Các bước",risks:"Rủi ro",content:"Nội dung",messages:"Messages",role:"Vai trò",tool_calls:"Yêu cầu tool",arguments:"Tham số",result:"Kết quả",execution:"Thực thi",stdout:"stdout",stderr:"stderr",tests_run:"Số test",failed:"Test lỗi",status:"Trạng thái",verdict:"Phán quyết",notes:"Ghi chú",patch:"Patch",test_cases:"Các test case",code:"Mã lỗi",error:"Lỗi",error_kind:"Loại lỗi",path:"Đường dẫn",command:"Lệnh",repository_files:"Danh sách file",repository_changes:"File thay đổi",from:"Bên gửi",output_schema:"Cấu trúc kết quả yêu cầu",entries:"Các bản ghi",revision:"Revision",estimated_tokens:"Token ước lượng",kind:"Loại bản ghi",round:"Vòng",sequence:"Thứ tự",observation:"Quan sát thực tế",tool:"Tool",feedback:"Phản hồi",preview:"Nội dung rút gọn",tool_counts:"Số lần dùng tool",changed_files:"File đã thay đổi",working_notes:"Ghi chú làm việc",conclusions:"Kết luận",ruled_out:"Giả thuyết đã loại",next_steps:"Bước tiếp theo",statement:"Kết luận",evidence:"Bằng chứng tham chiếu",hypothesis:"Giả thuyết",reason:"Lý do",detail_ref:"Chi tiết trong journal"};
 const state = {events:[], ids:new Set(), cards:new Map(), usageSlots:new Map(), cursor:0, paused:false, role:"", query:"", initial:true, warnings:new Set(), completed:false, routing:null};
 const flow = {topology:null, name:"", selected:null, request:0, declared:false};
-const memoryState = {loaded:false, busy:false, id:"", revision:null, journal:null, journalBusy:false, history:null, historyBusy:false, changeRequest:0};
 const number = value => Number(value || 0).toLocaleString("en-US");
 const normalize = value => String(value).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g,"d");
 function node(tag, className, text) {const el=document.createElement(tag); if(className) el.className=className; if(text!==undefined) el.textContent=String(text); return el;}
@@ -394,123 +392,6 @@ async function loadTopology(name) {
   }
 }
 
-function resetMemoryChanges() {
-  memoryState.history=null;memoryState.changeRequest++;
-  $("memory-revision").replaceChildren();$("memory-change-content").replaceChildren();
-  $("memory-change-status").textContent="";$("memory-history-more").hidden=true;
-}
-async function loadMemoryChange() {
-  const id=memoryState.id, revision=$("memory-revision").value, request=++memoryState.changeRequest;
-  if(!id || !revision)return;
-  $("memory-change-status").textContent="Đang đọc thay đổi…";$("memory-change-content").replaceChildren();
-  try {
-    const response=await traceFetch(`/api/memory/change?id=${encodeURIComponent(id)}&revision=${revision}`,{cache:"no-store"});
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    const change=await response.json();if(memoryState.id!==id || request!==memoryState.changeRequest)return;
-    $("memory-change-status").textContent=memoryChangeSummary(change);
-    const target=$("memory-change-content");
-    if(change.metadata?.timestamp)target.append(node("p","memory-file",`Lưu lúc ${clock(change.metadata.timestamp)} · giờ Việt Nam`));
-    if(change.available) {
-      const before=change.before,after=change.after;
-      target.append(node("p","memory-size",`${before.entries} → ${after.entries} mục trong bộ nhớ · token ước lượng ${before.estimated_tokens ?? "?"} → ${after.estimated_tokens ?? "?"}`));
-      if(change.metadata?.compacted)target.append(node("p","memory-compacted",`Compact sau khi thêm bản ghi: ~${change.metadata.before_estimated_tokens ?? "?"} → ~${change.metadata.after_estimated_tokens ?? "?"} token. Journal vẫn giữ nội dung gốc.`));
-      for(const [field,title,style] of [["added","Được thêm","added"],["removed","Bị bỏ khỏi snapshot","removed"],["updated","Rút gọn / thay đổi","updated"]]) {
-        if(!change[field].length)continue;
-        target.append(node("h3","",`${title} · ${change[field].length}`));
-        for(const item of change[field]) {
-          const details=node("details",`memory-entry memory-diff-${style}`),entry=field==="updated"?item.after:item;
-          details.append(node("summary","",memoryEntryTitle(entry)));
-          details.addEventListener("toggle",()=>{
-            if(!details.open || details.dataset.loaded)return;
-            if(field==="updated") {
-              const columns=node("div","memory-diff-columns");
-              for(const [key,label] of [["before","Trước"],["after","Sau"]]){const column=node("div");column.append(node("h4","",label),dataView(item[key]));columns.append(column);}
-              details.append(columns);
-            } else details.append(dataView(item));
-            details.dataset.loaded="true";
-          });
-          target.append(details);
-        }
-      }
-    }
-    for(const warning of change.warnings||[])target.append(node("p","memory-warning",warning));
-  } catch(error){if(memoryState.id===id && request===memoryState.changeRequest)$("memory-change-status").textContent=`Chưa đọc được thay đổi: ${error.message}`;}
-}
-async function loadMemoryHistory(more=false) {
-  if(!memoryState.id || memoryState.historyBusy)return;
-  const id=memoryState.id,previous=memoryState.history,selected=$("memory-revision").value;
-  memoryState.historyBusy=true;$("memory-history-more").disabled=true;
-  try {
-    const cursor=more && previous?.id===id?previous.cursor:0;
-    const response=await traceFetch(`/api/memory/history?id=${encodeURIComponent(id)}&cursor=${cursor}`,{cache:"no-store"});
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    const page=await response.json();if(memoryState.id!==id)return;
-    const history=mergeMemoryHistory(more?previous:null,page);memoryState.history=history;
-    const select=$("memory-revision");select.replaceChildren();
-    for(const row of history.revisions){const option=node("option","",memoryRevisionLabel(row));option.value=row.revision;select.append(option);}
-    if(history.revisions.some(row=>String(row.revision)===selected))select.value=selected;
-    $("memory-history-more").hidden=!history.has_more;
-    if(history.revisions.length)await loadMemoryChange();else $("memory-change-status").textContent="Chưa có revision đã lưu.";
-    for(const warning of history.warnings||[])$("memory-change-content").append(node("p","memory-warning",warning));
-  } catch(error){if(memoryState.id===id)$("memory-change-status").textContent=`Chưa đọc được lịch sử: ${error.message}`;}
-  finally {memoryState.historyBusy=false;$("memory-history-more").disabled=false;}
-}
-function resetMemoryJournal() {
-  resetMemoryChanges();
-  memoryState.journal=null;
-  $("memory-entries").replaceChildren();
-  $("memory-journal-count").textContent="";
-  $("memory-more").hidden=true;
-}
-async function loadMemoryJournal() {
-  if(!memoryState.id || memoryState.journalBusy)return;
-  memoryState.journalBusy=true;$("memory-more").disabled=true;
-  const id=memoryState.id, previous=memoryState.journal;
-  try {
-    const cursor=previous?.id===id?previous.cursor:0;
-    const response=await traceFetch(`/api/memory?id=${encodeURIComponent(id)}&cursor=${cursor}`,{cache:"no-store"});
-    if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    const page=await response.json();if(memoryState.id!==id)return;
-    const before=page.reset?0:previous?.entries.length||0;
-    if(page.reset)$("memory-entries").replaceChildren();
-    const merged=mergeMemoryPage(previous,page);memoryState.journal=merged;
-    for(const entry of merged.entries.slice(before)) {
-      const details=node("details","memory-entry");
-      details.append(node("summary","",memoryEntryTitle(entry)));
-      details.addEventListener("toggle",()=>{if(details.open&&!details.dataset.loaded){details.append(dataView(entry));details.dataset.loaded="true";}});
-      $("memory-entries").append(details);
-    }
-    $("memory-journal-count").textContent=` · ${number(merged.entries.length)} bản ghi đã tải`;
-    $("memory-more").hidden=!page.has_more;
-    if(page.warnings?.length)$("memory-warning").textContent=page.warnings.join(" ");
-  } catch(error) {$("memory-warning").textContent=`Chưa đọc được nhật ký memory: ${error.message}`;}
-  finally {memoryState.journalBusy=false;$("memory-more").disabled=false;}
-}
-async function refreshMemory() {
-  if(memoryState.busy)return;memoryState.busy=true;
-  try {
-    const response=await traceFetch("/api/memory",{cache:"no-store"});if(!response.ok)throw new Error(`HTTP ${response.status}`);
-    const data=await response.json(), memories=data.memories||[];
-    memoryState.loaded=true;$("memory-count").textContent=`${memories.length} phạm vi`;
-    $("memory-warning").textContent=(data.warnings||[]).join(" ");
-    $("memory-empty").hidden=memories.length>0;$("memory-content").hidden=!memories.length;
-    if(!memories.length){memoryState.id="";memoryState.revision=null;resetMemoryJournal();return;}
-    const selected=memories.find(item=>item.id===memoryState.id)||memories[0];
-    if(selected.id!==memoryState.id){memoryState.id=selected.id;memoryState.revision=null;resetMemoryJournal();}
-    const select=$("memory-scope");select.replaceChildren();
-    for(const saved of memories){const option=node("option","",`${saved.identity?.work_id||saved.id} · ${memorySummary(saved)}`);option.value=saved.id;select.append(option);}
-    select.value=memoryState.id;
-    $("memory-status").textContent=memorySummary(selected);
-    $("memory-file").textContent=selected.snapshot_file||"";
-    if(memoryState.revision!==selected.revision){$("memory-snapshot").replaceChildren(dataView(selected));memoryState.revision=selected.revision;}
-    $("memory-journal").hidden=!selected.journal_available;
-    $("memory-changes-toggle").disabled=!selected.journal_available;
-    if(!$("memory-changes").hidden && memoryState.history?.latest_revision!==selected.revision)await loadMemoryHistory();
-    if($("memory-journal").open && (!memoryState.journal || !memoryState.journal.has_more))await loadMemoryJournal();
-  } catch(error){$("memory-warning").textContent=`Chưa đọc được memory: ${error.message}`;}
-  finally{memoryState.busy=false;}
-}
-
 function mergeResponseError(events, event) {
   if(event.event!=="llm_response" || !event.llm_error || !event.llm_call_id)return null;
   const call=events.find(item=>item.event==="llm_call" && item.llm_error &&
@@ -551,7 +432,6 @@ async function poll() {
     if(changed){
       updateStats();updateCommunicationUsage();updateFilters();renderFlow();renderAssumptions();
     }
-    if(!memoryState.loaded || $("memory-panel").open || data.events.some(event=>event.event.startsWith("memory_")))await refreshMemory();
     $("connection").textContent=data.has_more?"Đang đọc thêm…":state.completed?"Đã đọc đến cuối run":"Đang theo dõi · 1,5 giây/lần";
     delay=data.has_more?20:state.completed?4000:1500;
   } catch(error) {$("connection").textContent=`Mất kết nối · ${error.message}. Đang thử lại…`;delay=3000;}
@@ -561,17 +441,4 @@ $("search").addEventListener("input",event=>{state.query=normalize(event.target.
 $("run-select").addEventListener("change",event=>{location.search=event.target.value ? `?run=${encodeURIComponent(event.target.value)}` : "";});
 $("errors-only").addEventListener("change",updateFilters);$("technical").addEventListener("change",updateFilters);
 $("pause").addEventListener("click",()=>{state.paused=!state.paused;$("pause").textContent=state.paused?"Tiếp tục cập nhật":"Tạm dừng cập nhật";});
-$("memory-panel").addEventListener("toggle",()=>{if($("memory-panel").open)refreshMemory();});
-$("memory-journal").addEventListener("toggle",()=>{if($("memory-journal").open)loadMemoryJournal();});
-$("memory-more").addEventListener("click",loadMemoryJournal);
-$("memory-refresh").addEventListener("click",refreshMemory);
-$("memory-changes-toggle").addEventListener("click",()=>{
-  const panel=$("memory-changes");panel.hidden=!panel.hidden;
-  $("memory-changes-toggle").setAttribute("aria-expanded",String(!panel.hidden));
-  $("memory-changes-toggle").textContent=panel.hidden?"Xem thay đổi memory":"Ẩn thay đổi memory";
-  if(!panel.hidden)loadMemoryHistory();
-});
-$("memory-revision").addEventListener("change",loadMemoryChange);
-$("memory-history-more").addEventListener("click",()=>loadMemoryHistory(true));
-$("memory-scope").addEventListener("change",event=>{memoryState.id=event.target.value;memoryState.revision=null;resetMemoryJournal();refreshMemory();});
 poll();

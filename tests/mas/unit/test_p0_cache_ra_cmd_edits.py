@@ -1,7 +1,7 @@
 """Kiểm chứng 4 hạng mục P0:
 1. Đóng băng 100% tools_schema, msg[0], msg[1] (sort_keys), đẩy immutable_contract lên đầu, chuyển trạng thái động xuống cuối (bỏ seconds_left).
 2. Bỏ gọi RA khi force_level đang bật (trừ always_run_ra=True).
-3. Cắt cứng stdout/stderr run_command/run_commands & hiệu chỉnh bộ ước lượng token theo model.
+3. Hiệu chỉnh bộ ước lượng token theo model (cắt output run_command đã gỡ cùng context compaction).
 4. Gỡ apply_patch khỏi Coder, nâng cấp replace_text (multi-edit) và thêm batch JSON edit_files / replace_texts.
 """
 
@@ -20,12 +20,6 @@ from raac.collaboration.levels.l3_collaboration.chain_handoff import (
     prepare_role_request,
 )
 from raac.harness.layer1_lifecycle import AgentRunner
-from raac.harness.layer2_core.command_output import clip_command_output_text, compact_command_observation
-from raac.harness.layer2_core.context_manager import (
-    RoleContextPolicy,
-    compact_command_messages,
-    prepare_messages,
-)
 from raac.harness.layer2_core.context_metrics import chars_per_token_for_model, estimate_tokens, request_metrics
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages, serialize_task_message
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
@@ -118,7 +112,7 @@ def test_immutable_contract_hoisted_first_across_all_roles_and_tasks():
     prefixes = {}
     for role_name in ("Analyst", "Planner", "Coder", "Tester", "Reviewer"):
         role_req = prepare_role_request(base_req, role=role_name)
-        msgs = hydrate_messages(registry.get(role_name), role_req, compact=False)
+        msgs = hydrate_messages(registry.get(role_name), role_req)
         raw = msgs[1]["content"]
         assert raw.startswith('{"immutable_contract":'), f"{role_name} did not hoist immutable_contract first"
         parsed = json.loads(raw)
@@ -127,13 +121,13 @@ def test_immutable_contract_hoisted_first_across_all_roles_and_tasks():
     assert len(set(prefixes.values())) == 1
 
     # Tính tất định: đổi thứ tự khóa đầu vào không làm đổi chuỗi msg[1].
-    s1 = serialize_task_message({"z": 1, "a": {"k2": 2, "k1": 1}}, compact=False)
-    s2 = serialize_task_message({"a": {"k1": 1, "k2": 2}, "z": 1}, compact=False)
+    s1 = serialize_task_message({"z": 1, "a": {"k2": 2, "k1": 1}})
+    s2 = serialize_task_message({"a": {"k1": 1, "k2": 2}, "z": 1})
     assert s1 == s2 == '{"a":{"k1":1,"k2":2},"z":1}'
 
 
 @pytest.mark.asyncio
-async def test_prefix_stays_100_percent_frozen_across_coder_turns_with_memory_and_no_seconds_left(tmp_path):
+async def test_prefix_stays_100_percent_frozen_across_coder_turns_and_no_seconds_left(tmp_path):
     workspace = _make_workspace(tmp_path)
     tools = ToolOrchestrator(workspace)
     registry = load_registry(ROOT / "registry")
@@ -181,7 +175,7 @@ async def test_prefix_stays_100_percent_frozen_across_coder_turns_with_memory_an
         "output_schema": {},
     }
     try:
-        runner = AgentRunner(registry, client, tools, provenance={}, context_policy=RoleContextPolicy(enabled=True))
+        runner = AgentRunner(registry, client, tools, provenance={})
         await runner("Coder", req)
     finally:
         await client.aclose()
@@ -299,55 +293,7 @@ def test_force_level_skips_ra_by_default_and_honors_always_run_ra(tmp_path):
     assert ra_calls == ["T1"]
 
 
-# ---------------------------------------------------------------- 3. Command output cap & calibrated token estimator
-
-
-def test_run_command_and_run_commands_outputs_are_hard_capped_even_when_compaction_off():
-    maven_log = (
-        "[INFO] Scanning for projects...\n"
-        + "[INFO] Downloading from central: https://repo.maven.apache.org/foo.jar\n" * 600
-        + "[INFO] Noise middle line\n" * 4000
-        + "[ERROR] Failed test: CourseEditorPageTest.shouldNavigate:134 AssertionError\n"
-        + "[INFO] More middle noise\n" * 4000
-        + "[ERROR] Tests run: 101, Failures: 1, Errors: 0, Skipped: 0\n"
-        + "[INFO] BUILD FAILURE\n"
-    )
-    assert len(maven_log) > 130_000
-    obs = {
-        "ok": True,
-        "result": {
-            "command": ["cmd", "/c", "mvnw.cmd -B test"],
-            "cwd": "backend",
-            "status": "completed",
-            "exit_code": 1,
-            "stdout": maven_log,
-            "stderr": "",
-            "observation_ref": "ref-mvn-1",
-        },
-    }
-    messages = [
-        {"role": "system", "content": "s"},
-        {"role": "user", "content": "{}"},
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "c1", "type": "function", "function": {"name": "run_command", "arguments": "{}"}},
-        ]},
-        {"role": "tool", "tool_call_id": "c1", "content": json.dumps(obs)},
-    ]
-    prepared, _ = prepare_messages(messages, RoleContextPolicy(enabled=False, max_tool_output_chars=8000))
-    tool_content = prepared[-1]["content"]
-    assert len(tool_content) <= 8800
-    parsed = json.loads(tool_content)["result"]
-    assert parsed["output_clipped"] is True
-    assert parsed["observation_ref"] == "ref-mvn-1"
-    assert parsed["stdout_total_chars"] == len(maven_log)
-    assert "CourseEditorPageTest.shouldNavigate:134" in parsed["stdout"]
-    assert "BUILD FAILURE" in parsed["stdout"]
-    assert "Downloading from central" not in parsed["stdout"]
-
-    # clip_command_output_text giữ nguyên text ngắn.
-    short, was_clipped = clip_command_output_text("hello", 1000)
-    assert short == "hello" and was_clipped is False
-    assert compact_command_messages(messages, 8000)[-1]["content"] == tool_content
+# ---------------------------------------------------------------- 3. Calibrated token estimator
 
 
 def test_token_estimator_calibrates_by_model_family():

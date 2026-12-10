@@ -13,8 +13,6 @@ from raac.collaboration.levels.l3_collaboration import (
 )
 from raac.common.provenance import collect_provenance
 from raac.harness.layer1_lifecycle import AgentRunner
-from raac.harness.layer2_core.context_manager import RoleContextPolicy
-from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
 from raac.harness.layer3_execution.sandbox.batch import atomic_json
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.llm.client import LLMClient
@@ -52,9 +50,7 @@ async def run_chain(task: Task, *, run_id: str, workspace, registry, llm_config,
 
     tools = ToolOrchestrator(workspace, timeout_seconds=workspace.executor.policy.timeout_seconds + 15,
                              trace=trace_tool)
-    runner = AgentRunner(registry, client, tools, provenance=provenance, token_limit=harness["token_limit"],
-        context_policy=RoleContextPolicy.model_validate(harness.get("context", {})),
-        memory_policy=ShortTermMemoryPolicy.model_validate(harness.get("memory", {})))
+    runner = AgentRunner(registry, client, tools, provenance=provenance, token_limit=harness["token_limit"])
     work = WorkItem(run_id=run_id, task_id=task.id, work_id=task.id, scope="task",
                     requirement=workspace.requirement, baseline_ref=workspace.baseline_ref)
     record = {"status": "error", "events": [], "provenance": provenance}

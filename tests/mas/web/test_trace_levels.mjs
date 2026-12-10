@@ -55,7 +55,7 @@ test("late topology responses cannot overwrite a newer level and failed fetch ca
   const context=vm.createContext({flow:{name:"",request:0},
     $:id=>{if(!elements.has(id))elements.set(id,{replaceChildren(){}});return elements.get(id);},
     node:()=>({}),renderFlow:()=>{},traceFetch:()=>new Promise(resolve=>pending.push(resolve))});
-  vm.runInContext(source.slice(source.indexOf("async function loadTopology("),source.indexOf("function resetMemoryChanges")),context);
+  vm.runInContext(source.slice(source.indexOf("async function loadTopology("),source.indexOf("function mergeResponseError(")),context);
   const first=context.loadTopology("linear"),second=context.loadTopology("linear-routed");
   pending[1]({ok:true,json:async()=>topology});await second;
   pending[0]({ok:true,json:async()=>({topology_id:"linear"})});await first;

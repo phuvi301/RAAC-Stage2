@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 # Các khoá do runner tự thêm vào tin nhắn task; build lại từ đầu mỗi lần chạy.
+# previous_attempt/role_memory chỉ còn xuất hiện trong log cũ (trước khi gỡ short-term memory).
 RUNNER_KEYS = ("repository_files", "repository_listing_truncated", "execution_environment",
                "previous_attempt", "role_memory", "runtime_progress")
 
@@ -61,36 +62,10 @@ def rebuild_request(log_path: Path, role_id: str, round_number: int | None = Non
     raise SystemExit("Không dựng lại được đầu vào: log thiếu nội dung (cần trace_content: true)")
 
 
-def seed_previous_attempt(old_log: Path, new_dir: Path, role_name: str, run_id: str, work_id, round_number) -> bool:
-    """Cho role nhận lại lượt lỗi trước của chính nó, như một lần thử lại: chép transcript cũ sang run mới."""
-    folder = old_log.parent / "memory"
-    best = None
-    for path in folder.glob(f"{role_name.lower()}-r*.transcript.json") if folder.is_dir() else ():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if round_number is not None and data.get("round") != round_number:
-            continue
-        rank = (data.get("round", 0), path.stat().st_mtime)
-        if best is None or rank > best[0]:
-            best = (rank, path, data)
-    if best is None:
-        return False
-    _, path, data = best
-    target = new_dir / "memory"
-    target.mkdir(parents=True, exist_ok=True)
-    (target / path.name).write_text(
-        json.dumps({**data, "run_id": run_id, "work_id": work_id}, ensure_ascii=False, indent=1), encoding="utf-8")
-    return True
-
-
 async def run(args) -> int:
     import yaml
 
     from raac.harness.layer1_lifecycle import AgentRunner
-    from raac.harness.layer2_core.context_manager import RoleContextPolicy
-    from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
     from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
     from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
     from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
@@ -102,7 +77,6 @@ async def run(args) -> int:
     request = rebuild_request(find_log(args.run), role_id, args.round)
     run_id = "chain-" + uuid.uuid4().hex
     request["run_id"] = run_id
-    old_log = find_log(args.run)
     if args.dry_run:
         print(json.dumps({key: (value if len(json.dumps(value)) < 200 else "...") for key, value in request.items()},
                          ensure_ascii=False, indent=2))
@@ -119,17 +93,11 @@ async def run(args) -> int:
     request["baseline_ref"] = workspace.baseline_ref
     output_dir = ROOT / "results" / run_id
     role_name = registry.roles[role_id].role
-    seeded = (not args.no_previous) and seed_previous_attempt(
-        old_log, output_dir, role_name, run_id, request.get("work_id"), request.get("round"))
-    print("Có nạp lượt trước của role từ run cũ" if seeded else "Không nạp lượt trước (không có transcript)",
-          file=sys.stderr, flush=True)
     client = LLMClient(llm_config, log_path=output_dir / "llm.jsonl", trace_content=harness["trace_content"])
     client.stream = not args.no_stream
     tools = ToolOrchestrator(workspace, timeout_seconds=policy.timeout_seconds + 15, trace=client.trace_event)
     runner = AgentRunner(
-        registry, client, tools, provenance={}, token_limit=harness["token_limit"],
-        context_policy=RoleContextPolicy.model_validate(harness.get("context", {})),
-        memory_policy=ShortTermMemoryPolicy.model_validate(harness.get("memory", {})), auto_approve=True)
+        registry, client, tools, provenance={}, token_limit=harness["token_limit"], auto_approve=True)
     print(f"Chạy lại role {args.role} từ {args.run} -> {run_id}", file=sys.stderr, flush=True)
     try:
         client.trace.emit({"run_id": run_id, "task_id": request["task_id"], "level": "L3"},
@@ -153,7 +121,6 @@ def main() -> int:
     parser.add_argument("--round", type=int, default=None, help="round cần lấy đầu vào (mặc định: round cuối của role)")
     parser.add_argument("--project-dir", default="currentProject", help="thư mục chứa repo/ và requirement/")
     parser.add_argument("--no-stream", action="store_true", help="tắt streaming (số token log kém tin cậy hơn)")
-    parser.add_argument("--no-previous", action="store_true", help="không nạp lượt lỗi trước của chính role (mặc định có nạp)")
     parser.add_argument("--dry-run", action="store_true", help="chỉ in đầu vào dựng lại, không gọi LLM")
     return asyncio.run(run(parser.parse_args()))
 

@@ -8,7 +8,6 @@ from pathlib import Path
 
 from raac.llm.usage import cached_tokens
 
-from .memory_viewer import MemoryFeed
 from .tracing import JSONLTrace
 
 
@@ -163,20 +162,8 @@ class TraceViewer:
                        "Lượt này Coder không lưu thay đổi mới; patch lấy từ các file đã lưu trước đó"
                        if event.get("reason") == "no_new_edits" else
                        "Diff LLM sai định dạng; đã sinh và kiểm tra patch từ file Coder lưu")
-        elif kind in {"memory_saved", "memory_loaded", "memory_compacted"}:
-            title = {"memory_saved": "LƯU MEMORY", "memory_loaded": "NẠP MEMORY",
-                     "memory_compacted": "COMPACT MEMORY"}[kind]
-            message = f"{title} | revision {event.get('revision', '?')}"
-            if kind == "memory_compacted":
-                message += f" | ~{event.get('before_estimated_tokens', '?')} → ~{event.get('after_estimated_tokens', '?')} token"
-            elif event.get("entry"):
-                entry = _mapping(event["entry"])
-                message += " | " + str(entry.get("tool") or entry.get("kind", ""))
-            content = {key: event[key] for key in ("path", "entry", "memory", "stored_entries", "compactions") if key in event}
         elif kind == "llm_request":
             message = "Gửi yêu cầu tới LLM"
-        elif kind == "context_compacted":
-            message = f"Rút gọn lịch sử: {event.get('before_chars', '?')} → {event.get('after_chars', '?')} ký tự"
         elif kind == "llm_attempt_started" and event.get("attempt", 1) > 1:
             message = f"Gọi lại HTTP, attempt {event['attempt']}"
         elif kind == "llm_call":
@@ -257,7 +244,7 @@ class TraceViewer:
         return lines
 
 
-def show_trace(path: Path, *, details=False, agent=None, follow=False, memory=False, emit=print, stop=None):
+def show_trace(path: Path, *, details=False, agent=None, follow=False, emit=print, stop=None):
     viewer = TraceViewer(details=details, agent=agent)
     redactor = JSONLTrace(path)
     emit("Giờ Việt Nam (UTC+7) | --details: mở nội dung | --agent: lọc role")
@@ -291,40 +278,3 @@ def show_trace(path: Path, *, details=False, agent=None, follow=False, memory=Fa
                         and event.get("status") in {"completed", "error", "timeout", "interrupted"})
             if follow and (finished or (kind == "run_completed" and not benchmark)):
                 break
-    if memory:
-        show_memory(path, details=details, agent=agent, emit=emit)
-
-
-def show_memory(path, *, details=False, agent=None, emit=print):
-    """Show snapshots and the complete paged action journal, without changing memory."""
-    if agent and str(agent).lower() != "coder":
-        return
-    feed = MemoryFeed(path)
-    data = feed.snapshots()
-    for warning in data["warnings"]:
-        emit(warning)
-    if not data["memories"]:
-        emit("MEMORY: run chưa có memory Coder đã lưu.")
-    for saved in data["memories"]:
-        identity = _mapping(saved.get("identity"))
-        emit(f"MEMORY CODER | work {identity.get('work_id', '?')} | revision {saved.get('revision', '?')} "
-             f"| ~{saved.get('estimated_tokens', '?')} token | compact {saved.get('compactions', 0)} lần")
-        if details:
-            for line in _details(saved):
-                emit(line)
-        if not saved.get("journal_available"):
-            continue
-        cursor = 0
-        while True:
-            page = feed.journal(saved["id"], cursor)
-            for entry in page["entries"]:
-                emit(f"  #{entry.get('sequence', '?')} · vòng {entry.get('round', '?')} · "
-                     + str(entry.get("tool") or entry.get("kind", "?")))
-                if details:
-                    for line in _details(entry):
-                        emit(line)
-            for warning in page["warnings"]:
-                emit(warning)
-            if not page["has_more"]:
-                break
-            cursor = page["cursor"]

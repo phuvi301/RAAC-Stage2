@@ -17,8 +17,7 @@ You receive in `artifacts`:
   `summary`, `tech_stack`, `runtime_contract`, `modules` (`MOD-n`), `data_models` (`DM-n`), `api_contracts` (`API-n`),
   `global_constraints` (`CON-n`), `security_architecture` (when the task touches security), and `decisions` (`ADR-n`).
 - The request may also carry fields of the agent framework (run_id, task_id, work_id, repository_files,
-  execution_environment, previous_attempt). They are bookkeeping: the task you rate is `artifacts.task`, and
-  previous_attempt only ever holds your earlier attempt at this same task.
+  execution_environment). They are bookkeeping: the task you rate is `artifacts.task`.
 - `axis_factors`: the factor keys you may cite for each axis, and `rubric_version`. The rubric itself (axis
   boundaries, definitions, evaluation factors, the 1-5 scale, an example) is at the end of this system message.
 - `rule_violations` and `previous_output`, only when your previous answer broke a rule: fix exactly those problems.

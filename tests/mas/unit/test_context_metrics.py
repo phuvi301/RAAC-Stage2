@@ -1,6 +1,5 @@
-"""Offline policies preserve raw evidence, protocol and provider accounting."""
+"""Context metrics match the wire request, tool observations stay readable by reference, and config changes block resume."""
 
-import importlib.util
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -9,16 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
-from test_context_manager import exchange
 from test_lifecycle_loop import FINAL, make_runner, request, tool
 
 from raac.benchmark.harness_config import load_harness
-from raac.harness.layer2_core.command_output import filter_messages, filter_observation
-from raac.harness.layer2_core.context_manager import (
-    CONCISE_GUIDANCE,
-    RoleContextPolicy,
-    prepare_messages,
-)
 from raac.harness.layer2_core.context_metrics import request_metrics
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.registry import load_registry
@@ -29,40 +21,6 @@ ROOT = Path(__file__).resolve().parents[3]
 def observation(**updates):
     return {"ok": True, "result": {"command": ["python", "-m", "pytest"], "status": "completed",
             "exit_code": 0, "stdout": "\x1b[32m" + ("." * 80 + "\n") * 30 + "\x1b[0m\n\n\n30 passed — đúng 日本語\n", "stderr": "", **updates}}
-
-
-def test_filter_is_conservative_immutable_and_idempotent():
-    raw = observation()
-    original = deepcopy(raw)
-    filtered = filter_observation(raw, "run_command")
-    assert len(filtered["result"]["stdout"]) < len(raw["result"]["stdout"])
-    assert "29 more times" in filtered["result"]["stdout"]
-    assert "30 passed — đúng 日本語" in filtered["result"]["stdout"]
-    assert "\x1b" not in filtered["result"]["stdout"]
-    assert raw == original
-    assert filter_observation(filtered, "run_command") == filtered
-    for updates in ({"exit_code": 1}, {"status": "error"}, {"stderr": "warning"},
-                    {"command": ["python", "-c", "pytest"]}, {"command": ["git", "diff"]},
-                    {"stdout": "Traceback\n" * 100}, {"stdout": "diff --git a/x b/x\n" * 100},
-                    {"stdout": "FAILED test_x\n" * 100}, {"stdout": "small\n"}, {"stdout": "def example():\n\n\n    return 1\n"}):
-        raw = observation(**updates)
-        assert filter_observation(raw, "run_command") == raw
-    assert filter_observation(original, "read_file") == original
-
-
-def test_policy_preserves_tool_pairs_task_and_command_source():
-    messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "AC and constraints"}]
-    messages += exchange("run_command", {"command": ["python", "-m", "pytest"]}, observation())
-    original = deepcopy(messages)
-    filtered = filter_messages(messages)
-    assert filtered[-1]["tool_call_id"] == messages[-1]["tool_call_id"]
-    assert filtered[:3] == messages[:3]
-    assert filter_messages(filtered) == filtered
-    assert messages == original
-    concise, _ = prepare_messages(messages, RoleContextPolicy(enabled=False, concise_output=True))
-    assert concise[1:] == messages[1:]
-    assert concise[0]["content"] == "rules" + CONCISE_GUIDANCE
-    assert prepare_messages(concise, RoleContextPolicy(enabled=False, concise_output=True))[0] == concise
 
 
 @pytest.mark.asyncio
@@ -83,8 +41,6 @@ async def test_command_refs_batch_pages_resume_and_cross_run():
     result = await tools.execute(registry.get("Coder"), "run_command", {
         "command": ["python", "-m", "pytest"]}, context={"run_id": "one"})
     ref = result["result"]["observation_ref"]
-    filtered = filter_observation(result, "run_command")
-    assert filtered["result"]["stdout"] != raw["stdout"]
     snapshot = tools.snapshot_runtime()
     tools = ToolOrchestrator(workspace)
     tools.restore_runtime(snapshot)
@@ -99,12 +55,11 @@ async def test_command_refs_batch_pages_resume_and_cross_run():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["baseline", "compact", "filtered", "concise"])
 @pytest.mark.parametrize("trace_content", [True, False])
-async def test_http_lifecycle_metrics_match_wire_and_keep_usage(tmp_path, name, trace_content):
-    _, harness = load_harness(ROOT, {"harness_config": f"configs/experiments/token_reduction/{name}.yaml"})
+async def test_http_lifecycle_metrics_match_wire_and_keep_usage(tmp_path, trace_content):
+    _, harness = load_harness(ROOT, {})
     runner, client, seen = make_runner(tmp_path, [{"tool_calls": [tool()]}, {"content": json.dumps(FINAL)}],
-        context_policy=RoleContextPolicy.model_validate(harness["context"]))
+        token_limit=harness["token_limit"])
     client.trace_content = trace_content
     try:
         assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
@@ -115,35 +70,27 @@ async def test_http_lifecycle_metrics_match_wire_and_keep_usage(tmp_path, name, 
         assert metrics[1]["repeated_representation_bytes"] > 0
         for event, wire in zip(metrics, seen):
             assert event["after"] == request_metrics(wire["messages"], wire.get("tools", []))
+            assert "policy" not in event
             assert "VALUE = 1" not in json.dumps(event)
             assert event["llm_call_id"]
         usage = client.usage.snapshot(run_id="run-one")
         assert usage["total_tokens"] == 24 and usage["cached_tokens"] is None
         assert not usage["cache_usage_complete"]
-        assert bool(CONCISE_GUIDANCE in seen[0]["messages"][0]["content"]) == (name == "concise")
     finally:
         await client.aclose()
 
 
-def test_metrics_read_only_and_missing_trace_does_not_invent_data(tmp_path):
+def test_metrics_are_read_only_and_do_not_leak_content():
     messages = [{"role": "system", "content": "private source"}]
     original = deepcopy(messages)
     metrics = request_metrics(messages, [])
     assert messages == original and "private source" not in json.dumps(metrics)
     assert metrics["estimator"] == "json-chars-div4-v1"
-    spec = importlib.util.spec_from_file_location("analyze_context", ROOT / "scripts/analyze_context.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    path = tmp_path / "old.jsonl"
-    path.write_text(json.dumps({"event": "llm_call", "usage": None}))
-    report = module.analyze(path)
-    assert report["availability"] == "unavailable" and report["provider_usage"] == [None]
-    assert all(not calls for calls in report["policies"].values())
 
 
 def test_invalid_harness_rejected_before_workspace(tmp_path):
     config = yaml.safe_load((ROOT / "configs/harness.yaml").read_text())
-    config["context"]["command_output_filter"] = "true"
+    config["context"] = {"enabled": True, "max_tool_output_chars": 8000}  # removed section: unknown keys are rejected
     path = tmp_path / "harness.yaml"
     path.write_text(yaml.safe_dump(config))
     with pytest.raises(ValueError):
@@ -152,16 +99,15 @@ def test_invalid_harness_rejected_before_workspace(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_resume_rejects_changed_context_policy(tmp_path):
+async def test_lifecycle_resume_rejects_changed_runner_config(tmp_path):
     from raac.harness.layer1_lifecycle.approval import AgentPaused
     from raac.harness.layer1_lifecycle.checkpoint import LifecycleError
 
-    runner, client, seen = make_runner(tmp_path, [{"tool_calls": [tool()]}], auto_approve=False,
-                                      context_policy=RoleContextPolicy(enabled=False))
+    runner, client, seen = make_runner(tmp_path, [{"tool_calls": [tool()]}], auto_approve=False)
     try:
         with pytest.raises(AgentPaused) as paused:
             await runner("Analyst", request())
-        runner.context_policy.concise_output = True
+        runner.token_limit = 4096
         with pytest.raises(LifecycleError, match="config"):
             await runner.resume(paused.value.invocation_id)
         assert len(seen) == 1

@@ -1,4 +1,4 @@
-"""Large reports stay complete in execution and small in model context."""
+"""Large reports stay complete in handoffs and remain readable by reference."""
 
 from copy import deepcopy
 import json
@@ -7,9 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import unittest
 
-from raac.common.report_context import compact_test_report, compact_environment_report, encoded_size
 from raac.collaboration.levels.l3_collaboration.chain_handoff import prepare_role_request
-from raac.harness.layer2_core.context_manager import RoleContextPolicy, prepare_messages
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.registry.loader import load_registry
 
@@ -27,45 +25,11 @@ def large_report():
             "execution": {"exit_code": 1, "command": ["python", "-m", "pytest"], "cwd": "."}}
 
 
-def exchange(name, report, identifier):
-    return [{"role": "assistant", "content": None, "tool_calls": [{"id": identifier, "type": "function",
-             "function": {"name": name, "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": identifier, "content": json.dumps({"ok": True, "result": report})}]
+def encoded_size(value):
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-class ReportContextTests(unittest.TestCase):
-    def test_handoff_bounds_all_three_lists_and_preserves_control_evidence(self):
-        report = large_report()
-        original = deepcopy(report)
-        view = compact_test_report(report)
-        self.assertLessEqual(encoded_size(view), 8000)
-        for key in ("status", "tests_run", "failed", "skipped", "verdict", "patch_hash", "covered_ac_ids", "blocking_issues"):
-            self.assertEqual(view[key], report[key])
-        self.assertLess(len(view["tests_to_run"]), 969)
-        self.assertEqual(view["results"][0]["status"], "failed")
-        self.assertIn("AssertionError", view["results"][0]["details"])
-        self.assertEqual(view["report_context"]["total_case_results"], 969)
-        self.assertEqual(view["report_context"]["observed_failure_results"], 6)
-        self.assertEqual(view["report_context"]["tests_to_run_count"], 969)
-        self.assertEqual(report, original)
-        self.assertEqual(compact_test_report(view), view)
-
-    def test_environment_streams_and_smoke_are_compact_without_losing_failed_exit(self):
-        env = {"status": "ready", "configuration": {"python_executable": "selected-python"},
-               "verification": [{"exit_code": 2, "stdout": "node-id " * 20000, "stderr": "ImportError: missing package\n" * 2000}],
-               "smoke_report": {**large_report(), "failure_samples": large_report()["results"][:6]}}
-        # Real Environment smoke reports have aggregates and failure samples only.
-        for key in ("results", "test_cases", "tests_to_run", "execution", "verdict", "covered_ac_ids", "patch_hash", "blocking_issues"):
-            env["smoke_report"].pop(key, None)
-        original = deepcopy(env)
-        view = compact_environment_report(env)
-        self.assertLessEqual(encoded_size(view), 8000)
-        self.assertEqual(view["verification"][0]["exit_code"], 2)
-        self.assertIn("ImportError", view["verification"][0]["stderr"])
-        self.assertEqual(view["verification"][0]["stdout_chars"], 160000)
-        self.assertEqual(view["smoke_report"]["failed"], 6)
-        self.assertEqual(env, original)
-
+class ReportHandoffTests(unittest.TestCase):
     def test_handoff_keeps_one_environment_copy_and_resolves_existing_references(self):
         env = {"status": "ready", "verification": [{"stdout": "node " * 30000}],
                "observation_ref": "env-id", "configuration": {"cwd": "."}}
@@ -77,34 +41,11 @@ class ReportContextTests(unittest.TestCase):
         self.assertNotIn("environment_report", view["artifacts"])
         self.assertEqual(view["incoming_message"]["environment_ref"], "environment_report")
         self.assertEqual(view["incoming_message"]["content_ref"], "artifacts.test_report")
-        self.assertLess(encoded_size(view), 11000)
+        # Reports are handed over unclipped (no compaction): every case and the full streams survive.
+        self.assertEqual(view["artifacts"]["test_report"], report)
+        self.assertEqual(view["environment_report"], env)
+        self.assertNotIn("report_context", view["artifacts"]["test_report"])
         self.assertEqual(request, original)
-
-    def test_recent_and_historical_test_reports_remain_small_with_valid_protocol(self):
-        base = [{"role": "system", "content": "Rules"}, {"role": "user", "content": "Task"}]
-        messages = base + exchange("run_tests", large_report(), "tests")
-        original = deepcopy(messages)
-        prepared, _ = prepare_messages(messages, RoleContextPolicy())
-        self.assertEqual(prepared[-1]["tool_call_id"], "tests")
-        self.assertLessEqual(len(prepared[-1]["content"]), 8000)
-        self.assertEqual(json.loads(prepared[-1]["content"])["result"]["failed"], 6)
-        messages += exchange("list_files", {"files": []}, "recent")
-        prepared, metrics = prepare_messages(messages, RoleContextPolicy(recent_tool_turns=1, max_checkpoint_tokens=256))
-        self.assertFalse(metrics["checkpoint_protected_over_budget"])
-        self.assertLessEqual(metrics["checkpoint_estimated_tokens"], 256)
-        self.assertEqual(prepared[-1]["tool_call_id"], "recent")
-        self.assertIn('"failed":6', json.dumps(prepared).replace('\\"', '"').replace(" ", ""))
-        self.assertEqual(messages[:len(original)], original)
-
-    def test_configure_tool_nested_outputs_are_compacted_before_next_model_call(self):
-        report = {"ready": False, "status": "failed", "verification": [
-            {"exit_code": 1, "stdout": "collection " * 20000, "stderr": "ImportError: package"}], "observation_ref": "env"}
-        base = [{"role": "system", "content": "Rules"}, {"role": "user", "content": "Task"}]
-        prepared, _ = prepare_messages(base + exchange("configure_environment", report, "env"), RoleContextPolicy())
-        self.assertLess(len(prepared[-1]["content"]), 8000)
-        result = json.loads(prepared[-1]["content"])["result"]
-        self.assertEqual(result["verification"][0]["exit_code"], 1)
-        self.assertEqual(result["observation_ref"], "env")
 
 
 class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
@@ -208,4 +149,5 @@ class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(report["test_cases"]), 969)
         view = prepare_role_request({"artifacts": {"test_report": report}}, role="Reviewer")
         self.assertEqual(view["artifacts"]["test_report"]["observation_ref"], self.reference)
+        self.assertEqual(len(view["artifacts"]["test_report"]["results"]), 969)
         self.assertEqual(len(report["results"]), 969)

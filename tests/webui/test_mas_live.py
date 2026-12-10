@@ -174,12 +174,15 @@ def test_live_context_metrics_and_turn_by_turn_context_trace(tmp_path):
     assert coder_node["context"]["chars"] == 28000
     assert coder_node["context"]["before_chars"] == 45000
     assert coder_node["context"]["groups"]["tool_results"] == 15000
+    assert "compaction_enabled" not in coder_node["context"]  # old logs may still carry "policy"; it is ignored
 
     trace = context_trace(log, "Coder")
     assert trace["turn_count"] == 2 and trace["selected_index"] == 1
     t1, t2 = trace["turns"]
-    assert t1["saved_chars"] == 2000 and t1["prompt_tokens"] == 2600 and t1["delta_chars"] is None
-    assert t2["status"] == "streaming" and t2["delta_chars"] == 18000 and t2["saved_chars"] == 17000
+    assert t1["before_chars"] == 12000 and t1["after_chars"] == 10000
+    assert t1["prompt_tokens"] == 2600 and t1["delta_chars"] is None
+    assert t2["status"] == "streaming" and t2["delta_chars"] == 18000
+    assert "saved_chars" not in t1 and "compaction_enabled" not in t1
     assert "run_command(mvn test)" in t2["last_action"]
     assert [m["role"] for m in trace["messages"]] == ["system", "user", "assistant", "tool"]
     assert "run_command" in trace["messages"][2]["label"] and "run_command" in trace["messages"][3]["label"]

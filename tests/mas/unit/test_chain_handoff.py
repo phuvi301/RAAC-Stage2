@@ -1,4 +1,4 @@
-"""Chain controls role visibility independently of the runtime and context compaction."""
+"""Chain controls role visibility independently of the runtime."""
 
 from copy import deepcopy
 import json
@@ -43,7 +43,7 @@ class ChainHandoffTests(unittest.TestCase):
         self.assertEqual(request, original)
         self.assertLess(len(json.dumps(tester)), len(json.dumps(coder)) // 2)
 
-    def test_compaction_toggle_does_not_change_chain_visibility(self):
+    def test_hydrated_task_message_keeps_chain_visibility(self):
         from pathlib import Path
         from raac.registry.loader import load_registry
         from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
@@ -52,11 +52,9 @@ class ChainHandoffTests(unittest.TestCase):
             {"id": "S1", "ac_ids": ["AC1"], "target": "service", "approach": "Design choice"}],
             "interface_contracts": {}}}}
         prepared = prepare_role_request(request, role="Tester")
-        raw = json.loads(hydrate_messages(role, prepared, compact=False)[1]["content"])
-        compact = json.loads(hydrate_messages(role, prepared)[1]["content"])
+        raw = json.loads(hydrate_messages(role, prepared)[1]["content"])
         self.assertEqual(raw, prepared)
         self.assertEqual(raw["artifacts"]["plan"], {"interface_contracts": {}})
-        self.assertEqual(compact["artifacts"]["plan"], {"interface_contracts": {}})
         for recipient in ("Coder", "Tester", "Reviewer"):
             view = prepare_role_request(request, role=recipient)
             self.assertEqual(prepare_role_request(view, role=recipient), view)
@@ -65,7 +63,7 @@ class ChainHandoffTests(unittest.TestCase):
         request = {"artifacts": {"plan": {"approach": "Legacy design", "steps": ["Inspect risk"]}}}
         self.assertEqual(prepare_role_request(request, role="Reviewer"), request)
 
-    def test_raw_chat_only_reaches_analyst_and_reviewer_even_with_compaction_disabled(self):
+    def test_raw_chat_only_reaches_analyst_and_reviewer(self):
         from pathlib import Path
         from raac.registry.loader import load_registry
         from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
@@ -78,18 +76,17 @@ class ChainHandoffTests(unittest.TestCase):
                                         "requirement": "RAW_CHAT_ONLY_MARKER", "requirement_ref": "requirement"}}
         original = deepcopy(request)
         for recipient in ("Analyst", "Planner", "Coder", "Tester", "Reviewer"):
-            for enabled in (True, False):
-                with self.subTest(role=recipient, compact=enabled):
-                    messages = hydrate_messages(registry.get(recipient), prepare_role_request(request, role=recipient), compact=enabled)
-                    payload = json.loads(messages[1]["content"])
-                    self.assertEqual(payload["artifacts"]["spec"], spec)
-                    if recipient in {"Analyst", "Reviewer"}:
-                        self.assertEqual(payload["requirement"], "RAW_CHAT_ONLY_MARKER")
-                    else:
-                        self.assertNotIn("RAW_CHAT_ONLY_MARKER", json.dumps(payload))
-                        self.assertNotIn("requirement", payload)
-                        self.assertEqual(payload["incoming_message"]["content_ref"], "artifacts.spec")
-                        self.assertEqual(payload["incoming_message"]["requirement_ref"], "artifacts.spec")
+            with self.subTest(role=recipient):
+                messages = hydrate_messages(registry.get(recipient), prepare_role_request(request, role=recipient))
+                payload = json.loads(messages[1]["content"])
+                self.assertEqual(payload["artifacts"]["spec"], spec)
+                if recipient in {"Analyst", "Reviewer"}:
+                    self.assertEqual(payload["requirement"], "RAW_CHAT_ONLY_MARKER")
+                else:
+                    self.assertNotIn("RAW_CHAT_ONLY_MARKER", json.dumps(payload))
+                    self.assertNotIn("requirement", payload)
+                    self.assertEqual(payload["incoming_message"]["content_ref"], "artifacts.spec")
+                    self.assertEqual(payload["incoming_message"]["requirement_ref"], "artifacts.spec")
         self.assertEqual(request, original)
 
     def test_role_selection_is_idempotent_and_does_not_leave_missing_requirement_references(self):

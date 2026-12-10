@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlsplit
 from raac.collaboration.topologies import get_topology
 from raac.llm.usage import cached_tokens
 
-from .memory_viewer import MemoryFeed
 from .trace_viewer import _mapping, _summary, _text
 from .tracing import JSONLTrace
 
@@ -154,23 +153,6 @@ def present_event(event, identifier):
                             if event.get("reason") == "no_new_edits" else
                             "Diff LLM sai định dạng; framework đã sinh và kiểm tra patch từ workspace."))
         payload("Nguồn patch", {key: event.get(key) for key in ("source", "reason", "patch_hash", "model_patch_chars", "patch_chars")})
-    elif kind in {"memory_saved", "memory_loaded", "memory_compacted"}:
-        titles = {"memory_saved": "Lưu memory Coder", "memory_loaded": "Nạp lại memory Coder",
-                  "memory_compacted": "Compact memory đã lưu"}
-        row.update(source="Hệ thống", target="Memory Coder", title=titles[kind], technical=kind == "memory_saved")
-        if kind == "memory_compacted":
-            row["summary"] = (f"{event.get('before_estimated_tokens', '?')} → {event.get('after_estimated_tokens', '?')} "
-                              f"token ước lượng · revision {event.get('revision', '?')}")
-        else:
-            entry = _mapping(event.get("entry"))
-            row["summary"] = f"Revision {event.get('revision', '?')}"
-            if entry:
-                row["summary"] += " · " + str(entry.get("tool") or entry.get("kind", ""))
-            if event.get("after_estimated_tokens") is not None:
-                row["summary"] += f" · ~{event['after_estimated_tokens']} token"
-        payload("Thông tin memory", {key: event[key] for key in ("path", "revision", "compactions", "stored_entries") if key in event})
-        payload("Hành động được ghi vào memory", event.get("entry"))
-        payload("Memory được nạp" if kind == "memory_loaded" else "Memory sau compact", event.get("memory"))
     elif kind == "llm_request":
         request = _mapping(event.get("request"))
         row.update(title="Gửi context tới LLM", technical=True,
@@ -210,11 +192,6 @@ def present_event(event, identifier):
         if event.get("retry_blocked_reason") == "usage_unavailable":
             row["summary"] += " · Không gọi lại: usage của request chưa xác định"
         payload("HTTP và usage", {key: event[key] for key in ("status", "attempt", "latency_ms", "requested_model", "served_model", "usage", "error", "response_error", "finish_reason", "retry_scheduled", "retry_blocked_reason") if key in event})
-    elif kind == "context_compacted":
-        row.update(title="Rút gọn context", technical=True,
-                   summary=f"{event.get('before_chars', '?')} → {event.get('after_chars', '?')} ký tự")
-        payload("Thông số rút gọn", {key: value for key, value in event.items()
-                if key.startswith("checkpoint_") or key in {"history_backend", "before_chars", "after_chars", "compacted_turns"}})
     elif kind == "tool_call_started":
         arguments = _mapping(event.get("arguments"))
         hints = []
@@ -363,7 +340,6 @@ class TraceRuns:
 
 def create_trace_server(path, *, port=0, agent=None, runs=None):
     feed = TraceFeed(path)
-    memory_feed = MemoryFeed(path)
     with feed.path.open("rb"):
         pass  # Fail before opening the browser if the log is unavailable.
 
@@ -391,11 +367,10 @@ def create_trace_server(path, *, port=0, agent=None, runs=None):
             assets = {"/": ("index.html", "text/html; charset=utf-8"),
                       "/viewer.css": ("viewer.css", "text/css; charset=utf-8"),
                       "/usage.mjs": ("usage.mjs", "text/javascript; charset=utf-8"),
-                      "/memory.mjs": ("memory.mjs", "text/javascript; charset=utf-8"),
                       "/graph.mjs": ("graph.mjs", "text/javascript; charset=utf-8"),
                       "/viewer.js": ("viewer.js", "text/javascript; charset=utf-8")}
             try:
-                selected_feed, selected_memory = feed, memory_feed
+                selected_feed = feed
                 if runs is not None:
                     if request.path == "/api/runs":
                         self.respond(200, json.dumps(runs.listing()).encode(), "application/json; charset=utf-8")
@@ -405,26 +380,13 @@ def create_trace_server(path, *, port=0, agent=None, runs=None):
                     except KeyError:
                         self.respond(404, b"Unknown registered run", "text/plain")
                         return
-                    selected_feed, selected_memory = TraceFeed(selected), MemoryFeed(selected)
+                    selected_feed = TraceFeed(selected)
                 elif request.path == "/api/runs":
                     self.respond(200, b'{"runs":[],"active":null}', "application/json; charset=utf-8")
                     return
                 if request.path in assets:
                     name, kind = assets[request.path]
                     self.respond(200, (ASSETS / name).read_bytes(), kind)
-                elif request.path in {"/api/memory/history", "/api/memory/change"}:
-                    query = parse_qs(request.query)
-                    identifier = query.get("id", [None])[0]
-                    result = (selected_memory.history(identifier, int(query.get("cursor", ["0"])[0]))
-                              if request.path.endswith("history") else
-                              selected_memory.change(identifier, int(query.get("revision", ["0"])[0])))
-                    self.respond(200, json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-                elif request.path == "/api/memory":
-                    query = parse_qs(request.query)
-                    identifier = query.get("id", [None])[0]
-                    result = (selected_memory.journal(identifier, int(query.get("cursor", ["0"])[0]))
-                              if identifier else selected_memory.snapshots())
-                    self.respond(200, json.dumps(result, ensure_ascii=False).encode(), "application/json; charset=utf-8")
                 elif request.path == "/api/topology":
                     name = parse_qs(request.query).get("name", ["chain"])[0]
                     try:

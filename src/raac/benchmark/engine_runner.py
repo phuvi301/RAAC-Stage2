@@ -7,8 +7,6 @@ from raac.collaboration import Engine
 from raac.collaboration.levels.l1_fixed import L1Fixed, validate_l1_config
 from raac.collaboration.levels.l2_routing import L2Routing, validate_l2_config
 from raac.common.provenance import collect_provenance
-from raac.harness.layer2_core.context_manager import RoleContextPolicy
-from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
 from raac.harness.layer3_execution.sandbox.batch import atomic_json
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.llm.client import LLMClient
@@ -64,9 +62,7 @@ async def _run_engine_level(
 
     engine = Engine.from_runtime(registry=registry, client=client, tools=tools, provenance=provenance,
         logger=trace_routing,
-        token_limit=harness["token_limit"],
-        context_policy=RoleContextPolicy.model_validate(harness.get("context", {})),
-        memory_policy=ShortTermMemoryPolicy.model_validate(harness.get("memory", {})))
+        token_limit=harness["token_limit"])
     record = {"status": "error", "events": [], "provenance": provenance}
     try:
         client.trace.emit(context, event="run_started", roles=list(level.roles),

@@ -291,22 +291,23 @@ def test_env_card_blocks_mas_until_values_are_saved(server, tmp_path, monkeypatc
     assert wait_job(client)["status"] == "done"
 
 
-def test_manual_l3_topology_and_context_compaction_toggle(server, tmp_path):
+def test_manual_l3_topology_and_no_context_compaction_toggle(server, tmp_path):
     seen = []
 
     class InspectMas(FakeMas):
         async def __call__(self, ws, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
-            seen.append((level, topology, kwargs.get("hub"), kwargs.get("context_enabled")))
+            seen.append((level, topology, kwargs.get("hub"), "context_enabled" in kwargs))
             return await super().__call__(ws, requirement, topology, approval_handler, level=level, **kwargs)
     client = server(WebState(plan_workspace(tmp_path), mas=InspectMas(), run_ra=fake_ra))
-    assert isinstance(client.get("/api/tasks").json()["context_compaction"], bool)
+    assert "context_compaction" not in client.get("/api/tasks").json()
     assert "Topology phải là" in client.post("/api/micro/run", json={"task": "T1", "level": "L3",
                                                                      "topology": "ring"}).json()["error"]
-    client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False, "context": False})
+    client.post("/api/micro/run", json={"task": "T1", "level": "L3", "topology": "chain", "gate": False})
     assert wait_job(client)["status"] == "done"
+    # A stale client may still send "context"; it is ignored and never reaches MAS.
     client.post("/api/micro/run", json={"task": "T2", "level": "L3", "topology": "star", "gate": False, "context": True})
     assert wait_job(client)["status"] == "done"
-    assert seen == [("L3", "chain", None, False), ("L3", "star", "llm", True)]
+    assert seen == [("L3", "chain", None, False), ("L3", "star", "llm", False)]
 
 
 def test_rerun_gate_button_and_endpoint_after_gate_failure(server, tmp_path):
