@@ -22,7 +22,7 @@ Enter a prompt, select a level, then press **Ctrl+Enter**. Default level is L3.
 | L1 Fixed | Existing Engine runs Analyst → Planner → Coder → Tester → Reviewer once. |
 | L2 Routing | Existing Router chooses the roles, retaining Coder and Tester; skipped roles show their reasons. |
 | L3 Collaboration | Choose `chain`, `chain_review_loop`, or `star`; default topology is `chain`. |
-| L4 Mock | Preview only: no model request, tools or workspace edits; result is `mock`, with no PASS verdict. |
+| L4 Team Formation | A Team Lead forms the team, may create up to three specialised roles, and may change the team before each of at most three rounds. Not yet accepted with a real model. |
 
 Topology selection applies only to L3. Level and topology are locked while a run
 is active. **Ctrl+P → Change level** also works when the terminal hides the
@@ -101,7 +101,7 @@ shown. Ctrl+A and the command palette make hidden controls accessible.
 
 `show-log --tui` is read only and follows appended complete JSONL records. It
 cannot approve, restart or resume a recorded run. History searches only the
-codebase's `results/` directory. All local run artifacts, including L4 mock runs,
+codebase's `results/` directory. All local run artifacts
 are saved there, relative to the installed source location rather than the working
 directory or user profile. When the workspace is the codebase itself, artifacts
 are inside that workspace. Existing logs in the old user-profile location are not migrated.
@@ -194,8 +194,6 @@ installed 9router 0.5.112 mapper/ID normalizer/SSE serializer and full Codex
 stream transform, including its EOF without `[DONE]`. Fixture provenance
 is recorded in `tests/mas/unit/fixtures/9router-sse.md`. No paid endpoint
 acceptance run was made; the historical failed runs were not replayed.
-Level tests use HTTP mocks through the real L1/L2 Engine and lifecycle, edit a
+Level tests use HTTP mocks through the real L1/L2/L4 Engine and lifecycle, edit a
 temporary file, run actual unittest suites after approval, and verify denial
-prevents execution. L4 tests forbid client/executor/workspace construction and
-verify that the saved result and history are explicitly mock. L4 orchestration
-itself remains unimplemented.
+prevents execution.

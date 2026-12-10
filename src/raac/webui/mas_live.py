@@ -12,7 +12,7 @@ from pathlib import Path
 
 from raac.common.trace_web import topology_payload
 
-TOPOLOGY_BY_LEVEL = {"L1": "fixed-workflow", "L2": "linear-routed"}
+TOPOLOGY_BY_LEVEL = {"L1": "fixed-workflow", "L2": "linear-routed", "L4": "team-formation"}
 
 
 def role_graph(name: str) -> dict:

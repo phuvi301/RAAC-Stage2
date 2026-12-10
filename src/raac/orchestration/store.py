@@ -24,7 +24,7 @@ class HandoffNote(BaseModel):
 
     task_id: str
     title: str
-    level: Literal["L1", "L2", "L3"]
+    level: Literal["L1", "L2", "L3", "L4"]
     mas_run_id: str | None = None
     changed_files: list[str] = Field(default_factory=list)
     deleted_files: list[str] = Field(default_factory=list)

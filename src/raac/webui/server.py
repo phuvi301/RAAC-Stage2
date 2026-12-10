@@ -36,7 +36,7 @@ from raac.ra.contracts import AXES
 from .jobs import JobBusy, JobRunner
 from .mas_live import MasLive, context_trace, handoffs, inputs, raw_llm_payload
 
-LEVELS = ("auto", "L1", "L2", "L3")
+LEVELS = ("auto", "L1", "L2", "L3", "L4")
 TOPOLOGIES = ("chain", "chain_review_loop", "star")  # topology khi chạy L3
 RESULTS = Path(__file__).resolve().parents[3] / "results"
 
@@ -67,7 +67,7 @@ MODEL_GROUPS = (
     {
         "id": "micro",
         "title": "Tầng Micro (MAS — từng role)",
-        "description": "Ghi đè model riêng cho từng role khi chạy L1/L2/L3 trên web.",
+        "description": "Ghi đè model riêng cho từng role khi chạy MAS trên web.",
         "items": (
             {"id": "analyst", "label": "Analyst", "role": "Phân tích task"},
             {"id": "planner", "label": "Planner", "role": "Lập kế hoạch"},
@@ -76,6 +76,10 @@ MODEL_GROUPS = (
             {"id": "reviewer", "label": "Reviewer", "role": "Review & kết luận"},
             {"id": "hub", "label": "Hub", "role": "Điều phối L3 Star"},
             {"id": "router", "label": "Router", "role": "Định tuyến L2"},
+            {"id": "security_reviewer", "label": "Security Reviewer", "role": "Rà soát bảo mật (L2, L4)"},
+            {"id": "team_lead", "label": "Team Lead", "role": "Lập và đổi đội L4"},
+            {"id": "advisor", "label": "Advisor", "role": "Cố vấn chuyên môn L4"},
+            {"id": "specialist_reviewer", "label": "Specialist Reviewer", "role": "Rà soát chuyên môn L4"},
         ),
     },
 )
@@ -85,7 +89,8 @@ FLOW_MODEL_KEYS = {
     "solution_architect": "solution_architect",
     "project_manager": "project_manager",
 }
-MAS_ROLE_KEYS = ("analyst", "planner", "coder", "tester", "reviewer", "hub", "router")
+MAS_ROLE_KEYS = ("analyst", "planner", "coder", "tester", "reviewer", "hub", "router",
+                "security_reviewer", "team_lead", "advisor", "specialist_reviewer")
 VALID_MODEL_KEYS = frozenset(item["id"] for group in MODEL_GROUPS for item in group["items"])
 MODELS_FILE = ".raac/webui_models.json"
 MODEL_COMMENT_RE = re.compile(r"^\s*#\s*([A-Za-z0-9._-]+/[A-Za-z0-9._:-]+)\s*$")
@@ -585,7 +590,7 @@ class WebState:
     def start_task(self, task_id: str | None, level: str, approve: str, force: bool, gate_enabled: bool,
                    topology: str | None = None, *, model_stream: bool = True,
                    context_summary: dict | None = None) -> dict:
-        """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1/L2/L3).
+        """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1–L4).
         topology: topology khi task chạy L3 (chain | chain_review_loop | star); None = theo configs/orchestration.yaml."""
         workspace = self.workspace or self.artifacts().workspace
         if topology not in (None, *TOPOLOGIES):

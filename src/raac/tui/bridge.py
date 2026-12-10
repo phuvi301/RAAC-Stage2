@@ -111,9 +111,9 @@ class RuntimeBridge:
             if self.cancel_requested.is_set():
                 return
             try:
-                result = await run_local(workspace, prompt, topology, self.approval,
+                await run_local(workspace, prompt, topology, self.approval,
                                 level=level, stream=True, event_handler=self.event, run_handler=self.initialized)
-                self.message = 'L4 mock finished; no model or tools used' if result.get('mock') else 'Run finished'
+                self.message = 'Run finished'
             except asyncio.CancelledError:
                 self.message = 'Run cancelled; workspace changes retained'
             except Exception:  # noqa: BLE001 -- keep provider/config bodies out of the terminal

@@ -13,12 +13,13 @@ export function topologyForRun(events, level = null) {
   const declared = [...events].reverse().find(event => event.event === "run_started" && event.topology);
   if (declared) return declared.topology;
   const observedLevel = [...events].reverse().find(event => event.level)?.level || level;
-  if (observedLevel) return {L1: "fixed-workflow", L2: "linear-routed", L3: "chain"}[observedLevel] || null;
+  if (observedLevel) return {L1: "fixed-workflow", L2: "linear-routed", L3: "chain", L4: "team-formation"}[observedLevel] || null;
   return events.length ? "chain" : null;
 }
 
 const edgeKey = (from, to) => `${from}>${to}`;
-const agentOf = step => String(step.role || "").toLowerCase();
+const agentKey = role => String(role || "").toLowerCase().replaceAll(" ", "_");  // same key as the role id in the log
+const agentOf = step => agentKey(step.role);
 
 /** Back edges (cycles) found by DFS from the entry node. */
 export function backEdges(topology) {
@@ -161,7 +162,7 @@ export function summarize(topology, events, routing = null) {
   const skipped = Array.isArray(skippedValue) ? skippedValue.filter(item => item && typeof item.role === "string") : [];
   for (const info of nodes.values()) {
     const event = [...events].reverse().find(event => event.event === "agent_skipped" && event.agent === info.agent);
-    const item = skipped.find(item => String(item.role).toLowerCase() === info.agent);
+    const item = skipped.find(item => agentKey(item.role) === info.agent);
     if (!info.runs && (event || item)) {
       info.status = "skipped";
       info.skipReason = event?.summary || item?.reason || "Router không chọn role này";

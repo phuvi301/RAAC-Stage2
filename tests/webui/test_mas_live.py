@@ -189,3 +189,16 @@ def test_live_context_metrics_and_turn_by_turn_context_trace(tmp_path):
 
     earlier = context_trace(log, "coder", turn_index=0)
     assert earlier["selected_index"] == 0 and len(earlier["messages"]) == 2
+
+
+def test_l4_run_shows_its_team_graph(tmp_path):
+    log = tmp_path / "chain-l4" / "llm.jsonl"
+    log.parent.mkdir()
+    write(log, {"event": "run_started", "level": "L4", "decision": {"topology": "team-formation"}},
+          {"event": "agent_started", "agent_id": "team_lead"}, {"event": "agent_completed", "agent_id": "team_lead"},
+          {"event": "agent_started", "agent_id": "advisor"})
+    snap = MasLive(log).snapshot()
+    nodes = {n["id"]: n for n in snap["nodes"]}
+    assert snap["topology"] == "team-formation"
+    assert nodes["team_lead"]["status"] == "done" and nodes["advisor"]["status"] == "running"
+    assert nodes["specialist_reviewer"]["status"] == "idle" and ["tester", "team_lead"] in snap["edges"]

@@ -94,11 +94,14 @@ class Engine:
         return self.runner
 
     async def invoke_agent(self, role: str, state: CollaborationState, *, incoming_message=None,
-                           artifacts: Mapping[str, Any] | None = None, output_key: str | None = None):
+                           artifacts: Mapping[str, Any] | None = None, output_key: str | None = None,
+                           registry=None, work_id: str | None = None):
         """Invoke one Registry role through Layer 1 and return state updates.
 
         The runner performs the real LLM request and any model-requested tools.
         Its tool orchestrator is therefore the only path to workspace/sandbox I/O.
+        ``registry`` (see ``Registry.specialize``) applies to this call only; ``work_id`` keeps
+        the memory of members sharing one role apart.
         """
         runner = self._require_runner()
         task = state["task"]
@@ -129,7 +132,7 @@ class Engine:
         request: dict[str, Any] = {
             "run_id": state["run_id"],
             "task_id": task_id,
-            "work_id": task_id,
+            "work_id": work_id or task_id,
             "scope": "task",
             "level": state.get("level", "unknown"),
             "round": state.get("rounds", 0),
@@ -150,7 +153,11 @@ class Engine:
         )
         self._log({"event": "agent_call_started", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
+        base_registry = getattr(runner, "registry", None)
         try:
+            if registry is not None:
+                # shortcut: swaps the shared runner's registry, safe only while members run one at a time.
+                runner.registry = registry
             raw = await runner(role, request)
             runtime = dict(raw.runtime) if isinstance(raw, RoleHandoff) else {}
             output = self._output_value(raw)
@@ -159,7 +166,7 @@ class Engine:
                     output = build_test_report(output, runtime, patch_hash).model_dump()
                 except (ValueError, TypeError, KeyError) as exc:
                     raise AgentExecutionError("invalid_output") from exc
-            elif output_key in {"review", "security_review"}:
+            elif output_key in {"review", "security_review", "member_review"}:
                 try:
                     output = build_review_report(output, runtime, patch_hash).model_dump()
                 except (ValueError, TypeError, KeyError) as exc:
@@ -168,6 +175,9 @@ class Engine:
             self._log({"event": "agent_call_failed", "agent_id": role, "run_id": state["run_id"],
                        "error": error_kind(exc)})
             raise
+        finally:
+            if registry is not None:
+                runner.registry = base_registry
         self._log({"event": "agent_call_completed", "agent_id": role, "run_id": state["run_id"],
                    "level": state.get("level")})
         update: dict[str, Any] = {

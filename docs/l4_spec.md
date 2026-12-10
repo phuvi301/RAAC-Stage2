@@ -1,5 +1,8 @@
 # Đặc tả L4 — Adaptive Team Formation
 
+> **Bản nháp cũ (2026-11-25), không còn khớp với code.** Code L4 hiện theo [bản thiết kế mới](superpowers/specs/2026-12-07-l4-team-formation-design.md), chờ cả nhóm review.
+> Khác biệt chính: chỉ có một Coder tại một thời điểm, không chia subtask song song và không gộp patch.
+
 ## 1. Định nghĩa và phạm vi
 
 L4 kế thừa toàn bộ quyền của L3 (routing, topology, số vòng) và thêm quyền **hình thành đội nhóm**: thêm, bớt, thay role hoặc agent instance, và giao subtask. Mọi quyền khác (trần tài nguyên `B`, sandbox, quyền tool, evaluator) vẫn cố định.

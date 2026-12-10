@@ -47,3 +47,25 @@ def test_historical_record_metadata_and_skip_reason_are_read_only(tmp_path):
     assert old_router["skipped"][0]["role"] == "Reviewer"
     record.write_text("partially-written-json")
     assert feed.metadata() == {}
+
+
+def test_team_events_are_presented_with_their_reason():
+    from raac.collaboration.levels.l4_team_formation import TEAM_FORMATION
+    from raac.common.trace_web import topology_payload
+
+    assert topology_payload("team-formation")["edges"] == [list(edge) for edge in TEAM_FORMATION.edges]
+    team = [{"id": "coder", "role": "Coder", "brief": None}]
+    titles = {}
+    for kind in ("team_formed", "team_changed", "round_planned", "team_decision_rejected"):
+        row = present_event({"event": kind, "level": "L4", "round": 1, "reason": "Null rows", "members": team,
+                             "violations": ["brief_changed"]}, 1)
+        titles[kind] = row["title"]
+        assert row["source"] == "Team Lead" and row["summary"] == "Null rows" and row["payloads"]
+        assert (row["tone"] == "warning") == (kind == "team_decision_rejected")
+    assert titles["team_formed"] == "Lập đội" and len(set(titles.values())) == 4
+
+
+def test_multi_word_roles_share_one_agent_key():
+    by_id = present_event({"event": "agent_started", "agent_id": "security_reviewer"}, 1)
+    by_name = present_event({"event": "agent_skipped", "agent_id": "Security Reviewer", "reason": "r"}, 2)
+    assert by_id["agent"] == by_name["agent"] == "security_reviewer" and by_id["target"] == "Security reviewer"

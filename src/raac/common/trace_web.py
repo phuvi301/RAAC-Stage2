@@ -31,14 +31,19 @@ STOP_REASONS = {
 }
 
 
+TEAM_EVENT_TITLES = {"team_formed": "Lập đội", "team_changed": "Đổi đội", "round_planned": "Kế hoạch vòng",
+                     "team_decision_rejected": "Quyết định lập đội bị từ chối"}
+
+
 def topology_payload(name):
     """Declared layout only (nodes and edges); progress is derived client-side from the log."""
     from raac.collaboration.levels.l1_fixed import L1_FIXED_WORKFLOW
     from raac.collaboration.levels.l2_routing import L2_ROUTED_LINEAR
+    from raac.collaboration.levels.l4_team_formation import TEAM_FORMATION
 
     # "linear" is kept so traces recorded before L1 became a fixed workflow still render.
     topology = {"fixed-workflow": L1_FIXED_WORKFLOW, "linear": L1_FIXED_WORKFLOW,
-                "linear-routed": L2_ROUTED_LINEAR}.get(name)
+                "linear-routed": L2_ROUTED_LINEAR, "team-formation": TEAM_FORMATION}.get(name)
     if topology is None:
         topology = get_topology(name)
     return {"topology_id": topology.topology_id, "version": topology.version,
@@ -53,8 +58,9 @@ def present_event(event, identifier):
     if not isinstance(kind, str):
         return None
     agent = str(event.get("agent_id") or event.get("role") or "MAS")
-    role = agent.capitalize() if agent.lower() != "mas" else "MAS"
-    row = {"id": str(identifier), "event": kind, "agent": agent.lower(),
+    role = agent.replace("_", " ").capitalize() if agent.lower() != "mas" else "MAS"
+    # Some events carry the role id, others its display name; both must reach the same graph node.
+    row = {"id": str(identifier), "event": kind, "agent": agent.lower().replace(" ", "_"),
            "timestamp": event.get("timestamp"), "round": event.get("round"), "turn": event.get("turn"),
            "source": "Hệ thống", "target": role, "title": kind, "summary": "",
            "tone": "info", "technical": False, "payloads": []}
@@ -94,6 +100,13 @@ def present_event(event, identifier):
                    tone="warning" if kind == "routing_fallback" else "info",
                    summary=_text(event.get("reason") or event.get("fallback_reason") or ", ".join(event.get("selected_roles", []))))
         payload("Routing", {key: event.get(key) for key in ("selected_roles", "skipped", "reason", "fallback_reason")})
+    elif kind in TEAM_EVENT_TITLES:
+        row.update(source="Team Lead", target="MAS", title=TEAM_EVENT_TITLES[kind],
+                   tone="warning" if kind == "team_decision_rejected" or event.get("source") == "fallback" else "info",
+                   summary=_text(event.get("reason", "")))
+        payload("Đội nhóm", {key: event[key] for key in (
+            "source", "action", "order", "members", "before", "after", "added", "removed", "replaced", "evidence",
+            "violations") if key in event})
     elif kind == "agent_started":
         request = _mapping(event.get("request"))
         sender = _mapping(request.get("incoming_message")).get("from", "Hệ thống")

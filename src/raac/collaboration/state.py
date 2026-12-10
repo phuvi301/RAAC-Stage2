@@ -29,6 +29,12 @@ class CollaborationState(TypedDict, total=False):
     registry_version: str
     routing_raw: Any
     routing: dict[str, Any] | None
+    # L4: the Team Lead's raw decision, the team record and the round's per-member outputs.
+    team_raw: Any
+    team: dict[str, Any] | None
+    advice: dict[str, Any]
+    member_review: Any
+    team_reviews: dict[str, Any]
     events: Annotated[list[dict[str, Any]], operator.add]
     result: Any
     review: Any
@@ -63,6 +69,11 @@ def initial_state(*, run_id: str, task: Any, level: str, registry_version: str) 
         "registry_version": registry_version,
         "routing_raw": None,
         "routing": None,
+        "team_raw": None,
+        "team": None,
+        "advice": {},
+        "member_review": None,
+        "team_reviews": {},
         "events": [],
         "result": None,
         "review": None,

@@ -157,6 +157,108 @@ class RouterOutput(StructuredOutput):
         return self
 
 
+# L4 team formation. Existing roles keep one fixed member id; a new role is a template plus a brief.
+CORE_MEMBER_IDS: dict[str, str] = {
+    "Analyst": "analyst", "Planner": "planner", "Coder": "coder", "Tester": "tester",
+    "Security Reviewer": "security_reviewer", "Reviewer": "reviewer",
+}
+TEAM_STAGE: dict[str, int] = {
+    "Analyst": 0, "Planner": 0, "Advisor": 0, "Coder": 1, "Tester": 2,
+    "Security Reviewer": 3, "Specialist Reviewer": 3, "Reviewer": 4,
+}
+
+
+class RoleBrief(StructuredOutput):
+    """Specialization the Team Lead writes for a new role; tools, output and limits stay with the template."""
+
+    title: Annotated[Text, StringConstraints(max_length=60)]
+    mission: Annotated[Text, StringConstraints(max_length=400)]
+    guidance: Annotated[Text, StringConstraints(max_length=1500)]
+    gap: Annotated[Text, StringConstraints(max_length=400)]
+
+
+class TeamMember(StructuredOutput):
+    id: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,39}$")]
+    role: Literal["Analyst", "Planner", "Advisor", "Coder", "Tester",
+                  "Security Reviewer", "Specialist Reviewer", "Reviewer"]
+    brief: RoleBrief | None = None
+
+
+class TeamLeadOutput(StructuredOutput):
+    """The whole desired team plus who runs this round. Rules that need run state live in l4_team_policy."""
+
+    action: Literal["run", "stop"]
+    team: list[TeamMember] = Field(default_factory=list)
+    order: list[str] = Field(default_factory=list)
+    reason: Text
+    evidence: list[Text] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_team(self):
+        if self.action == "stop":
+            if self.team or self.order:
+                raise ValueError("action 'stop' requires an empty team and order")
+            return self
+        problems = [*self._member_problems(), *self._order_problems()]
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
+    def _member_problems(self):
+        ids = [member.id for member in self.team]
+        if len(set(ids)) != len(ids):
+            yield "duplicate member ids in team"
+        for role in ("Coder", "Tester", "Reviewer"):
+            if sum(member.role == role for member in self.team) != 1:
+                yield f"team needs exactly one {role}"
+        for member in self.team:
+            core_id = CORE_MEMBER_IDS.get(member.role)
+            if member.brief is None:
+                if core_id is None:
+                    yield f"member '{member.id}' ({member.role}) needs a brief"
+                elif member.id != core_id:
+                    yield f"{member.role} without a brief must use id '{core_id}'"
+            elif core_id is not None and member.role != "Coder":
+                yield f"member '{member.id}' ({member.role}) cannot have a brief"
+            elif member.id in CORE_MEMBER_IDS.values():
+                yield f"id '{member.id}' is reserved for the existing role; give the new role its own id"
+
+    def _order_problems(self):
+        members = {member.id: member for member in self.team}
+        if unknown := [item for item in self.order if item not in members]:
+            yield f"order contains ids not in team: {unknown}"
+        if len(set(self.order)) != len(self.order):
+            yield "order repeats a member"
+        for member in self.team:
+            if TEAM_STAGE[member.role] >= 1 and member.id not in self.order:
+                yield f"order must include '{member.id}' ({member.role})"
+        roles = [members[item].role for item in self.order if item in members]
+        stages = [TEAM_STAGE[role] for role in roles]
+        if stages != sorted(stages):
+            yield ("order breaks the stage order: Analyst/Planner/Advisor, then Coder, Tester, "
+                   "Security/Specialist Reviewers, Reviewer")
+        if "Analyst" in roles and "Planner" in roles and roles.index("Analyst") > roles.index("Planner"):
+            yield "order must run the Analyst before Planner"
+
+
+class AdviceItem(StructuredOutput):
+    point: Text
+    evidence: Text
+
+
+class AdvisorOutput(StructuredOutput):
+    summary: Text
+    advice: list[AdviceItem] = Field(default_factory=list, max_length=8)
+
+
+class SpecialistReviewOutput(ReviewerOutput):
+    @model_validator(mode="after")
+    def located_blockers(self):
+        if any(comment.severity == "blocker" and not comment.file for comment in self.comments):
+            raise ValueError("every blocker comment must name its file")
+        return self
+
+
 class OutputFormatError(ValueError):
     """A role's response violates its prompt's output contract."""
 
@@ -170,6 +272,9 @@ JSON_OUTPUT_MODELS = {
     "security reviewer": ReviewerOutput,  # same wire contract, security-only scope
     "hub": HubOutput,
     "router": RouterOutput,
+    "team lead": TeamLeadOutput,
+    "advisor": AdvisorOutput,
+    "specialist reviewer": SpecialistReviewOutput,
 }
 ROLE_OUTPUT_MODELS = dict(JSON_OUTPUT_MODELS)
 

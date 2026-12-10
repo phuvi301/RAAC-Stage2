@@ -119,6 +119,7 @@ def render_collab_divider(decision: dict[str, Any] | None, *, palette: dict[str,
         "L1": "L1 · FIXED",
         "L2": "L2 · ROUTING",
         "L3": "L3 · HIGH SYNC",
+        "L4": "L4 · TEAM FORMATION",
     }.get(lvl, lvl)
     return f"[bold {p['accent']}]━━━ COLLABORATION LEVEL: [ {escape(tag)} ] ━━━[/bold {p['accent']}]"
 
@@ -145,6 +146,11 @@ def render_topology_diagram(
         return f"{n('Analyst')} → {n('Planner')} → {n('Coder')} → {n('Tester')} → {n('Reviewer')}"
     if level == "L2":
         return f"{n('Router')} → {n('Analyst')} | {n('Planner')} | {n('Coder')} | {n('Tester')} | {n('Reviewer')}"
+    if level == "L4":
+        return (
+            f"{n('Team Lead')} → {n('Analyst')} | {n('Planner')} | {n('Advisor')} → {n('Coder')} → {n('Tester')}\n"
+            f"   → {n('Security Reviewer')} | {n('Specialist Reviewer')} → {n('Reviewer')} ↺ {n('Team Lead')}"
+        )
     if topology == "star":
         return (
             f"            {n('Hub')}\n"

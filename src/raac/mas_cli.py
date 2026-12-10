@@ -22,7 +22,6 @@ from raac.collaboration.levels.l3_collaboration import (
     initial_chain_state,
 )
 from raac.common.provenance import collect_provenance
-from raac.common.tracing import JSONLTrace
 from raac.harness.layer1_lifecycle import AgentRunner
 from raac.harness.layer3_execution.local_executor import (
     LocalExecutionPolicy,
@@ -32,7 +31,6 @@ from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
 from raac.llm.client import LLMClient, LLMError
 from raac.llm.config import load_dotenv, load_llm_config
-from raac.llm.usage import UsageTracker
 from raac.registry.loader import load_registry
 
 
@@ -51,8 +49,6 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
     selected_level = getattr(args, "level", "L3") if args.command == "run-local" else "L3"
     if selected_level not in {"L1", "L2", "L3", "L4"}:
         raise DemoError("Local level must be L1, L2, L3 or L4")
-    if selected_level == "L4":
-        return await _mock_local(args, project, event_handler=event_handler, run_handler=run_handler)
     load_dotenv(project / ".env")
     llm_path = project / "configs/llm.yaml"
     llm_config = load_llm_config(llm_path, model=args.model, base_url=args.base_url)
@@ -73,7 +69,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
     # Nếu lệnh là run-chain, nó sẽ load các configs và chuẩn bị môi trường để chạy MAS.
     harness_path = project / "configs/harness.yaml"
     level_path = project / "configs/levels" / {
-        "L1": "l1_fixed.yaml", "L2": "l2_routing.yaml", "L3": "l3_collaboration.yaml"}[selected_level]
+        "L1": "l1_fixed.yaml", "L2": "l2_routing.yaml", "L3": "l3_collaboration.yaml",
+        "L4": "l4_team_formation.yaml"}[selected_level]
     harness = yaml.safe_load(harness_path.read_text(encoding="utf-8-sig"))
     level = yaml.safe_load(level_path.read_text(encoding="utf-8-sig"))
     engine_config = level if selected_level != "L3" else None
@@ -248,9 +245,11 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
             from raac.collaboration import Engine
             from raac.collaboration.levels.l1_fixed import L1Fixed
             from raac.collaboration.levels.l2_routing import L2Routing
+            from raac.collaboration.levels.l4_team_formation import L4TeamFormation
 
             def routing_event(event):
-                if event["event"] in {"routing_decided", "routing_fallback", "agent_skipped"}:
+                if event["event"] in {"routing_decided", "routing_fallback", "agent_skipped", "team_formed",
+                                      "team_changed", "round_planned", "team_decision_rejected"}:
                     client.trace.emit(trace_context, **{k: v for k, v in event.items() if k not in trace_context})
 
             engine = Engine(registry=registry, runner=runner, logger=routing_event)
@@ -260,7 +259,7 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
                       "acceptance_criteria": [item.model_dump() for item in work.acceptance_criteria],
                       "task_artifact": task_artifact,
                       "requirement_profile": getattr(args, "requirement_profile", None)},
-                level=L1Fixed() if selected_level == "L1" else L2Routing(), config=engine_config),
+                level={"L1": L1Fixed, "L2": L2Routing, "L4": L4TeamFormation}[selected_level](), config=engine_config),
                 timeout=limits.timeout_seconds)
             state = result.state
             if not state.get("result"):
@@ -326,7 +325,7 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
     role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
     acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any.
     resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3.
-    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor.
+    requirement_profile: Requirement Analyzer entry for this task; L2 and L4 use it as the role floor.
     context_summary: per-run override of harness `context.summary` (e.g. {"enabled": True, "trigger_tokens": 300000})."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
@@ -345,33 +344,6 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                          event_handler=event_handler, run_handler=run_handler)
 
 
-async def _mock_local(args, project, *, event_handler=None, run_handler=None):
-    """Preview L4 without constructing a client, executor or editable workspace."""
-    run_id = "chain-" + uuid.uuid4().hex
-    root = project / "results"
-    output = (root / run_id).resolve()
-    workspace = Path(args.workspace).resolve()
-    trace = JSONLTrace(output / "llm.jsonl", subscriber=event_handler)
-    metadata = {"run_id": run_id, "level": "L4", "topology": "mock", "mock": True,
-                "workspace": str(workspace), "log": str(trace.path)}
-    if run_handler is not None:
-        run_handler(dict(metadata))
-    context = {"run_id": run_id, "level": "L4"}
-    trace.emit(context, event="run_started", mock=True, decision={"topology": "mock"},
-               workspace={"repo_dir": str(workspace)})
-    trace.emit({**context, "agent_call_id": "l4-mock", "role": "L4 Mock"}, event="mock_output",
-               text="L4 is not implemented. Mock preview only: no model, tools or workspace changes.")
-    record = {**metadata, "status": "mock", "verdict": None, "stop_reason": "l4_not_implemented",
-              "error": None, "diff": "", "execution": {"mode": "mock"},
-              "usage": UsageTracker().snapshot(run_id=run_id),
-              "provenance": collect_provenance(project, load_registry(project / "registry"), [],
-                                               {"level": "L4", "mock": True})}
-    trace.emit(context, event="run_completed", status="mock", mock=True, usage=record["usage"])
-    record["trace"] = {"content_enabled": False, "file": "llm.jsonl", "event_count": trace.sequence, "version": "1"}
-    (output / "result.json").write_text(json.dumps(trace.redact(record), ensure_ascii=False, indent=2), encoding="utf-8")
-    return record
-
-
 def main(argv=None) -> int:
     # Configure before argparse: --help also contains Vietnamese on Windows.
     if hasattr(sys.stdout, "reconfigure"):
@@ -381,7 +353,7 @@ def main(argv=None) -> int:
                         help="run/run-chain: L3 trên --project-dir (repo/ + requirement/); "
                              "run-local: chạy trên --workspace với --prompt/--prompt-file, chọn --level")
     parser.add_argument("--level", choices=["L1", "L2", "L3", "L4"], default="L3",
-                        help="run-local: level cần chạy (L4 hiện chỉ là bản xem thử); run/run-chain luôn là L3")
+                        help="run-local: level cần chạy; run/run-chain luôn là L3")
     parser.add_argument("--tui", action="store_true", help="show-log: read-only Textual viewer")
     parser.add_argument("--workspace", help="run-local: directory to edit directly")
     prompts = parser.add_mutually_exclusive_group()

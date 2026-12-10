@@ -117,3 +117,9 @@ def test_resume_rejects_config_registry_or_force_level_drift(tmp_path: Path):
             _sample_tasks_data(), "sha-tasks", base_prov,
             force_level="L1", enforce_provenance=True,
         )
+
+
+def test_handoff_note_accepts_l4():
+    from raac.orchestration.store import HandoffNote
+
+    assert HandoffNote(task_id="T1", title="t", level="L4", created_at="now").level == "L4"

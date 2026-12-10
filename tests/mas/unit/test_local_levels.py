@@ -1,4 +1,4 @@
-"""Local level selection uses existing engines; L4 never constructs a runtime."""
+"""Local level selection: L1, L2 and L4 run through the shared Engine, L3 through its chain graph."""
 import json
 import sys
 from pathlib import Path
@@ -15,7 +15,7 @@ from raac.mas_cli import DemoError, run_local
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('level', ['L1', 'L2'])
+@pytest.mark.parametrize('level', ['L1', 'L2', 'L4'])
 @pytest.mark.parametrize('approved', [True, False])
 async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tmp_path, monkeypatch, level, approved):
     workspace = tmp_path / 'workspace'
@@ -31,12 +31,20 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
         payload = json.loads(request.content)
         assert payload['stream'] is True
         system = payload['messages'][0]['content'].replace('**', '')
-        role = next(name for name in ('Router', 'Analyst', 'Planner', 'Coder', 'Tester', 'Security Reviewer', 'Reviewer') if system.startswith('You are the ' + name))
+        role = next(name for name in ('Router', 'Team Lead', 'Advisor', 'Analyst', 'Planner', 'Coder', 'Tester', 'Security Reviewer', 'Reviewer') if system.startswith('You are the ' + name))
         called.append(role)
         calls = None
         if role == 'Router':
             output = {'selected_roles': ['Coder', 'Tester'], 'skipped': [
                 {'role': r, 'reason': 'Small focused change'} for r in ('Analyst', 'Planner', 'Security Reviewer', 'Reviewer')], 'reason': 'Run code and tests'}
+        elif role == 'Team Lead':
+            brief = {'title': 'Value advisor', 'mission': 'Find users of VALUE', 'guidance': 'Search the repo', 'gap': 'None surveys it'}
+            output = {'action': 'run', 'team': [{'id': 'value_advisor', 'role': 'Advisor', 'brief': brief},
+                *({'id': r.lower(), 'role': r, 'brief': None} for r in ('Coder', 'Tester', 'Reviewer'))],
+                'order': ['value_advisor', 'coder', 'tester', 'reviewer'], 'reason': 'Small change', 'evidence': []}
+        elif role == 'Advisor':
+            assert 'Mission: Find users of VALUE' in system
+            output = {'summary': 'Only the test uses it', 'advice': []}
         elif role == 'Analyst':
             output = FINAL
         elif role == 'Planner':
@@ -88,32 +96,17 @@ async def test_local_engine_levels_with_streamed_http_and_real_approved_tests(tm
     assert not any(e.get('level') == 'L3' for e in events)
     if level == 'L1':
         assert set(called) == {'Analyst', 'Planner', 'Coder', 'Tester', 'Reviewer'}
+    elif level == 'L4':
+        assert set(called) == {'Team Lead', 'Advisor', 'Coder', 'Tester', 'Reviewer'}
+        assert result['formation_used'] is True and result['created_roles'][0]['id'] == 'value_advisor'
+        assert result['provenance']['effective_config']['level_config']['topology'] == 'team-formation'
+        formed = next(e for e in events if e['event'] == 'team_formed')
+        assert formed['reason'] == 'Small change' and formed['run_id'] == result['run_id']
+        assert sum(e['event'] == 'round_planned' for e in events) == 1
     else:
         assert set(called) == {'Router', 'Coder', 'Tester'}
         assert sum(e['event'] == 'agent_skipped' for e in events) == 4
         assert result['requirement_profile'] == profile
-
-
-@pytest.mark.asyncio
-async def test_l4_mock_has_no_client_executor_or_workspace_changes(tmp_path, monkeypatch):
-    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'artifacts'))
-    workspace = tmp_path / 'workspace'
-    workspace.mkdir()
-    (workspace / 'keep.txt').write_text('unchanged')
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Mock constructed a real runtime')
-    for name in ('LLMClient', 'LocalExecutor', 'load_llm_config'):
-        monkeypatch.setattr('raac.mas_cli.' + name, forbidden)
-    monkeypatch.setattr('raac.mas_cli.WorkspaceTools.__init__', forbidden)
-    events = []
-    result = await run_local(workspace, 'Mock only', level='L4', event_handler=events.append)
-    from raac import mas_cli
-    assert Path(result['log']).parent.parent == Path(mas_cli.__file__).resolve().parents[2] / 'results'
-    assert result['status'] == 'mock' and result['mock'] and result['verdict'] is None
-    assert result['usage']['calls'] == 0 and result['execution']['mode'] == 'mock'
-    assert (workspace / 'keep.txt').read_text() == 'unchanged'
-    assert list(workspace.iterdir()) == [workspace / 'keep.txt']
-    assert any(e['event'] == 'mock_output' for e in events)
 
 
 @pytest.mark.asyncio
@@ -124,7 +117,7 @@ async def test_invalid_level_fails_before_model_configuration(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_pilot_selects_levels_and_mock_history(tmp_path, monkeypatch):
+async def test_pilot_selects_levels(tmp_path, monkeypatch):
     pytest.importorskip('textual')
     from textual.widgets import Select
 
@@ -143,15 +136,6 @@ async def test_pilot_selects_levels_and_mock_history(tmp_path, monkeypatch):
         app.dashboard.query_one('#level', Select).focus()
         await pilot.press('enter', 'down', 'enter')
         assert app.dashboard.query_one('#level', Select).value == 'L4'
-        await pilot.press('ctrl+enter')
-        for _ in range(100):
-            await pilot.pause(.02)
-            if app.current_path and not app.bridge.busy and app.state.status == 'mock':
-                break
-        assert app.state.level == 'L4' and app.state.status == 'mock'
-        assert all(a.status == 'MOCK' for a in app.state.agents.values())
-        assert 'no model' in app.bridge.message
-        await app.switch_view(app.current_path)
         await pilot.resize_terminal(60, 20)
         await pilot.pause()
         app.action_level()
