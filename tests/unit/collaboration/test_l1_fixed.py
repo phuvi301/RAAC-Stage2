@@ -943,7 +943,7 @@ async def test_l1_macro_task_e2e_footprint_prefix_cache_and_real_test_verdict(tm
         assert body["messages"][1] == r2_coder[0]["messages"][1], f"task_handoff changed on r2 turn {turn_idx}"
 
     tools_json = json.dumps(r1_coder[0]["tools"], ensure_ascii=False, separators=(",", ":"))
-    # Tool declarations are sent uncompacted (schema titles kept): 4167 chars at registry 0.27.6.
+    # Tool declarations are sent uncompacted (schema titles kept): 4167 chars at registry 0.27.7.
     assert len(tools_json) <= 4400, len(tools_json)
     turn1_payload = (
         json.dumps(r1_coder[0]["messages"][0], ensure_ascii=False, separators=(",", ":"))

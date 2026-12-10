@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.6"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.7"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -245,7 +245,7 @@ def test_coder_tool_declarations_fit_footprint_budget():
 
     registry = load_registry(REAL_REGISTRY)
     tools = ToolOrchestrator(_StubWorkspace())
-    # Declarations are sent as-is (no schema-title compaction); 4167 chars at registry 0.27.6.
+    # Declarations are sent as-is (no schema-title compaction); 4167 chars at registry 0.27.7.
     decls = tools.declarations(registry.get("Coder"))
     serialized = json.dumps(decls, ensure_ascii=False, separators=(",", ":"))
     assert len(decls) == 8

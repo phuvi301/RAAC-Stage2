@@ -1,7 +1,4 @@
 tools:
-- name: read_tool_result
-  description: Read paged observed test/command details from the same run without re-execution.
-  read_only: true
 - name: list_files
   description: List repository paths, with optional glob pattern filtering.
   read_only: true

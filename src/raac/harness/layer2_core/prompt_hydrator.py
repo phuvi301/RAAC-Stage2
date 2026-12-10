@@ -94,8 +94,6 @@ def hydrate_messages(role: LoadedRole, request: dict) -> list[dict]:
     )
     if "replace_text" in allowed:
         tool_guidance += " replace_text supports either one old_text/new_text pair or an edits list for multiple exact edits in the same file."
-    if "read_tool_result" in allowed:
-        tool_guidance += " Use read_tool_result (observation_ref + path) for truncated details without rerunning."
     sections.append(tool_guidance)
     sections.append(
         "Follow output_format and output_schema. "

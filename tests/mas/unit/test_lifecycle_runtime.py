@@ -30,10 +30,14 @@ def test_workspace_and_tool_runtime_roundtrip_preserves_original_baseline(tmp_pa
     restored.restore_run("a", usage.export_run("a"))
     assert restored.snapshot(run_id="a")["total_tokens"] == 5
     assert restored.snapshot(run_id="a")["calls"] == 1
-    runner.tools._observations[("a", "ref")] = {"result": {"status": "passed"}}
+    runner.tools._evidence["call-a"] = [{"tool_call_id": "t1", "status": "passed"}]
     runtime = runner.tools.snapshot_runtime()
+    assert "observations" not in runtime  # read_tool_result store removed
     other.tools.restore_runtime(runtime)
-    assert other.tools._observations[("a", "ref")]["result"]["status"] == "passed"
+    assert other.tools._evidence["call-a"][0]["status"] == "passed"
+    # Older checkpoints still carry the removed observation store; it is ignored on restore.
+    other.tools.restore_runtime({**runtime, "observations": [["a", "ref", {"status": "passed"}]]})
+    assert not hasattr(other.tools, "_observations")
     import asyncio
 
     asyncio.run(client.aclose())

@@ -1,7 +1,6 @@
-"""Large reports stay complete in handoffs and remain readable by reference."""
+"""Large test reports stay complete in handoffs and keep their runtime observation_ref."""
 
 from copy import deepcopy
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -25,10 +24,6 @@ def large_report():
             "execution": {"exit_code": 1, "command": ["python", "-m", "pytest"], "cwd": "."}}
 
 
-def encoded_size(value):
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
-
-
 class ReportHandoffTests(unittest.TestCase):
     def test_handoff_keeps_one_environment_copy_and_resolves_existing_references(self):
         env = {"status": "ready", "verification": [{"stdout": "node " * 30000}],
@@ -48,94 +43,15 @@ class ReportHandoffTests(unittest.TestCase):
         self.assertEqual(request, original)
 
 
-class ReportDetailTests(unittest.IsolatedAsyncioTestCase):
+class ReportRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        from raac.registry.loader import LoadedRole
         self.registry = load_registry(Path(__file__).resolve().parents[3] / "registry")
-        reviewer = self.registry.get("Reviewer")
-        self.reviewer_with_ref = LoadedRole(
-            spec=reviewer.spec.model_copy(update={"tools": [*reviewer.spec.tools, "read_tool_result"]}),
-            system_prompt=reviewer.system_prompt,
-            prompt_hash=reviewer.prompt_hash,
-        )
-        coder = self.registry.get("Coder")
-        self.coder_with_ref = LoadedRole(
-            spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "read_tool_result"]}),
-            system_prompt=coder.system_prompt,
-            prompt_hash=coder.prompt_hash,
-        )
         self.report = large_report()
         self.workspace = SimpleNamespace(run_tests=AsyncMock(return_value=self.report))
         self.tools = ToolOrchestrator(self.workspace)
         self.context = {"run_id": "one-run"}
         self.observed = await self.tools.execute(self.registry.get("Tester"), "run_tests", {}, context=self.context)
         self.reference = self.observed["result"]["observation_ref"]
-
-    async def read(self, **args):
-        return await self.tools.execute(self.reviewer_with_ref, "read_tool_result",
-                                        {"observation_ref": self.reference, **args}, context=self.context)
-
-    async def test_exact_case_and_traceback_can_be_read_by_pages_without_rerun(self):
-        page = await self.read(path=["test_cases"], offset=500, limit=3)
-        self.assertEqual(page["result"]["value"], self.report["test_cases"][500:503])
-        self.assertEqual(page["result"]["total"], 969)
-        self.assertEqual(page["result"]["next_offset"], 503)
-        trace = self.report["results"][0]["details"]
-        first = await self.read(path=["results", 0, "details"], limit=4000)
-        second = await self.read(path=["results", 0, "details"], offset=4000, limit=4000)
-        self.assertEqual(first["result"]["value"] + second["result"]["value"], trace)
-        self.workspace.run_tests.assert_awaited_once()
-        # Views and reads cannot mutate the stored observation.
-        page["result"]["value"][0] = "changed"
-        again = await self.read(path=["test_cases"], offset=500, limit=1)
-        self.assertEqual(again["result"]["value"], [self.report["test_cases"][500]])
-
-    async def test_cross_run_unknown_refs_and_roles_without_permission_are_rejected(self):
-        role = self.reviewer_with_ref
-        args = {"observation_ref": self.reference}
-        self.assertFalse((await self.tools.execute(role, "read_tool_result", args, context={"run_id": "other"}))["ok"])
-        self.assertFalse((await self.read(path=["results", -1]))["ok"])
-        self.assertFalse((await self.read(path=["absent"]))["ok"])
-        self.assertFalse((await self.tools.execute(self.registry.get("Analyst"), "read_tool_result", args, context=self.context))["ok"])
-
-    async def test_a_wrong_path_says_what_exists_there_instead_of_a_generic_error(self):
-        missing = await self.read(path=["summary_text"])
-        self.assertFalse(missing["ok"])
-        self.assertEqual(missing["error_kind"], "UnknownObservation")
-        self.assertIn("'summary_text' does not exist at the top level", missing["error"])
-        self.assertIn("test_cases", missing["error"])
-        past_end = await self.read(path=["test_cases", 5000])
-        self.assertIn("indices 0 to 968", past_end["error"])
-        plain = await self.read(path=["status", "x"])
-        self.assertIn("no children", plain["error"])
-        unknown = await self.tools.execute(self.reviewer_with_ref, "read_tool_result",
-                                           {"observation_ref": "nope", "path": []}, context=self.context)
-        self.assertEqual(unknown["error_kind"], "UnknownObservation")
-        self.assertIn("observation_ref", unknown["error"])
-
-    async def test_large_nested_values_return_bounded_explicit_preview(self):
-        response = await self.read(path=["results"], limit=10)
-        self.assertTrue(response["result"]["preview_only"])
-        self.assertLess(encoded_size(response), 6500)
-        self.assertEqual(response["result"]["next_offset"], 10)
-
-    async def test_environment_collection_text_can_be_read_exactly_from_its_ref(self):
-        verification = [{"exit_code": 0, "stdout": "selected-python"},
-                        {"exit_code": 0, "stdout": "collection node\n" * 10000}]
-        manager = SimpleNamespace(configure=AsyncMock(return_value={
-            "ready": True, "status": "completed", "verification": verification}))
-        self.workspace.environment = manager
-        observed = await self.tools.execute(self.registry.get("Environment"), "configure_environment", {
-            "python_executable": "selected-python", "test_command": ["python", "-m", "pytest"],
-            "check_command": ["python", "--version"]}, context=self.context)
-        reference = observed["result"]["observation_ref"]
-        self.assertEqual(manager.observation_ref, reference)
-        page = await self.tools.execute(self.coder_with_ref, "read_tool_result", {
-            "observation_ref": reference, "path": ["verification", 1, "stdout"], "offset": 20, "limit": 100},
-            context=self.context)
-        self.assertEqual(page["result"]["value"], verification[1]["stdout"][20:120])
-        self.assertEqual(page["result"]["total"], 160000)
-        manager.configure.assert_awaited_once()
 
     async def test_runtime_ref_and_full_results_survive_chain_report_conversion(self):
         from raac.collaboration.levels.l3_collaboration.chain_state import execution_report

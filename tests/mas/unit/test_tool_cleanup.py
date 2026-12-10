@@ -1,4 +1,4 @@
-"""Tests for tool cleanup, removed update_memory, list_files glob pattern, and unclipped run_tests observations."""
+"""Tests for tool cleanup (incl. removed read_tool_result/update_memory), list_files glob pattern, and unclipped run_tests observations."""
 
 import json
 from pathlib import Path
@@ -52,15 +52,15 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
     workspace = _make_workspace(tmp_path)
     tools = ToolOrchestrator(workspace)
 
-    # 1) apply_patch, configure_environment, provision_environment bị gỡ hoàn toàn khỏi registry và ToolOrchestrator.
-    for removed in ("apply_patch", "configure_environment", "provision_environment"):
+    # 1) apply_patch, configure_environment, provision_environment, read_tool_result bị gỡ hoàn toàn khỏi registry và ToolOrchestrator.
+    for removed in ("apply_patch", "configure_environment", "provision_environment", "read_tool_result"):
         assert removed not in registry.tools
         assert removed not in SCHEMAS
         assert removed not in DESCRIPTIONS
         for role in registry.roles.values():
             assert removed not in role.tools
 
-    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.6; environment bị gỡ hoàn toàn.
+    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.7; environment bị gỡ hoàn toàn.
     coder = registry.get("Coder")
     tester = registry.get("Tester")
     assert "environment" not in registry.roles
@@ -74,6 +74,7 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
         (coder, "apply_patch", {"patch": "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"}),
         (coder, "configure_environment", {"python_executable": "python", "test_command": ["pytest"], "check_command": ["python", "-V"]}),
         (coder, "provision_environment", {"apply": False}),
+        (tester, "read_tool_result", {"observation_ref": "x"}),
     ):
         res = await tools.execute(role, tool_name, args)
         assert res["ok"] is False and res["error_kind"] == "ToolNotAllowed", (role.spec.id, tool_name)
@@ -205,7 +206,7 @@ async def test_list_files_glob_pattern_filtering(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_run_tests_observation_is_returned_unclipped_and_stored_by_observation_ref(tmp_path: Path):
+async def test_run_tests_observation_is_returned_unclipped_with_observation_ref(tmp_path: Path):
     spring_log = (
         "[INFO] Scanning for projects...\n"
         "[INFO] --- surefire:3.5.4:test ---\n"
@@ -284,25 +285,3 @@ async def test_run_tests_observation_is_returned_unclipped_and_stored_by_observa
     assert res["execution"]["stdout"] == full_report["execution"]["stdout"]
     assert "report_context" not in res
 
-    # Kiểm tra bản đầy đủ lưu trong observation_ref vẫn còn nguyên vẹn cả 40 kết quả & full summary qua read_tool_result!
-    from raac.registry.loader import LoadedRole
-    tester_with_read = LoadedRole(
-        spec=tester.spec.model_copy(update={"tools": [*tester.spec.tools, "read_tool_result"]}),
-        system_prompt=tester.system_prompt,
-        prompt_hash=tester.prompt_hash,
-    )
-    stored_results = await tools.execute(
-        tester_with_read, "read_tool_result",
-        {"observation_ref": obs_ref, "path": ["results"], "offset": 35, "limit": 10},
-        context={"run_id": "run-spring"},
-    )
-    assert stored_results["ok"] is True
-    assert stored_results["result"]["total"] == 40
-    assert len(stored_results["result"]["value"]) == 5
-    stored_summary = await tools.execute(
-        tester_with_read, "read_tool_result",
-        {"observation_ref": obs_ref, "path": ["summary"], "offset": 0, "limit": 500},
-        context={"run_id": "run-spring"},
-    )
-    assert stored_summary["ok"] is True
-    assert ":: Spring Boot ::" in stored_summary["result"]["value"]

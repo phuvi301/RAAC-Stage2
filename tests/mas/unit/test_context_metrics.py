@@ -24,34 +24,29 @@ def observation(**updates):
 
 
 @pytest.mark.asyncio
-async def test_command_refs_batch_pages_resume_and_cross_run():
+async def test_command_results_keep_observation_ref_and_read_tool_result_is_gone():
+    from raac.harness.layer3_execution.tool_orchestrator import DESCRIPTIONS, SCHEMAS
     from raac.registry.loader import LoadedRole
 
     registry = load_registry(ROOT / "registry")
+    assert "read_tool_result" not in SCHEMAS and "read_tool_result" not in DESCRIPTIONS
+    assert "read_tool_result" not in registry.tools
     coder = registry.get("Coder")
-    role_with_batch = LoadedRole(
-        spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "read_tool_result"]}),
-        system_prompt=coder.system_prompt,
-        prompt_hash=coder.prompt_hash,
-    )
     raw = observation()["result"]
     workspace = SimpleNamespace(run_command=AsyncMock(return_value=raw),
         snapshot_runtime=lambda **kwargs: {}, restore_runtime=lambda snapshot: None)
     tools = ToolOrchestrator(workspace)
-    result = await tools.execute(registry.get("Coder"), "run_command", {
-        "command": ["python", "-m", "pytest"]}, context={"run_id": "one"})
-    ref = result["result"]["observation_ref"]
-    snapshot = tools.snapshot_runtime()
-    tools = ToolOrchestrator(workspace)
-    tools.restore_runtime(snapshot)
-    for offset in (0, 15, 100):
-        page = await tools.execute(role_with_batch, "read_tool_result", {
-            "observation_ref": ref, "path": ["stdout"], "offset": offset, "limit": 15}, context={"run_id": "one"})
-        assert page["result"]["value"] == raw["stdout"][offset:offset + 15]
-    for run, reference in (("other", ref), ("one", "bad")):
-        page = await tools.execute(role_with_batch, "read_tool_result", {"observation_ref": reference}, context={"run_id": run})
-        assert not page["ok"]
-    workspace.run_command.assert_awaited_once()
+    result = await tools.execute(coder, "run_command", {"command": ["python", "-m", "pytest"]},
+                                 context={"run_id": "one"})
+    # observation_ref stays as a correlation id; the full raw output is in the result itself.
+    assert result["result"]["observation_ref"] and result["result"]["stdout"] == raw["stdout"]
+    with_removed = LoadedRole(
+        spec=coder.spec.model_copy(update={"tools": [*coder.spec.tools, "read_tool_result"]}),
+        system_prompt=coder.system_prompt, prompt_hash=coder.prompt_hash)
+    with pytest.raises(ValueError, match="unknown tool"):
+        tools.declarations(with_removed)
+    denied = await tools.execute(with_removed, "read_tool_result", {"observation_ref": "x"}, context={"run_id": "one"})
+    assert denied["ok"] is False and denied["error_kind"] == "ToolNotAllowed"
 
 
 @pytest.mark.asyncio
