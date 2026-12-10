@@ -18,7 +18,7 @@ Các phát hiện chính:
 - Lịch sử phình không có giới hạn. Lần gọi cuối của Coder và Tester đạt p90 khoảng 106–108k token, lớn nhất khoảng 190k. p90 số lần gọi mỗi activation là 11.
 - Cơ chế cũ chỉ có một phần thật sự hiệu quả: cắt log `run_tests`/`run_command` lúc nạp, tiết kiệm khoảng 6%. Model không phải chạy lại test nhiều hơn sau khi log bị cắt. Các cơ chế còn lại (chặn đọc trùng, nén JSON task, nén schema, `previous_attempt`) gần như không tác dụng hoặc không bao giờ chạy.
 - Log raw_stdout còn mã màu ANSI và tiếng Việt bị lỗi mã hoá (UTF-8 bị đọc thành cp1252), tốn gấp khoảng 2–3 lần token cho phần chữ có dấu.
-- Chỗ bị cắt hướng model sang `read_tool_result`, nhưng **không role nào được cấp tool này**.
+- Chỗ bị cắt hướng model sang `read_tool_result`, nhưng **không role nào được cấp tool này**. Tool đã bị xoá ngày 2026-12-11.
 
 ### 1.2. Ràng buộc riêng của RAAC
 - **Không dùng được compaction gốc của provider.** Model đi qua 9router, trộn nhiều provider (`cd/gpt-*`, `cc/claude-*`). Mỗi role có thể dùng model khác nhau. Các tính năng compaction gốc của Anthropic và OpenAI chỉ chạy với API của chính hãng, và kết quả nén (khối mã hoá hoặc khối compaction) không mang sang model khác được. Vì vậy phải làm **phía client, độc lập provider**.
@@ -67,7 +67,7 @@ Một **pipeline nhiều tầng**, chia theo thời điểm can thiệp. Mỗi t
 Nguyên tắc chung:
 - **Tất định:** cùng input thì cho cùng output; JSON serialize `sort_keys`.
 - **Append-only:** T1 và T2 chỉ chạy một lần khi nội dung được tạo ra, kết quả lưu thẳng vào `state["messages"]`, không nén lại ở mỗi lượt. T3 và T4 chỉ sửa lịch sử ở thời điểm vượt ngưỡng.
-- **Hoàn tác được:** bản đầy đủ luôn nằm trong observation store hoặc file trong `.raac/`, model lấy lại bằng `read_tool_result` hoặc `read_file`.
+- **Hoàn tác được:** bản đầy đủ luôn được ghi ra file `.raac/observations/<run>/<observation_ref>.txt` (hoặc `.json`); model lấy lại bằng `read_file` có khoảng dòng, không cần tool riêng.
 - **Bất biến an toàn:** không bao giờ che system prompt, message task, các message `[Harness note]`, kết quả test fail của lần chạy mới nhất, lần đọc gần nhất của một file đang sửa, hay output của lượt gọi cuối.
 
 ### T1. Handoff shaping (ưu tiên cao nhất, ước tính tiết kiệm khoảng 18–30%)
@@ -85,7 +85,7 @@ Nguyên tắc chung:
 - **Cắt theo ngân sách:** giữ đầu, các dòng chẩn đoán ở giữa, và đuôi. Ngân sách tính theo **token ước tính**, không theo ký tự.
 - **Report có cấu trúc:** giữ mọi ca fail; ca passed chỉ giữ số đếm và vài mẫu.
 - **Đánh dấu rõ:** thêm `{"clipped": true, "observation_ref": "...", "omitted_chars": N}`.
-- **Cấp `read_tool_result`** cho Coder, Tester và Reviewer để lời hứa "xem bản đầy đủ" trở thành thật.
+- **Ghi bản đầy đủ ra file** `.raac/observations/<run>/<observation_ref>.txt`, đã làm sạch (bỏ ANSI, sửa mã hoá). Placeholder ghi đường dẫn và số dòng để model dùng `read_file` với `start_line`/`end_line`. Thư mục này phải bị loại khỏi patch, snapshot và `list_files`.
 
 **Cách hoạt động:** chạy trong `tool_orchestrator` ngay sau khi tool trả kết quả, trước khi append vào `messages`. Observation gốc lưu trong observation store. Vì chỉ chạy một lần, prefix không bao giờ đổi do tầng này.
 
@@ -172,7 +172,7 @@ src/raac/harness/layer2_core/context/
 **Benchmark A/B:** cùng bộ task, cùng model, chạy ít nhất 3 lần mỗi cấu hình. So sánh:
 - Tỷ lệ task pass và số vòng review/test. **Không được giảm.**
 - Tổng token prompt. Mục tiêu giảm ≥ 30% sau T1 và T2, ≥ 45% sau T3.
-- Số lần gọi tool `read_tool_result`/`read_file` để lấy lại phần đã nén (tín hiệu nén quá tay).
+- Số lần `read_file` vào `.raac/observations/` hoặc artifact đã đưa ra file (tín hiệu nén quá tay).
 - Số lần chạy lại test khi chưa sửa code (tín hiệu thiếu thông tin).
 
 ## 6. Lộ trình
@@ -180,7 +180,7 @@ src/raac/harness/layer2_core/context/
 | Pha | Nội dung | Rủi ro | Điều kiện qua pha |
 |---|---|---|---|
 | P0 | Bỏ bản trùng `task_artifact`; sửa ANSI và lỗi mã hoá ở nguồn (`local_test_runner`/executor) | Rất thấp | Test xanh, token giảm khoảng 18% |
-| P1 | T2 ingestion và cấp `read_tool_result` | Thấp | Tỷ lệ pass không giảm |
+| P1 | T2 ingestion và ghi bản đầy đủ ra file `.raac/observations/` | Thấp | Tỷ lệ pass không giảm |
 | P2 | T1 đưa artifact lớn ra file, chọn artifact theo role | Trung bình (role có thể thiếu thông tin) | A/B không giảm pass |
 | P3 | T3 stale masking có ngưỡng cao/thấp | Trung bình | A/B; lượt lấy lại phần nén dưới 5% số lần che |
 | P4 | T5 carry-over có ngân sách | Thấp | p90 token vòng 2 giảm |
