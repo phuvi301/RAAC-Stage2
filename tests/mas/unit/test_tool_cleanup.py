@@ -60,7 +60,7 @@ async def test_removed_tools_and_coder_run_tests_are_absent_and_blocked(tmp_path
         for role in registry.roles.values():
             assert removed not in role.tools
 
-    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.7; environment bị gỡ hoàn toàn.
+    # 2) Coder và Tester đều giữ run_tests trong registry 0.27.8; environment bị gỡ hoàn toàn.
     coder = registry.get("Coder")
     tester = registry.get("Tester")
     assert "environment" not in registry.roles

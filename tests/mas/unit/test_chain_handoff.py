@@ -169,6 +169,43 @@ class ChainHandoffTests(unittest.TestCase):
                         self.assertNotIn("steps", view["artifacts"]["plan"])
         self.assertEqual(request, original)
 
+    def test_task_view_drops_flattened_acs_and_derivable_target_paths_without_touching_state(self):
+        task = {
+            "id": "T2",
+            "acceptance_criteria": [{"id": "FR-1.AC1", "given": "g", "when": "w", "then": "t"}],
+            "target_paths": ["src/a.js", "tests/a.spec.js"],
+            "existing_target_files": ["src/a.js"],
+            "missing_target_paths": ["tests/a.spec.js"],
+        }
+        request = {
+            "acceptance_criteria": [{"id": "FR-1.AC1", "description": "g, w, t"}],
+            "task_artifact": deepcopy(task),
+            "artifacts": {"task": deepcopy(task)},
+            "incoming_message": {"from": "Hub", "acceptance_criteria_ref": "acceptance_criteria"},
+        }
+        original = deepcopy(request)
+        for role in ("Analyst", "Planner", "Coder", "Tester", "Reviewer"):
+            with self.subTest(role=role):
+                view = prepare_role_request(request, role=role)
+                self.assertNotIn("acceptance_criteria", view)
+                self.assertNotIn("task_artifact", view)
+                self.assertEqual(view["artifacts"]["task"]["acceptance_criteria"], task["acceptance_criteria"])
+                self.assertNotIn("target_paths", view["artifacts"]["task"])
+                self.assertEqual(view["incoming_message"]["acceptance_criteria_ref"],
+                                 "artifacts.task.acceptance_criteria")
+        self.assertEqual(request, original)  # graph state keeps every field
+
+        # A directory target expands to files, so target_paths carries scope the lists do not: keep it.
+        scoped = {**task, "target_paths": ["src/board/", "tests/a.spec.js"],
+                  "existing_target_files": ["src/board/x.js"]}
+        view = prepare_role_request({"artifacts": {"task": scoped}}, role="Coder")
+        self.assertEqual(view["artifacts"]["task"]["target_paths"], ["src/board/", "tests/a.spec.js"])
+        # Without task acceptance criteria the top-level ones are the only copy: keep them.
+        no_acs = {**task, "acceptance_criteria": []}
+        view = prepare_role_request({"acceptance_criteria": [{"id": "AC-SETUP-1"}], "artifacts": {"task": no_acs}},
+                                    role="Coder")
+        self.assertEqual(view["acceptance_criteria"], [{"id": "AC-SETUP-1"}])
+
     def test_task_artifact_without_acs_keeps_explicit_ac_catalog_and_legacy_fallback_still_works(self):
         task_no_acs = {"id": "T0", "acceptance_criteria": [], "global_contract": {}}
         req = {

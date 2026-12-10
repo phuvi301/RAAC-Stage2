@@ -174,4 +174,24 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
             for key, value in incoming.items():
                 if key.endswith("_ref") and value == "artifacts." + patch_key:
                     incoming[key] = "artifacts." + context_key
+    if has_task_artifact:
+        _drop_task_duplicates(result, artifacts["task"], incoming)
     return result
+
+
+def _drop_task_duplicates(result: dict, task: dict, incoming) -> None:
+    """Send what artifacts.task already holds once (result is a deep copy; state is untouched).
+
+    - Top-level `acceptance_criteria` is the task's structured criteria flattened to text.
+    - `target_paths` equals `existing_target_files` + `missing_target_paths` when every target is a concrete
+      path; a directory/glob target or a capped file listing keeps it, so the declared scope is never lost.
+    """
+    if task.get("acceptance_criteria"):
+        result.pop("acceptance_criteria", None)
+        if isinstance(incoming, dict) and incoming.get("acceptance_criteria_ref") == "acceptance_criteria":
+            incoming["acceptance_criteria_ref"] = "artifacts.task.acceptance_criteria"
+    targets, existing, missing = (task.get(key) for key in
+                                  ("target_paths", "existing_target_files", "missing_target_paths"))
+    if (isinstance(targets, list) and isinstance(existing, list) and isinstance(missing, list)
+            and set(map(str, targets)) == {*map(str, existing), *map(str, missing)}):
+        del task["target_paths"]

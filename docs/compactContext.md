@@ -25,3 +25,9 @@ Bài nghiên cứu **"The Complexity Trap: Simple Observation Masking Is as Effi
 
 ### 4. Ý nghĩa thực tiễn
 Khi thiết kế harness/context management cho coding agent, không nên mặc định chọn giải pháp tóm tắt phức tạp hơn; loại bỏ/ẩn bớt observation cũ theo cửa sổ trượt thường là baseline mạnh, rẻ và ít rủi ro làm sai lệch tín hiệu trạng thái hơn
+
+
+### 5. Thiết kế
+Tầng 1 Handoff shaping:
+Tầng 2 Observation Masking:
+Tầng 3 LLM Summarization: Tóm tắt bằng LLM kích hoạt khi tràn context

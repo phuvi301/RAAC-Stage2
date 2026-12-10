@@ -2,7 +2,7 @@ id: planner
 role: Planner
 group: core
 prompt: prompts/planner.md
-prompt_version: chain-v11
+prompt_version: chain-v12
 tools:
   - list_files
   - read_file
