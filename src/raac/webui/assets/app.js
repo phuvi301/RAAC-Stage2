@@ -319,9 +319,6 @@ async function renderTasks(view) {
     h("label", { title: "Bật để hiện phản hồi của model từng phần. Khi tắt, Studio vẫn cập nhật tiến độ, tool và Task Gate." },
       h("input", { type: "checkbox", checked: opts.model_stream, onchange: (e) => { opts.model_stream = e.target.checked; } }),
       " Streaming model"),
-    h("label", { title: "Harness cắt bớt kết quả tool cũ và nội dung file đã đọc để giảm token mỗi lượt gọi. Tắt: model giữ đủ ngữ cảnh, không phải đọc lại file (mặc định theo configs/harness.yaml)." },
-      h("input", { type: "checkbox", checked: opts.context ?? data.context_compaction,
-        onchange: (e) => { opts.context = e.target.checked; } }), " Cắt bớt context (compaction)"),
     h("label", { title: "Topology khi task chạy L3 (chọn tay hoặc Controller chọn L3)" }, "Topology L3 ",
       h("select", { class: "small", onchange: (e) => { opts.topology = e.target.value; } },
         [["chain", "chain"], ["chain_review_loop", "chain_review_loop"], ["star", "star (Hub LLM)"]].map(([v, label]) =>
@@ -746,8 +743,6 @@ function contextView(ctxData, runId, agent, role) {
   const current = turns[selIdx] || turns[turns.length - 1];
   const groups = current.groups || {};
   const totalChars = Object.values(groups).reduce((sum, n) => sum + (n || 0), 0) || current.after_chars || 1;
-  const savedPct = current.before_chars && current.saved_chars
-    ? Math.round((current.saved_chars / current.before_chars) * 100) : 0;
   const reqMeta = ctxData.request_meta || {};
   const diff = ctxData.diff_summary || null;
   const resp = ctxData.response || null;
@@ -773,11 +768,6 @@ function contextView(ctxData, runId, agent, role) {
         ? badge(`lỗi: ${current.error}`, "failed")
         : badge(`vào ${fmt(current.prompt_tokens)} / ra ${fmt(current.completion_tokens)} token`
             + (current.cached_tokens ? ` · cache ${fmt(current.cached_tokens)}` : ""), "passed"),
-    current.compaction_enabled !== null && current.compaction_enabled !== undefined
-      ? badge(current.compaction_enabled
-          ? (current.saved_chars > 0 ? `compaction: -${fmt(current.saved_chars)}c (-${savedPct}%)` : "compaction: bật")
-          : "compaction: tắt", current.saved_chars > 0 ? "approved" : "")
-      : null,
     diffBadge,
     h("span", { class: "spacer" }),
     app.contextTurn !== null && app.contextTurn !== undefined
@@ -805,7 +795,7 @@ function contextView(ctxData, runId, agent, role) {
 
   const turnTable = h("div", { class: "ctx-turns" }, h("table", {},
     h("thead", {}, h("tr", {},
-      h("th", {}, "Lượt"), h("th", {}, "Context"), h("th", {}, "+/-"), h("th", {}, "Nén"),
+      h("th", {}, "Lượt"), h("th", {}, "Context"), h("th", {}, "+/-"),
       h("th", {}, "Token vào / ra"), h("th", {}, "Gần nhất"))),
     h("tbody", {}, [...turns].reverse().map((t) => {
       const delta = t.delta_chars;
@@ -823,7 +813,6 @@ function contextView(ctxData, runId, agent, role) {
         h("td", {}, `#${t.turn ?? (t.index + 1)}`, t.activation > 1 ? h("span", { class: "muted" }, ` (lần ${t.activation})`) : null),
         h("td", {}, `${fmt(t.after_chars || 0)}c`),
         h("td", {}, deltaEl),
-        h("td", {}, t.saved_chars > 0 ? h("span", { class: "ctx-delta-down" }, `-${kTokens(t.saved_chars)}c`) : h("span", { class: "muted" }, "0")),
         h("td", {}, tokText),
         h("td", { class: "muted", style: "max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap", title: t.last_action || "" }, t.last_action || ""));
     }))));

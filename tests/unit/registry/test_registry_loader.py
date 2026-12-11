@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.5"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.11"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -186,11 +186,11 @@ FORBIDDEN_WORD_TOKENS = ("stop", "category")
 def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
     expected_versions = {
-        "analyst": "chain-v12",
-        "planner": "chain-v11",
-        "coder": "chain-v20",
-        "tester": "chain-v17",
-        "reviewer": "chain-v12",
+        "analyst": "chain-v13",
+        "planner": "chain-v13",
+        "coder": "chain-v22",
+        "tester": "chain-v20",
+        "reviewer": "chain-v14",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     read_only_tools = {"list_files", "read_file", "search_repo"}
@@ -235,9 +235,8 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     assert "covered_ac_ids" in registry.prompts["reviewer"]
 
 
-def test_compacted_coder_tool_declarations_fit_footprint_budget():
+def test_coder_tool_declarations_fit_footprint_budget():
     import json
-    from raac.harness.layer2_core.context_manager import compact_tools
     from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
     from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 
@@ -246,16 +245,17 @@ def test_compacted_coder_tool_declarations_fit_footprint_budget():
 
     registry = load_registry(REAL_REGISTRY)
     tools = ToolOrchestrator(_StubWorkspace())
-    decls = compact_tools(tools.declarations(registry.get("Coder")))
+    # Declarations are sent as-is (no schema-title compaction); 4167 chars at registry 0.27.8.
+    decls = tools.declarations(registry.get("Coder"))
     serialized = json.dumps(decls, ensure_ascii=False, separators=(",", ":"))
     assert len(decls) == 8
-    assert len(serialized) <= 3800, len(serialized)
+    assert len(serialized) <= 4400, len(serialized)
 
 
 def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     registry = load_registry(REAL_REGISTRY)
-    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v13"
-    assert registry.get_role("project_manager").prompt_version == "pre-executor-v11"
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v14"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v12"
 
     sa_prompt = " ".join(registry.prompts["solution_architect"].split())
     assert "Separate frontend UI and backend system packages" in sa_prompt

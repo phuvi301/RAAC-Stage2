@@ -209,7 +209,7 @@ async def test_checkpoint_secret_redaction_blocks_resume(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_manual_approval_applies_to_adapter_patch_and_restores_coder_memory(
+async def test_manual_approval_applies_to_adapter_patch(
     tmp_path,
 ):
     edit = tool("edit_file", {"path": "value.py", "content": "VALUE = 2\n"}, "edit-1")

@@ -174,11 +174,9 @@ async def _execute_task(
     detect=None,
     allow_missing_env: bool = False,
     env_handler=None,
-    context_compaction: bool | None = None,
     always_run_ra: bool = False,
 ) -> dict[str, Any]:
-    """context_compaction: bật/tắt cắt context của harness cho lần chạy MAS này (None = theo configs/harness.yaml).
-    always_run_ra: vẫn gọi Requirement Analyzer ngay cả khi force_level đang bật (phục vụ benchmark thu thập profile)."""
+    """always_run_ra: vẫn gọi Requirement Analyzer ngay cả khi force_level đang bật (phục vụ benchmark thu thập profile)."""
     tid = str(task["id"])
     rec = state.tasks[tid]
     effective_model = model or cfg.model or None
@@ -248,7 +246,7 @@ async def _execute_task(
     )
     task_artifact = build_micro_task_artifact(
         task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
-        toolchain=resolved, env_check=env_check,
+        toolchain=resolved, env_check=env_check, context_dir=workspace,
     )
     store.write_text(f"prompts/{tid}.md", prompt)
     attempt_extra = {
@@ -282,7 +280,6 @@ async def _execute_task(
         "test_spec": mas_test_spec(
             tasks_data.get("global_runtime_contract"), workspace, target_paths=task.get("target_paths"),
         ),
-        "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
         "run_handler": _capture_run,
@@ -446,7 +443,6 @@ async def run_single_task(
     detect=None,
     allow_missing_env: bool = False,
     env_handler=None,
-    context_compaction: bool | None = None,
     always_run_ra: bool = False,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
@@ -465,7 +461,7 @@ async def run_single_task(
         approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
         run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
         detect=detect, allow_missing_env=allow_missing_env, env_handler=env_handler,
-        context_compaction=context_compaction, always_run_ra=always_run_ra,
+        always_run_ra=always_run_ra,
     )
 
 
@@ -493,7 +489,6 @@ async def run_pipeline(
     detect=None,
     allow_missing_env: bool = False,
     env_handler=None,
-    context_compaction: bool | None = None,
     always_run_ra: bool = False,
     project: Path = PROJECT,
 ) -> dict[str, Any]:
@@ -542,7 +537,7 @@ async def run_pipeline(
             approval_handler=effective_approval, event_handler=event_handler, on_task_event=on_task_event,
             run_ra=run_ra, run_mas=run_mas, run_gate=run_gate,
             detect=detect, allow_missing_env=allow_missing_env, env_handler=env_handler,
-            context_compaction=context_compaction, always_run_ra=always_run_ra,
+            always_run_ra=always_run_ra,
         )
         if outcome["status"] != "passed":
             res = _result_payload("failed", state, store, failed_task=tid, reason=outcome.get("error"))
@@ -895,7 +890,6 @@ async def resume_task_from_role(
     detect=None,
     allow_missing_env: bool = False,
     env_handler=None,
-    context_compaction: bool | None = None,
     note: str | None = None,
     results_dir: Path | None = None,
     project: Path = PROJECT,
@@ -992,7 +986,6 @@ async def resume_task_from_role(
         "test_spec": mas_test_spec(
             tasks_data.get("global_runtime_contract"), root, target_paths=task.get("target_paths"),
         ),
-        "context_enabled": context_compaction,
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
         "resume_from": resume_from,

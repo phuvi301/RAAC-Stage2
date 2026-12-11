@@ -37,15 +37,13 @@ def test_trial_config_disables_budget_with_explicit_deadlines():
     _, actual = load_harness(ROOT, config)
     _, default = load_harness(ROOT, {})
     assert default["token_limit"] > 0
-    # This preset keeps its own deadlines and context/memory settings when deployed defaults change.
+    # This preset keeps its own deadlines and context settings when deployed defaults change.
     assert HarnessConfig.model_validate(actual).model_dump() == {
         **HarnessConfig.model_validate(default).model_dump(),
         "token_limit": None,
         "version": "harness-demo-v14-no-budget",
         "timeout_seconds": 9000.0,
         "agent_timeout_seconds": 400.0,
-        "context": {**HarnessConfig.model_validate(default).model_dump()["context"], "recent_tool_turns": 1},
-        "memory": {**HarnessConfig.model_validate(default).model_dump()["memory"], "enabled": True},
     }
 
 

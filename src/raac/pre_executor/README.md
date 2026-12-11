@@ -194,7 +194,7 @@ project_manager ◄────────────────────�
 ```
 
 - `revise <flow> --note "..."`: agent sửa bản nháp theo góp ý. Agent nhận **toàn bộ góp ý** của flow đó và bản nháp
-  hiện tại (sửa tiếp, không làm lại từ đầu), cùng lượt trước của chính nó qua `previous_attempt` của harness.
+  hiện tại (sửa tiếp, không làm lại từ đầu).
 - `review <flow>`: chế độ hỏi đáp: in bản nháp, nhập góp ý để agent chỉnh, `a` để approve, `q` để thoát.
 - `approve <flow>`: vừa ý thì chốt. Góp ý lưu ở `feedback/<flow>.md`.
 - Revise một flow đã duyệt thì flow đó về nháp và các flow sau mất duyệt.

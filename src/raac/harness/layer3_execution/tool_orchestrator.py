@@ -5,7 +5,6 @@ import hashlib
 import json
 import time
 import uuid
-from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -19,11 +18,10 @@ from pydantic import (
 )
 
 from raac.common.errors import WorkspaceIntegrityError
-from raac.common.working_memory import WorkingMemoryNotes
 
 from .local_executor import execution_context
 from .local_test_runner import normalize_pytest_report
-from .tool_errors import ObservationLookupError, describe_tool_error
+from .tool_errors import describe_tool_error
 from .tools.paths import repo_path, safe_report_path
 from .tools.workspace import EditConflictError
 
@@ -176,23 +174,15 @@ class RunCommand(Arguments):
     timeout_seconds: float | None = Field(default=None, gt=0, le=300)
 
 
-class ReadToolResult(Arguments):
-    observation_ref: str = Field(min_length=1, max_length=128)
-    path: list[str | int] = Field(default_factory=list, max_length=8)
-    offset: int = Field(default=0, ge=0)
-    limit: int = Field(default=5, ge=1, le=4000)
-
-
 class SearchRepo(Arguments):
     query: str = Field(min_length=1, max_length=256)
 
 
-SCHEMAS = {"read_tool_result": ReadToolResult, "read_file": ReadFile,
+SCHEMAS = {"read_file": ReadFile,
            "edit_file": EditFile, "search_repo": SearchRepo,
            "run_tests": RunTests, "list_files": ListFiles,
            "delete_file": FilePath, "run_command": RunCommand, "replace_text": ReplaceText}
 DESCRIPTIONS = {
-    "read_tool_result": "Read an observed run_tests/run_command result from this run without executing it again. Supply observation_ref and path keys/indices, e.g. results / index 0 / details, summary, or stdout. offset/limit page list items (at most 10) or text characters (at most 4000). Nested large values return a preview; descend to the indicated field for exact text. Fields differ between reports; a wrong path returns the fields that exist there, so try an empty path first. Reports are historical, not proof current code passes.",
     "list_files": "List repo-relative paths (optional glob pattern); excludes VCS, credentials, and caches.",
     "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
@@ -208,8 +198,7 @@ class ToolOrchestrator:
     def snapshot_runtime(self, *, refresh_workspace=True):
         from copy import deepcopy
         return {"version": 1, "workspace": self.workspace.snapshot_runtime(refresh=refresh_workspace),
-                "evidence": deepcopy(self._evidence),
-                "observations": [[run, ref, value] for (run, ref), value in self._observations.items()]}
+                "evidence": deepcopy(self._evidence)}
 
     def restore_runtime(self, snapshot):
         from copy import deepcopy
@@ -217,21 +206,13 @@ class ToolOrchestrator:
             raise ValueError("resume_tool_runtime_version")
         self.workspace.restore_runtime(snapshot["workspace"])
         self._evidence = deepcopy(snapshot["evidence"])
-        self._observations = {(run, ref): deepcopy(value) for run, ref, value in snapshot["observations"]}
+        # Older snapshots may still carry an "observations" key (read_tool_result store, removed); ignore it.
 
     def __init__(self, workspace, *, timeout_seconds=90.0, trace=None):
         self.workspace = workspace
         self.timeout_seconds = timeout_seconds
         self.trace = trace
         self._evidence = {}
-        self._observations = {}
-        self._memory_writers = {}
-
-    def bind_memory(self, context, writer):
-        self._memory_writers[(context.get("run_id"), context.get("agent_call_id"))] = writer
-
-    def unbind_memory(self, context):
-        self._memory_writers.pop((context.get("run_id"), context.get("agent_call_id")), None)
 
     @staticmethod
     def _sort_schema(value):
@@ -269,7 +250,7 @@ class ToolOrchestrator:
                    "tool_call_id": tool_call_id or uuid.uuid4().hex}
         details = {"tool_name": name, "origin": origin}
         started = time.perf_counter()
-        mutating = (name not in {"read_file", "list_files", "search_repo", "read_tool_result"}
+        mutating = (name not in {"read_file", "list_files", "search_repo"}
                     and hasattr(self.workspace, "invalidate_runtime_snapshot"))
         if mutating:
             self.workspace.invalidate_runtime_snapshot()
@@ -292,9 +273,8 @@ class ToolOrchestrator:
             if mutating and (not succeeded or getattr(self.workspace, "_verified_command_snapshot", None) is None):
                 self.workspace.invalidate_runtime_snapshot()
         if name in {"run_tests", "run_command"} and result.get("ok") and context.get("run_id"):
-            reference = uuid.uuid4().hex
-            result["result"]["observation_ref"] = reference
-            self._observations[(context["run_id"], reference)] = deepcopy(result["result"])
+            # Correlation id for this observation (used by role verdicts and the lifecycle evidence checks).
+            result["result"]["observation_ref"] = uuid.uuid4().hex
         if role.spec.name == "Coder" and name in {"run_command", "run_tests"}:
             self._record_evidence(context, name, arguments, result)
         if self.trace:
@@ -372,48 +352,6 @@ class ToolOrchestrator:
                      and entry.get("code_edit_count") == self.workspace.code_edit_count)}
                 for entry in entries]
 
-    def _read_tool_result(self, args, context):
-        value = self._observations.get((context.get("run_id"), args["observation_ref"]))
-        if value is None:
-            raise ObservationLookupError(
-                "Unknown observation_ref in this run. Use the observation_ref printed inside a run_tests or "
-                "run_command result you were given.")
-        walked = []
-        for component in args["path"]:
-            if (
-                isinstance(value, dict) and isinstance(component, str) and component in value
-                or isinstance(value, list) and type(component) is int and 0 <= component < len(value)
-            ):
-                value = value[component]
-            else:
-                where = "/".join(str(part) for part in walked) or "the top level"
-                if isinstance(value, dict):
-                    keys = [key for key in value if isinstance(key, str)][:30]
-                    available = "fields " + ", ".join(keys)
-                elif isinstance(value, list):
-                    available = f"indices 0 to {len(value) - 1}" if value else "an empty list"
-                else:
-                    available = "no children (it is a plain value; read it with an empty path)"
-                raise ObservationLookupError(
-                    f"{component!r} does not exist at {where}. Available there: {available}.")
-            walked.append(component)
-        offset, limit = args["offset"], args["limit"]
-        total, next_offset = None, None
-        if isinstance(value, (str, list)):
-            total = len(value)
-            limit = min(limit, 10) if isinstance(value, list) else limit
-            value = value[offset:offset + limit]
-            if offset + len(value) < total:
-                next_offset = offset + len(value)
-        # Exact strings use an offset; large nested values are explicit previews.
-        rendered = json.dumps(value, ensure_ascii=False)
-        preview = len(rendered) > 5000 and not isinstance(value, str)
-        return {"observation_ref": args["observation_ref"], "path": args["path"],
-                "offset": offset, "total": total, "next_offset": next_offset,
-                "preview_only": preview,
-                "value": rendered[:4000] if preview else deepcopy(value),
-                "note": "Descend using path keys/indices for exact fields." if preview else "Historical observed data; no execution performed."}
-
     async def _execute(self, role, name: str, arguments: dict, *, context=None, origin="model", exclude_tools=()) -> dict:
         if name not in role.spec.tools or name in (exclude_tools or ()) or name not in SCHEMAS:
             return {"ok": False, "error": "Tool is not allowed for this role", "error_kind": "ToolNotAllowed"}
@@ -426,9 +364,7 @@ class ToolOrchestrator:
                             "error": f"timeout_seconds must be <= {maximum}; omit it to use the configured timeout.",
                             "max_timeout_seconds": maximum}
             timeout = self.timeout_seconds
-            if name == "read_tool_result":
-                data = self._read_tool_result(args, context or {})
-            elif name in {"run_tests", "run_command"}:
+            if name in {"run_tests", "run_command"}:
                 if hasattr(self.workspace, "active_role"):
                     self.workspace.active_role = role.spec.name
                 data = await asyncio.wait_for(getattr(self.workspace, name)(**args), timeout)

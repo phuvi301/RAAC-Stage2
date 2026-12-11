@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from raac.orchestration.context import (
@@ -363,7 +364,8 @@ def test_build_micro_task_artifact_flattens_acs_strips_noise_and_hides_secrets()
     assert artifact["acceptance_criteria"] == [
         {"id": "FR-1.AC1", "fr_id": "FR-1", "given": "valid user", "when": "POST /login", "then": "200 token"}
     ]
-    assert artifact["functional_requirements"] == [{"id": "FR-1", "description": "Login", "priority": "high"}]
+    # FR-1 is restated by its acceptance criteria, so it is not repeated as prose.
+    assert "functional_requirements" not in artifact
     assert artifact["non_functional_requirements"] == [
         {"id": "NFR-1", "category": "security", "requirement": "Hash passwords", "metric": "argon2id"}
     ]
@@ -382,14 +384,15 @@ def test_build_micro_task_artifact_flattens_acs_strips_noise_and_hides_secrets()
     }
     assert artifact["toolchain"]["selected"] == {"python": {"version": "3.11.8", "bin": "/usr/local/python311"}}
     assert artifact["toolchain"]["missing"] == [{"tool": "node", "required": ">=18"}]
-    assert artifact["toolchain"]["test_command"] == "pytest -q"
+    assert "test_command" not in artifact["toolchain"]
     assert "configure_env" not in artifact["toolchain"]
-    assert artifact["toolchain"]["required_env_vars"] == {"JWT_SECRET": "present", "DB_PASS": "missing"}
+    assert artifact["toolchain"]["missing_env_vars"] == ["DB_PASS"]
     assert artifact["assumptions"] == [{"text": "Email is lowercase"}]
-    assert artifact["open_questions"] == [{"id": "OQ-1", "text": "Token TTL?"}]
+    assert "open_questions" not in artifact
     assert artifact["existing_target_files"] == ["src/auth/__init__.py"]
     assert artifact["missing_target_paths"] == ["src/auth/login.py"]
     assert artifact["dependency_handoffs"][0]["task_id"] == "T1"
+    assert set(artifact["dependency_handoffs"][0]) <= {"task_id", "title", "verdict", "changed_files", "deleted_files"}
 
     import json as _json
     serialized = _json.dumps(artifact)
@@ -493,3 +496,84 @@ def test_schema_migrations_keeps_zero_padding_and_skips_non_migration_dirs():
 def test_snapshot_without_migrations_has_no_schema_key(tmp_path: Path):
     (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
     assert "schema_migrations" not in snapshot_repo(tmp_path, ["app.py"])
+
+
+def _contract_task():
+    return {"id": "T1", "target_paths": ["backend/auth/"], "context_slice": {
+        "files": [{"path": "backend/auth/AuthService.java", "purpose": "login"},
+                  {"path": "backend/common/Errors.java", "purpose": "errors"},
+                  {"path": "web/src/App.tsx", "purpose": "shell"}],
+        "data_models": [{"id": "DM-1", "name": "User"}],
+        "global_constraints": [{"id": "CON-1", "category": "security", "rule": "hash passwords"}]}}
+
+
+def test_whole_contract_goes_to_a_context_file_with_a_section_index(tmp_path: Path):
+    note = HandoffNote(task_id="T0", title="Base", level="L3", changed_files=["backend/common/Errors.java"],
+                       created_at="2026-12-11T00:00:00Z")
+    artifact = build_micro_task_artifact(_contract_task(), {"global_tech_stack": {"language": "java"}},
+                                         repo_snapshot={}, dependency_handoffs=[note], context_dir=tmp_path)
+    # Nothing of the contract stays inline; the reference says where each section is and what it holds.
+    assert "global_contract" not in artifact
+    ref = artifact["global_contract_file"]
+    assert ref["path"] == ".raac/context/T1/global_contract.json"
+    assert list(ref["sections"]["constraints"]["index"]) == ["CON-1"]
+    assert list(ref["sections"]["data_models"]["index"]) == ["DM-1 User"]
+    # files: only this task's target paths get their own line; the rest stay reachable through the section range.
+    assert ref["sections"]["files"]["count"] == 3
+    assert list(ref["sections"]["files"]["index"]) == ["backend/auth/AuthService.java"]
+    text = (tmp_path / ref["path"]).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    for section in ("constraints", "data_models", "files"):
+        for key, line in ref["sections"][section]["index"].items():
+            assert key.split(" ")[0] in lines[line - 1]  # each index entry points at exactly its own line
+    full = json.loads(text)
+    assert full["tech_stack"] == {"language": "java"} and len(full["files"]) == 3
+    lines = text.splitlines()
+    start, end = ref["sections"]["files"]["lines"]
+    assert lines[start - 1] == '"files":[' and lines[end - 1].startswith("]")
+    assert json.loads("[" + "".join(lines[start:end - 1]) + "]")[2]["path"] == "web/src/App.tsx"
+    # Deterministic: rebuilding (next round or retry) gives the same bytes and the same reference.
+    again = build_micro_task_artifact(_contract_task(), {"global_tech_stack": {"language": "java"}},
+                                      repo_snapshot={}, dependency_handoffs=[note], context_dir=tmp_path)
+    assert again["global_contract_file"] == ref
+    # Without a workspace (previews, tests) the contract stays fully inline.
+    plain = build_micro_task_artifact(_contract_task(), {}, repo_snapshot={}, dependency_handoffs=[])
+    assert "global_contract_file" not in plain and len(plain["global_contract"]["files"]) == 3
+
+
+def test_roles_read_the_contract_file_but_never_edit_or_list_it(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
+
+    artifact = build_micro_task_artifact(_contract_task(), {}, repo_snapshot={}, dependency_handoffs=[],
+                                         context_dir=tmp_path)
+    ref = artifact["global_contract_file"]
+    tools = WorkspaceTools(tmp_path, SimpleNamespace(), requirement="task")
+    start, end = ref["sections"]["files"]["lines"]
+    part = tools.read_file(ref["path"], start_line=start, end_line=end)
+    assert part["path"] == ref["path"] and "web/src/App.tsx" in part["content"]
+    assert tools.read_file(ref["path"].replace("/", "\\"))["total_lines"] == ref["lines"]
+    for bad in (".raac/context/../orchestration/state.json", ".raac/context/", ".raac/orchestration/state.json"):
+        try:
+            tools.read_file(bad)
+        except (ValueError, OSError):
+            continue
+        raise AssertionError(bad)
+    try:
+        tools.edit_file(role="Coder", path=ref["path"], content="{}")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("contract file must be read-only")
+    assert not [entry for entry in tools.list_files()["files"] if entry["path"].startswith(".raac")]
+
+
+def test_task_artifact_keeps_prose_only_for_frs_without_acceptance_criteria():
+    task = {"id": "T9", "title": "t", "context_slice": {"functional_requirements": [
+        {"id": "FR-1", "description": "covered", "acceptance_criteria": [
+            {"id": "FR-1.AC1", "given": "g", "when": "w", "then": "t"}]},
+        {"id": "FR-2", "description": "uncovered", "priority": "low"},
+    ]}}
+    artifact = build_micro_task_artifact(task, {}, repo_snapshot={}, dependency_handoffs=[])
+    assert artifact["functional_requirements"] == [{"id": "FR-2", "description": "uncovered", "priority": "low"}]

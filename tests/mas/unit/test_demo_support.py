@@ -200,12 +200,11 @@ max_llm_calls: 6
             role = registry.get(role_id)
             declared = {tool["function"]["name"] for tool in orchestrator.declarations(role)}
             self.assertEqual(declared, set(role.spec.tools))
-            for compact in (True, False):
-                with self.subTest(role=role.spec.role, compact=compact):
-                    system = hydrate_messages(role, {"requirement": "Check tool access"}, compact=compact)[0]["content"]
-                    mentioned = {name for name in SCHEMAS if re.search(r"\b" + re.escape(name) + r"\b", system)}
-                    self.assertEqual(mentioned, declared)
-                    self.assertIn("Role tool allowlist from Registry: " + ", ".join(role.spec.tools), system)
+            with self.subTest(role=role.spec.role):
+                system = hydrate_messages(role, {"requirement": "Check tool access"})[0]["content"]
+                mentioned = {name for name in SCHEMAS if re.search(r"\b" + re.escape(name) + r"\b", system)}
+                self.assertEqual(mentioned, declared)
+                self.assertIn("Role tool allowlist from Registry: " + ", ".join(role.spec.tools), system)
 
     def test_valid_cumulative_patch_and_rejected_wrong_baseline(self):
         patch = patch_to(IMPLEMENTED)
@@ -647,50 +646,12 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                 finally:
                     await client.aclose()
 
-    async def test_model_context_omits_saved_code_but_audit_retains_full_tool_arguments(self):
-        source = IMPLEMENTED + "\n# context_payload_marker" * 600
-        sequence = [response(tool_calls=[{"id": "save", "type": "function", "function": {
-            "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": source})}}]),
-            response({"summary": "Saved source file", "blockers": []})]
-        payloads = []
-
-        def handler(request):
-            payloads.append(json.loads(request.content))
-            return httpx.Response(200, json=sequence.pop(0))
-
-        from raac.harness.layer2_core.context_manager import RoleContextPolicy
-        log = Path(self.temp.name) / "context-audit.jsonl"
-        client = LLMClient(LLMConfig(model="test-model"), log_path=log,
-                           transport=httpx.MockTransport(handler), trace_content=True)
-        self.tools.trace = client.trace_event
-        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True},
-                             context_policy=RoleContextPolicy(recent_tool_turns=0))
-        try:
-            output = await runner("Coder", {"run_id": "context-run", "task_id": "task", "work_id": "task",
-                "scope": "task", "requirement": "Implement the requested function", "output_schema": {},
-                "artifacts": {"plan": {"steps": [{"id": 1, "description": "Keep caller-selected plan"}]}}})
-        finally:
-            await client.aclose()
-        for payload in payloads:
-            supplied = json.loads(payload["messages"][1]["content"])
-            self.assertEqual(supplied["requirement"], "Implement the requested function")
-            self.assertEqual(supplied["artifacts"]["plan"]["steps"][0]["description"], "Keep caller-selected plan")
-        self.assertNotIn("context_payload_marker", json.dumps(payloads[1]["messages"]))
-        self.assertIn("content_sha256", json.dumps(payloads[1]["messages"]))
-        self.assertEqual(self.workspace.read_file("solution.py")["content"], source)
-        self.assertEqual(apply_solution_patch(BASELINE, output.runtime["patch"]), source)
-        events = [json.loads(line) for line in log.read_text().splitlines()]
-        written = next(event for event in events if event["event"] == "tool_call_started")
-        self.assertEqual(written["arguments"]["content"], source)
-        self.assertTrue(any(event["event"] == "context_compacted" for event in events))
-
-    async def run_coder_responses(self, sequence, *, trace=False, artifacts=None, memory_policy=None):
+    async def run_coder_responses(self, sequence, *, trace=False, artifacts=None):
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "coder.jsonl",
                            transport=httpx.MockTransport(lambda request: httpx.Response(200, json=sequence.pop(0))),
                            trace_content=trace)
         self.tools.trace = client.trace_event
-        kwargs = {"memory_policy": memory_policy} if memory_policy is not None else {}
-        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True}, **kwargs)
+        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True})
         try:
             handoff = await runner("Coder", {"run_id": "coder-run", "task_id": "task", "work_id": "task",
                                           "scope": "task", "requirement": "Implement the operation",
@@ -714,40 +675,6 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
                 CodeOutput.model_validate({"patch": output["patch"], "summary": output["summary"]})
                 self.assertEqual(apply_solution_patch(BASELINE, output["patch"]), IMPLEMENTED)
                 self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
-
-    async def test_retry_recalls_persisted_actions_and_repairs_a_git_head_diff(self):
-        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
-        source = IMPLEMENTED + "# memory-write-marker\n" * 600
-        sequence = [response(tool_calls=[{"id": "save-first-round", "type": "function", "function": {
-            "name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": source})}}]),
-            response({"summary": "Round 1 saved", "blockers": []}),
-            response({"summary": "Round 2 verified", "blockers": []})]
-        payloads = []
-        def handler(request):
-            payloads.append(json.loads(request.content))
-            return httpx.Response(200, json=sequence.pop(0))
-        log = Path(self.temp.name) / "memory-retry.jsonl"
-        client = LLMClient(LLMConfig(model="test-model"), log_path=log,
-                           transport=httpx.MockTransport(handler), trace_content=True)
-        request = {"run_id": "memory-run", "task_id": "task", "work_id": "task", "scope": "task",
-                   "round": 1, "baseline_ref": self.workspace.baseline_ref, "output_schema": {}}
-        runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                                 memory_policy=ShortTermMemoryPolicy(enabled=True, max_tokens=1024, target_tokens=700))
-        try:
-            first = await runner("Coder", request)
-            # A new runner reloads compacted previous_attempt transcript from the same run; full code stays on disk.
-            runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                                     memory_policy=ShortTermMemoryPolicy(enabled=True, max_tokens=1024, target_tokens=700))
-            second = await runner("Coder", {**request, "round": 2, "artifacts": {
-                "test_report": {"status": "passed", "blocking_issues": ["Need performance evidence"]}}})
-        finally:
-            await client.aclose()
-        self.assertEqual(second.runtime["patch"], first.runtime["patch"])
-        self.assertEqual(self.workspace.read_file("solution.py")["content"], source)
-        previous = json.loads(payloads[-1]["messages"][1]["content"])["previous_attempt"]
-        self.assertIn("edit_file", json.dumps(previous))
-        self.assertNotIn("memory-write-marker", json.dumps(previous))
-        self.assertEqual(len(list((log.parent / "memory").glob("coder-r*.transcript.json"))), 2)
 
     async def test_retry_without_new_edits_keeps_the_patch_saved_earlier(self):
         self.workspace.edit_file(role="Coder", path="solution.py", content=IMPLEMENTED)
@@ -802,38 +729,7 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, "invalid_output")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], IMPLEMENTED)
 
-    async def test_memory_does_not_leak_between_runs_or_into_other_roles(self):
-        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
-        sequence = [
-            response({"summary": "Run 1", "blockers": []}),
-            response({"summary": "Run 2", "blockers": []}),
-            response({"code_context": [], "conflicts": [], "assumptions": [],
-                      "acceptance_criteria": ["Done"], "constraints": []}),
-        ]
-        payloads = []
-        def handler(request):
-            payloads.append(json.loads(request.content))
-            return httpx.Response(200, json=sequence.pop(0))
-        client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "isolation.jsonl",
-                           transport=httpx.MockTransport(handler))
-        runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                             memory_policy=ShortTermMemoryPolicy(enabled=True))
-        request = {"run_id": "one", "task_id": "task", "work_id": "task", "scope": "task", "round": 1}
-        try:
-            await runner("Coder", request)
-            await runner("Coder", {**request, "run_id": "two"})
-            await runner("Analyst", request)
-        finally:
-            await client.aclose()
-        for payload in payloads:
-            supplied = json.loads(payload["messages"][1]["content"])
-            self.assertNotIn("role_memory", supplied)
-            self.assertNotIn("previous_attempt", supplied)
-        events = [json.loads(line) for line in (Path(self.temp.name) / "isolation.jsonl").read_text().splitlines()]
-        self.assertFalse(any(event["event"] == "llm_request" for event in events))
-
-    async def test_invalid_tool_arguments_are_saved_in_memory(self):
-        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
+    async def test_invalid_tool_arguments_are_reported(self):
         sequence = [response(tool_calls=[{"id": "invalid-json", "type": "function", "function": {
             "name": "read_file", "arguments": "not-json"}}]),
             response(tool_calls=[{"id": "invalid-replace", "type": "function", "function": {
@@ -842,25 +738,19 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "bad-args.jsonl",
                            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=sequence.pop(0))),
                            trace_content=True)
-        runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                             memory_policy=ShortTermMemoryPolicy(enabled=True))
+        runner = AgentRunner(self.registry, client, self.tools, provenance={})
         try:
             await runner("Coder", {"run_id": "bad-args", "task_id": "task", "work_id": "task", "scope": "task"})
         finally:
             await client.aclose()
         events = [json.loads(line) for line in (Path(self.temp.name) / "bad-args.jsonl").read_text().splitlines()]
         self.assertTrue(any(e["event"] == "tool_arguments_invalid" and e["tool_name"] == "read_file" for e in events))
-        transcript = json.loads(next((Path(self.temp.name) / "memory").glob("coder-r*.transcript.json")).read_text())
-        tool_msgs = [json.loads(m["content"]) for m in transcript["messages"] if m.get("role") == "tool"]
-        self.assertEqual(len(tool_msgs), 2)
-        self.assertTrue(all(msg["ok"] is False for msg in tool_msgs))
 
-    async def test_disabled_memory_does_not_create_a_store(self):
-        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
+    async def test_runner_writes_no_memory_or_transcript_folder(self):
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "disabled.jsonl",
-                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response({"summary": "No changes", "blockers": []}))))
-        runner = AgentRunner(self.registry, client, self.tools, provenance={},
-                                 memory_policy=ShortTermMemoryPolicy(enabled=False))
+                           transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response({"summary": "No changes", "blockers": []}))),
+                           trace_content=True)
+        runner = AgentRunner(self.registry, client, self.tools, provenance={})
         try:
             await runner("Coder", {"run_id": "off", "task_id": "task", "work_id": "task", "scope": "task"})
         finally:
@@ -887,13 +777,11 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_patch_without_saved_code_has_specific_safe_error(self):
         from raac.common.errors import AgentExecutionError
-        from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
         with self.assertRaises(AgentExecutionError) as caught:
             # Bypass response()'s fixture conversion so the invalid JSON object reaches the runner unchanged.
             await self.run_coder_responses(
                 [response(" " + json.dumps({"summary": "Patch only", "patch": "bad diff"}))] * 2,
                 trace=True,
-                memory_policy=ShortTermMemoryPolicy(enabled=True),
             )
         self.assertEqual(caught.exception.code, "invalid_output")
         self.assertEqual(self.workspace.read_file("solution.py")["content"], BASELINE)
@@ -901,9 +789,6 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["event"], "agent_failed")
         self.assertEqual(events[-1]["code"], "invalid_output")
         self.assertTrue(events[-1]["stack"])
-        folder = Path(self.temp.name) / "memory"
-        # The failed turn's full conversation is kept in the transcript.
-        self.assertEqual(len(list(folder.glob("coder-r*.transcript.json"))), 1)
 
     async def test_unchanged_code_can_proceed_to_testing_without_fake_patch(self):
         output = await self.run_coder_responses([response({"summary": "No changes needed", "blockers": []})])

@@ -10,11 +10,6 @@ from raac.common.errors import PatchFormatError, RejectedEditError, SourceModifi
 
 
 
-class ObservationLookupError(ValueError):
-    """read_tool_result could not resolve a reference or path. The message is built by the framework from field
-    names only (never report contents), so it is safe to show the model."""
-
-
 GENERIC = ("InvalidArguments", "Invalid tool arguments or the file is unavailable. Check the path and the arguments.")
 
 # First match wins. Substrings of the framework's own, static messages.
@@ -54,8 +49,6 @@ def describe_tool_error(exc: BaseException) -> dict:
         return {"error": "This command changed repository files that the current role may not change. "
                          "Write build or test artifacts outside the repository (for example under /tmp).",
                 "error_kind": "SourceModified", "detail": str(exc), "paths": list(exc.paths), "more_paths": exc.more}
-    if isinstance(exc, ObservationLookupError):
-        return {"error": str(exc)[:600], "error_kind": "UnknownObservation"}
     if isinstance(exc, RejectedEditError):
         if exc.reason == "invalid_python":
             return {"error": f"No file was written: the new content of {exc.path} is not valid Python "

@@ -8,7 +8,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from raac.harness.layer3_execution.tools.paths import excluded_directory, is_secret_file
+from raac.harness.layer2_core.context_files import segment, write_context_file
+from raac.harness.layer3_execution.tools.paths import CONTEXT_DIR, excluded_directory, is_secret_file
 
 from .controller import LevelDecision
 from .gate import describe_task_test_command
@@ -425,16 +426,56 @@ def _build_toolchain_info(
             info["selected"] = selected
         if toolchain.get("missing"):
             info["missing"] = toolchain["missing"]
-        test_command = (toolchain.get("commands") or {}).get("test_command")
-        if test_command:
-            info["test_command"] = test_command
+        # test_command is already in the contract's runtime_contract; the env gate fills the present vars.
     if env_check and env_check.get("required"):
         provided = env_check.get("provided") or {}
-        info["required_env_vars"] = {
-            name: ("present" if name in provided else "missing")
-            for name in env_check["required"]
-        }
+        missing = [name for name in env_check["required"] if name not in provided]
+        if missing:
+            info["missing_env_vars"] = missing
     return info
+
+
+def write_contract_file(workspace: Path, task_id: str, contract: Mapping[str, Any],
+                        target_paths: Sequence[str] = ()) -> dict[str, Any]:
+    """Write the task's global contract to `.raac/context/<task>/global_contract.json`, one list entry per line.
+
+    The contract is not sent inline: a role reads an entry when a step needs it. Per section the reference gives the
+    1-based line range (read_file start_line/end_line), the entry count and an index from entry to its own line:
+    the entry ID (`CON-1`, `API-2`, `DM-3 User`...) or, in `files`, the paths inside this task's target_paths. Same
+    contract -> same bytes and reference, so the task message stays identical across rounds (prefix cache). The
+    file is outside every snapshot and patch.
+    """
+    reference = write_context_file(workspace, f"{CONTEXT_DIR}/{segment(task_id)}/global_contract.json", dict(contract))
+    for name, section in reference.get("sections", {}).items():
+        entries = contract.get(name)
+        if not isinstance(entries, list) or not entries:
+            continue
+        first = section["lines"][0] + 1
+        index: dict[str, int] = {}
+        for offset, item in enumerate(entries):
+            if not isinstance(item, Mapping):
+                continue
+            if item.get("id"):
+                key = " ".join(str(part) for part in (item.get("id"), item.get("name")) if part)
+            elif name == "files" and isinstance(item.get("path"), str) and _in_targets(item["path"], target_paths):
+                key = item["path"]
+            else:
+                continue
+            index[key] = first + offset
+        if index:
+            section["index"] = index
+    return reference
+
+
+def _compact_handoff(note: HandoffNote) -> dict[str, Any]:
+    """What a later task's roles use from a finished dependency: which files it produced and whether it passed.
+
+    Run ids, levels, diff stats, gate command lines and the Coder's notes (written before testing) stay in the store."""
+    data: dict[str, Any] = {"task_id": note.task_id, "title": note.title, "verdict": note.verdict,
+                            "changed_files": note.changed_files}
+    if note.deleted_files:
+        data["deleted_files"] = note.deleted_files
+    return data
 
 
 def build_micro_task_artifact(
@@ -445,8 +486,12 @@ def build_micro_task_artifact(
     dependency_handoffs: Sequence[HandoffNote],
     toolchain: dict[str, Any] | None = None,
     env_check: dict[str, Any] | None = None,
+    context_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Build a structured single-source task artifact for Micro MAS execution."""
+    """Build a structured single-source task artifact for Micro MAS execution.
+
+    With `context_dir` (the workspace), the contract is written to `.raac/context/<task>/` and the artifact carries
+    only `global_contract_file` (path + section index); without it (previews, tests), the contract stays inline."""
     ctx = task.get("context_slice") or {}
     frs = ctx.get("functional_requirements") or []
     acceptance_criteria = [
@@ -462,9 +507,11 @@ def build_micro_task_artifact(
             acceptance_criteria.append({"id": f"AC-RETRY-{source}", "description": check})
     for index, check in enumerate(_setup_checks(task), 1):
         acceptance_criteria.append({"id": f"AC-SETUP-{index}", "description": check})
+    # An FR with acceptance criteria is restated by them (each carries fr_id); only uncovered FRs stay as prose.
     functional_requirements = [
         {"id": fr["id"], "description": fr["description"], "priority": fr.get("priority", "medium")}
         for fr in frs
+        if not fr.get("acceptance_criteria")
     ]
     non_functional_requirements = [
         {
@@ -506,16 +553,21 @@ def build_micro_task_artifact(
         "target_paths": list(task.get("target_paths") or []),
         "verification_scope": task.get("verification_scope", ""),
         "acceptance_criteria": acceptance_criteria,
-        "functional_requirements": functional_requirements,
         "global_contract": global_contract,
     }
+    if context_dir is not None:
+        # Handoff shaping: the whole contract lives in a file; the role reads the sections it needs.
+        del artifact["global_contract"]
+        artifact["global_contract_file"] = write_contract_file(context_dir, task["id"], global_contract,
+                                                              task.get("target_paths") or [])
     optional = {
+        "functional_requirements": functional_requirements,
         "integration_notes": task.get("integration_notes"),
         "non_functional_requirements": non_functional_requirements,
         "external_integrations": external_integrations,
         "assumptions": ctx.get("relevant_assumptions"),
-        "open_questions": ctx.get("relevant_open_questions"),
-        "dependency_handoffs": [note.model_dump(mode="json") for note in dependency_handoffs],
+        # Open questions are the pre-executor's to settle; roles cannot answer them.
+        "dependency_handoffs": [_compact_handoff(note) for note in dependency_handoffs],
         "toolchain": _build_toolchain_info(toolchain, env_check),
         "existing_target_files": repo_snapshot.get("existing_target_files"),
         "missing_target_paths": repo_snapshot.get("missing_target_paths"),

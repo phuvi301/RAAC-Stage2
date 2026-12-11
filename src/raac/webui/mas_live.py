@@ -99,7 +99,6 @@ class MasLive:
                 "chars": after_total.get("chars", 0),
                 "before_chars": before_total.get("chars", 0),
                 "estimated_tokens": after_total.get("estimated_tokens", 0),
-                "compaction_enabled": bool((event.get("policy") or {}).get("enabled")),
                 "groups": groups,
                 "model": (event.get("model_settings") or {}).get("model"),
                 "at": event.get("timestamp"),
@@ -487,8 +486,8 @@ def _scan_agent_turns(path: Path, agent: str) -> tuple[str, list[dict], list[dic
                 "llm_call_id": llm_id,
                 "round": event.get("round"), "turn": event.get("turn"), "at": event.get("timestamp"),
                 "model": (event.get("model_settings") or {}).get("model"),
-                "compaction_enabled": None, "before_chars": None, "after_chars": None,
-                "saved_chars": 0, "estimated_tokens": None, "groups": {},
+                "before_chars": None, "after_chars": None,
+                "estimated_tokens": None, "groups": {},
                 "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
                 "latency_ms": None, "status": "streaming", "error": None,
                 "finish_reason": None, "served_model": None,
@@ -528,9 +527,7 @@ def _scan_agent_turns(path: Path, agent: str) -> tuple[str, list[dict], list[dic
                 groups = {k: (v or {}).get("chars", 0) for k, v in (after.get("groups") or {}).items()}
                 groups["tool_schemas"] = (after.get("tool_schemas") or {}).get("chars", 0)
                 slot.update(
-                    compaction_enabled=bool((event.get("policy") or {}).get("enabled")),
                     before_chars=b_chars, after_chars=a_chars,
-                    saved_chars=max(0, (b_chars or 0) - (a_chars or 0)),
                     estimated_tokens=(after.get("total") or {}).get("estimated_tokens"),
                     groups=groups,
                     at=slot["at"] or event.get("timestamp"),
@@ -601,7 +598,7 @@ def _scan_agent_turns(path: Path, agent: str) -> tuple[str, list[dict], list[dic
 
 def context_trace(path: Path, agent: str, *, turn_index: int | None = None, full: bool = False) -> dict:
     """Theo dõi context từng lượt gọi (turn-by-turn) của một role trong run (kể cả khi đang chạy):
-    nhóm dung lượng, tiết kiệm compaction, usage thực từ provider, diff so với lượt trước,
+    nhóm dung lượng, usage thực từ provider, diff so với lượt trước,
     tools schema, phản hồi model và danh sách từng message gửi model ở lượt đang chọn."""
     key, turns, requests_by_index, responses_by_index = _scan_agent_turns(path, agent)
 

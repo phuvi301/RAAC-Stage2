@@ -41,10 +41,8 @@ Vị trí: `src/raac/harness/layer2_core/`.
 
 Context window của LLM có giới hạn và việc gửi nhiều ngữ cảnh làm tăng chi phí. Layer này quyết định thông tin cần giữ lại trong phiên và thông tin cần truy xuất khi cần:
 
-- `context_manager.py`: chọn, cắt hoặc tóm tắt thông tin để phù hợp ngân sách context.
-- `memory/short_term.py`: giữ lịch sử và thông tin làm việc trong phiên.
-- `memory/long_term.py`: giao diện bộ nhớ dài hạn, có thể sử dụng Vector DB hoặc Graph DB.
-- `memory/retriever.py`: truy xuất thông tin liên quan để bổ sung ngữ cảnh theo cơ chế RAG.
+- Quản lý/nén context: `context_manager.py` (cắt output `run_tests`/`run_command`) và `command_output.py` đã được gỡ ngày 2026-12-11 cùng `RoleContextPolicy`, mục `context:` của `configs/harness.yaml` và bản thu gọn báo cáo bàn giao (`report_context.py`) để thiết kế lại từ đầu. Model hiện nhận nguyên vẹn lịch sử hội thoại và báo cáo (output tool chỉ bị giới hạn tại nguồn bởi `execution.max_output_bytes`); `context_metrics.py` vẫn đo kích thước request mỗi lượt (`context_metrics`) làm mốc so sánh.
+- Short-term memory, long-term memory và retriever (`memory/`) đã được gỡ khỏi code ngày 2026-12-09 để thiết kế lại từ đầu; hiện không có bộ nhớ hay RAG.
 
 Trong benchmark, bộ nhớ dài hạn (RAG) phải tắt và short-term memory phải reset sau mỗi run. Backend RAG thực tế là phần mở rộng ngoài phạm vi thực nghiệm hai tuần.
 

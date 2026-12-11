@@ -31,7 +31,7 @@ test("auto follow registers options and reloads when the active run changes", as
   assert.equal(f.context.reloaded, true);
 });
 
-test("pinned history keeps event and memory requests on the same run", async () => {
+test("pinned history keeps event and topology requests on the same run", async () => {
   const f = fixture("?run=first");
   await f.driver.refreshRuns();
   f.context.listing = {runs: ["first", "second"], active: "second"};
@@ -39,9 +39,9 @@ test("pinned history keeps event and memory requests on the same run", async () 
   assert.equal(f.context.reloaded, undefined);
   assert.equal(f.select.value, "first");
   await f.driver.traceFetch("/api/events?cursor=10");
-  await f.driver.traceFetch("/api/memory?id=notes");
+  await f.driver.traceFetch("/api/topology?name=chain");
   assert.match(f.calls.at(-2), /cursor=10&run=first/);
-  assert.match(f.calls.at(-1), /id=notes&run=first/);
+  assert.match(f.calls.at(-1), /name=chain&run=first/);
 });
 
 test("standalone show-log keeps its original requests and hides the picker", async () => {

@@ -58,3 +58,25 @@ def request_metrics(messages, tools, *, model: str | None = None, chars_per_toke
     return {"estimator": estimator, "groups": {name: size(value, chars_per_token=cpt) for name, value in groups.items()},
             "tool_schemas": size(tools, chars_per_token=cpt),
             "total": size({"messages": messages, "tools": tools}, chars_per_token=cpt)}
+
+
+def common_prefix_length(left: str, right: str) -> int:
+    """Length of the shared leading text (binary search on C-level slice comparisons)."""
+    low, high = 0, min(len(left), len(right))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if left[:middle] == right[:middle]:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def prefix_reuse(previous: str | None, current: str, *, scope: str) -> dict:
+    """How much of this request repeats the previous request of the same role and work, from the first byte.
+
+    A provider prefix cache can only reuse that leading part. Counts only; no content is recorded.
+    """
+    shared = common_prefix_length(previous, current) if previous else 0
+    return {"scope": scope if previous else "none", "shared_chars": shared, "request_chars": len(current),
+            "ratio": round(shared / len(current), 4) if current else 0.0}

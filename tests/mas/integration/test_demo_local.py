@@ -108,6 +108,14 @@ def commit_payload(data):
     return data
 
 
+def context_text(work, project_dir, relative):
+    """Read a harness context file (.raac/context/...) the role was pointed to; it lives under the workspace project."""
+    for base in (Path(project_dir), Path(work["execution_environment"]["repo_dir"])):
+        if (base / relative).is_file():
+            return (base / relative).read_text(encoding="utf-8")
+    raise FileNotFoundError(relative)
+
+
 def scripted_hub_choice(artifacts):
     """What a cooperative Hub would pick from the summary alone (the usual Chain order)."""
     allowed, summary = artifacts["allowed"], artifacts["summary"]
@@ -196,7 +204,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(payload["max_tokens"], 8192 if role_id == "coder" else config.max_tokens)
             selected.append(role_id)
             work = json.loads(messages[1]["content"])
-            self.assertNotIn("solution.py", work["repository_files"])
+            listing = context_text(work, self.project_dir, work["repository_files"]["path"])
+            self.assertNotIn("solution.py", listing.splitlines())
             system = messages[0]["content"].replace("**", "")
             if system.startswith("You are the Environment"):
                 self.assertIn("requirement", work)
@@ -316,7 +325,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((repo / "checks/test_service.py").read_text(), tests)
         self.assertEqual(len(record["coder_evidence"]), 1)
         self.assertNotIn("fabricated", json.dumps(record["coder_evidence"]))
-        self.assertEqual({file.name for file in output_dir.iterdir() if not file.name.startswith("lifecycle-")}, {"llm.jsonl", "result.json", "lifecycle.sqlite3", "memory"})
+        self.assertEqual({file.name for file in output_dir.iterdir() if not file.name.startswith("lifecycle-")}, {"llm.jsonl", "result.json", "lifecycle.sqlite3"})
         trace = [json.loads(line) for line in (output_dir / "llm.jsonl").read_text(encoding="utf-8").splitlines()]
         audit = next(event["request"] for event in trace
                      if event["event"] == "agent_started" and event["role"] == "Tester")
@@ -435,7 +444,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(record["execution"]["mode"], "local")
         self.assertNotIn("evaluation", record)
         self.assertNotIn("sandbox_image_id", record)
-        self.assertEqual(record["provenance"]["registry_version"], "0.27.5")
+        self.assertEqual(record["provenance"]["registry_version"], "0.27.11")
         declaration = record["provenance"]["registry_snapshot"]["roles"]["planner"]
         self.assertEqual(declaration["role"], "Planner")
         self.assertEqual(declaration["model"], {"ref": "default"})
@@ -446,7 +455,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((self.project_dir / "repo/solution.py").read_text(), SOLUTION)
         self.assertEqual(apply_solution_patch(original, record["patch"]), SOLUTION)
         self.assertEqual((self.project_dir / "repo/test_generated.py").read_text(), GENERATED)
-        self.assertEqual({path.name for path in output_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3", "memory"})
+        self.assertEqual({path.name for path in output_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3"})
         self.assertEqual(record["provenance"]["workspace"]["mode"], "in_place")
         self.assertEqual(record["provenance"]["workspace"]["repo_dir"], str(self.project_dir / "repo"))
         trace = [json.loads(line) for line in (output_dir / "llm.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -493,7 +502,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((self.project_dir / "repo/solution.py").read_text(), follow_up)
         self.assertEqual(apply_solution_patch(SOLUTION, second["patch"]), follow_up)
         self.assertEqual((self.project_dir / "repo/test_generated.py").read_text(), ENVELOPE_TESTS)
-        self.assertEqual({path.name for path in second_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3", "memory"})
+        self.assertEqual({path.name for path in second_dir.iterdir() if not path.name.startswith("lifecycle-")}, {"result.json", "llm.jsonl", "lifecycle.sqlite3"})
 
 
     async def test_cli_star_topology_runs_through_the_hub_with_http_mock(self):

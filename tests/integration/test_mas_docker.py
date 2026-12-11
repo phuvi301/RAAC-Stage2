@@ -311,8 +311,7 @@ async def test_complete_chain_with_http_mock_uses_real_container_tools(workspace
 
 
 @pytest.mark.asyncio
-async def test_batch_uses_fresh_containers_memory_and_independent_evaluation(image, tmp_path, monkeypatch):
-    import json
+async def test_batch_uses_fresh_containers_and_independent_evaluation(image, tmp_path, monkeypatch):
     from pathlib import Path
 
     import httpx
@@ -391,12 +390,7 @@ async def test_batch_uses_fresh_containers_memory_and_independent_evaluation(ima
         assert len(providers) == 4 and all(counts == providers[0] for counts in providers)
         for record in records:
             output = tmp_path / "results" / record.run_id
-            memories = list((output / "memory").glob("*.json"))
-            assert memories
-            for path in memories:
-                assert json.loads(path.read_text())["identity"]["run_id"] == record.run_id
-            events = [json.loads(line) for line in (output / "llm.jsonl").read_text().splitlines()]
-            assert not any(event["event"] == "memory_loaded" for event in events)
+            assert not (output / "memory").exists()
             assert not client.containers.list(all=True, filters={"label": "raac=" + record.run_id})
             assert not client.volumes.list(filters={"label": "raac=" + record.run_id})
         await runner.run_benchmark_batch(**args, resume=True)
@@ -436,7 +430,6 @@ def fixture_handler(counts):
         elif role == "Planner":
             output = {"steps": [{"id": 1, "description": "Change value", "files": ["solution.py"], "depends_on": [], "ac_ids": ["AC1"]}], "covered_ac_ids": ["AC1"]}
         elif role == "Coder" and counts[role] == 1:
-            assert "role_memory" not in work
             calls = [{"id": "write", "type": "function", "function": {"name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": "VALUE = 1\n"})}}]
             output = None
         elif role == "Coder":

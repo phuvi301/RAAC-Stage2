@@ -78,8 +78,6 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     from raac.common.provenance import collect_provenance
     from raac.harness.layer1_lifecycle import AgentRunner
     from raac.harness.layer1_lifecycle.checkpoint import CheckpointStore
-    from raac.harness.layer2_core.context_manager import RoleContextPolicy
-    from raac.harness.layer2_core.memory.short_term import ShortTermMemoryPolicy
     from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
     from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
     from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
@@ -103,8 +101,6 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
             llm_config.decision.model = None
     registry = load_registry(registry_dir or project / "registry")
     policy = LocalExecutionPolicy.model_validate(harness["execution"])
-    context_policy = RoleContextPolicy.model_validate(harness.get("context", {}))
-    memory_policy = ShortTermMemoryPolicy.model_validate(harness.get("memory", {}))
 
     executor = LocalExecutor(policy)
     workspace_tools = WorkspaceTools(Path(workspace).resolve(), executor, requirement=request_text)
@@ -121,8 +117,8 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     log_path = results / run_id / "llm.jsonl"
     continuing = log_path.is_file()
     effective = {"llm": llm_config.model_dump(), "level": level, "flow": flow, "stream": stream, "model": model,
-                 "execution": policy.model_dump(), "context": context_policy.model_dump(),
-                 "memory": memory_policy.model_dump(), "token_limit": harness["token_limit"],
+                 "execution": policy.model_dump(),
+                 "token_limit": harness["token_limit"],
                  **(extra_effective or {})}
     candidates = [llm_path, harness_path]
     if level == "PRE":
@@ -138,7 +134,7 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     executor.trace = client.trace
     tools = ToolOrchestrator(workspace_tools, timeout_seconds=policy.timeout_seconds + 15, trace=client.trace_event)
     runner = AgentRunner(registry, client, tools, provenance=provenance, token_limit=harness["token_limit"],
-                         context_policy=context_policy, memory_policy=memory_policy, auto_approve=False,
+                         auto_approve=False,
                          approval_handler=approval_handler or _deny, approval_tools=APPROVAL_TOOLS)
     context = {"run_id": run_id, "task_id": task_id, "level": level}
     if continuing:

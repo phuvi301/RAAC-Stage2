@@ -172,7 +172,7 @@ def test_harness_reads_a_junit_directory_and_ignores_stale_reports(tmp_path):
     assert sorted(report["test_cases"]) == ["A.ok", "B.bad", "B.ok"]
 
 
-def test_runner_passes_contract_test_spec_and_context_switch_to_mas(tmp_path):
+def test_runner_passes_contract_test_spec_to_mas(tmp_path):
     _seed_approved_macro(tmp_path)
     seen = {}
 
@@ -184,8 +184,8 @@ def test_runner_passes_contract_test_spec_and_context_switch_to_mas(tmp_path):
         return gate_mod.TaskGateResult(passed=True, command=["x"], exit_code=0, status="completed", summary="ok")
 
     asyncio.run(run_single_task(tmp_path, "T1", run_ra=fake_ra, run_mas=fake_mas, run_gate=fake_gate,
-                                detect=lambda: DETECTED, context_compaction=False))
+                                detect=lambda: DETECTED))
     from raac.pre_executor.artifacts import Artifacts
     contract = (Artifacts(tmp_path).read_json("tasks.json") or {}).get("global_runtime_contract")
-    assert seen["context_enabled"] is False
+    assert "context_enabled" not in seen
     assert seen["test_spec"] == mas_test_spec(contract, Path(tmp_path))

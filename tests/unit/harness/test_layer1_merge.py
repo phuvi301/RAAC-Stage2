@@ -58,8 +58,8 @@ def test_agent_binds_registry_role_and_exposes_the_four_layers():
 
     class FakeRunner:
         def __init__(self):
-            self.registry, self.context_policy = registry, "ctx"
-            self.memory_policy, self.tools = "mem", "tools"
+            self.registry = registry
+            self.tools = "tools"
 
         async def __call__(self, name, request):
             return await record(name, request)
@@ -69,7 +69,7 @@ def test_agent_binds_registry_role_and_exposes_the_four_layers():
     agent = Agent.from_registry("coder", runner=runner, connectors=[connector])
     assert agent.role.spec.id == "coder"
     assert agent.layer1 is runner
-    assert agent.layer2 == {"context": "ctx", "memory": "mem"}
+    assert agent.layer2 == {}  # Layer 2 has no configurable policy since context compaction was removed
     assert agent.layer3 == "tools"
     assert agent.layer4 == (connector,)
     assert asyncio.run(agent.run({"run_id": "r"})) == {"ok": True}

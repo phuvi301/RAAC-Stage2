@@ -109,8 +109,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   │   │   ├── state_machine.py
 │   │   │   ├── approval.py
 │   │   │   └── checkpoint.py
-│   │   ├── layer2_core/              # context, metrics, command output, prompt hydrator
-│   │   │   └── memory/               # short-term; long-term/retriever còn stub
+│   │   ├── layer2_core/              # context metrics, prompt hydrator; chưa có compaction/memory (chờ thiết kế lại)
 │   │   ├── layer3_execution/         # tool orchestration, quyền và giới hạn thực thi
 │   │   │   ├── local_executor.py     # subprocess local, timeout, stdout/stderr
 │   │   │   ├── local_test_runner.py  # báo cáo test quan sát được
@@ -134,7 +133,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   │       ├── l2_routing.py         # Router chọn role và ghi lý do bỏ qua
 │   │       ├── l3_collaboration/     # coordinator, Hub, graph, handoff, limits
 │   │       └── l4_team_formation.py  # stub; chưa có orchestration L4 thật
-│   ├── common/                       # hợp đồng output, lỗi, provenance, trace/memory
+│   ├── common/                       # hợp đồng output, lỗi, provenance, trace
 │   │   ├── tracing.py                # JSONL và subscriber sau redaction
 │   │   ├── trace_viewer.py           # viewer terminal
 │   │   ├── trace_web.py              # viewer HTTP chỉ đọc
@@ -161,13 +160,13 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   └── prompts/                      # prompt cho core, pre_executor/, ra/ và requirement_analyzer/ (rubric 4 trục)
 ├── configs/
 │   ├── llm.yaml                      # cấu hình LLM và profile theo role
-│   ├── harness.yaml                  # budget, timeout, context, memory, execution
+│   ├── harness.yaml                  # budget, timeout, execution
 │   ├── pre_executor.yaml             # cấu hình retry, số vòng clarify và model cho pre_executor
 │   ├── ra.yaml                       # cấu hình model và retry cho Requirement Analyzer
 │   ├── orchestration.yaml            # ngưỡng RAAC v1 controller, snapshot và task_gate
 │   ├── levels/                       # YAML cho L1, L2, L3, L4
 │   ├── repos/                        # profile môi trường/test theo repository
-│   ├── experiments/                  # preset thực nghiệm (gồm token_reduction/)
+│   ├── experiments/                  # preset thực nghiệm (no-budget, output 16384)
 │   └── benchmark*.yaml               # tập dữ liệu và cấu hình benchmark
 ├── tests/
 │   ├── unit/                         # Registry, Engine, harness và benchmark
@@ -193,7 +192,6 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   ├── l4_spec.md                    # bản nháp đặc tả L4, không phải bằng chứng hiện thực
 │   ├── pre_executor_clarifier_ba_plan.md
 │   ├── pre_executor_sa_pm_plan.md
-│   ├── token_reduction.md
 │   └── implementation_checklist.md   # tiến độ, bằng chứng và giới hạn nghiệm thu
 ├── pyproject.toml                    # package, CLI entry point, extra dev/tui
 ├── requirements.lock                 # dependency được ghim version

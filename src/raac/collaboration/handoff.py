@@ -7,12 +7,6 @@ functions so every role receives consistent, deduplicated inputs.
 from copy import deepcopy
 import re
 
-from raac.common.report_context import (
-    clip_text,
-    compact_environment_report,
-    compact_test_report,
-)
-
 # Tiêu đề mục hợp đồng toàn cục trong requirement do orchestration dựng (raac.orchestration.context). Mục này được cắt
 # ra gửi thẳng cho các role không nhận requirement, để DM/API/CON không phụ thuộc việc Analyst có chép lại hay không.
 IMMUTABLE_CONTRACT_HEADING = "## Immutable Global Contract (READ-ONLY)"
@@ -41,8 +35,8 @@ def previous_test_summary(report) -> dict | None:
     """Tester chạy lại: chỉ test đã sinh và các ca fail/ghi chú của vòng trước, thay cho cả transcript."""
     if not isinstance(report, dict):
         return None
-    failed = [{"test": clip_text(str(item.get("test", "")), 300), "status": item.get("status"),
-               "details": clip_text(str(item.get("details", "")), 400)}
+    failed = [{"test": str(item.get("test", "")), "status": item.get("status"),
+               "details": str(item.get("details", ""))}
               for item in report.get("results") or [] if isinstance(item, dict)
               and item.get("status") in {"failed", "error"}][:10]
     return {key: value for key, value in {
@@ -91,7 +85,7 @@ def _rewrite_task_incoming(incoming, requirement) -> None:
 
 
 def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = False) -> dict:
-    """Select the role handoff before the runner receives it, independent of compaction.
+    """Select the role handoff before the runner receives it; reports are passed through unclipped.
 
     ``keep_requirement`` is for callers whose role has no spec to fall back on.
     """
@@ -100,6 +94,8 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
     if has_task_artifact:
         result = deepcopy(request)
         requirement = result.pop("requirement", None)
+        # The work item's task_artifact is the same object as artifacts.task; send it once.
+        result.pop("task_artifact", None)
         incoming = result.get("incoming_message")
         artifacts = result.get("artifacts", {})
         _rewrite_task_incoming(incoming, requirement)
@@ -135,13 +131,9 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
                 del incoming[key]
                 incoming[key + "_ref"] = reference
     if isinstance(artifacts, dict):
-        if isinstance(artifacts.get("test_report"), dict):
-            artifacts["test_report"] = compact_test_report(artifacts["test_report"])
         # Runtime is shared once at the top level, not copied in artifacts.
         if artifacts.get("environment_report") == result.get("environment_report"):
             artifacts.pop("environment_report", None)
-    if isinstance(result.get("environment_report"), dict):
-        result["environment_report"] = compact_environment_report(result["environment_report"])
     if isinstance(incoming, dict):
         for key, value in incoming.items():
             if key.endswith("_ref") and value == "artifacts.environment_report" and "environment_report" not in artifacts:
@@ -182,4 +174,24 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
             for key, value in incoming.items():
                 if key.endswith("_ref") and value == "artifacts." + patch_key:
                     incoming[key] = "artifacts." + context_key
+    if has_task_artifact:
+        _drop_task_duplicates(result, artifacts["task"], incoming)
     return result
+
+
+def _drop_task_duplicates(result: dict, task: dict, incoming) -> None:
+    """Send what artifacts.task already holds once (result is a deep copy; state is untouched).
+
+    - Top-level `acceptance_criteria` is the task's structured criteria flattened to text.
+    - `target_paths` equals `existing_target_files` + `missing_target_paths` when every target is a concrete
+      path; a directory/glob target or a capped file listing keeps it, so the declared scope is never lost.
+    """
+    if task.get("acceptance_criteria"):
+        result.pop("acceptance_criteria", None)
+        if isinstance(incoming, dict) and incoming.get("acceptance_criteria_ref") == "acceptance_criteria":
+            incoming["acceptance_criteria_ref"] = "artifacts.task.acceptance_criteria"
+    targets, existing, missing = (task.get(key) for key in
+                                  ("target_paths", "existing_target_files", "missing_target_paths"))
+    if (isinstance(targets, list) and isinstance(existing, list) and isinstance(missing, list)
+            and set(map(str, targets)) == {*map(str, existing), *map(str, missing)}):
+        del task["target_paths"]

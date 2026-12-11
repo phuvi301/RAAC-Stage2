@@ -74,8 +74,7 @@ Cảnh báo mềm (chỉ ghi chú, không chặn):
 Dùng lại runtime của pre_executor với `level="RA"`, `topology="requirement_analyzer"`, provenance ghi thêm hash của
 `configs/ra.yaml` và file rubric. Role `requirement_analyzer` (group `ra`) nằm ở `registry/roles/ra/`, prompt ở
 `registry/prompts/ra/requirement_analyzer.md`. Mỗi lần `analyze` chạy với `work_id` riêng
-(`<task>:analyze:<id task>:<mã ngẫu nhiên>`), nên `previous_attempt` của harness chỉ chứa lượt vừa rồi khi chạy lại vì
-vi phạm luật, không lẫn lượt chấm task khác hay lần chấm cũ của chính task đó.
+(`<task>:analyze:<id task>:<mã ngẫu nhiên>`).
 
 ## Chưa làm
 
