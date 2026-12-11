@@ -63,6 +63,12 @@ How to split the work:
   Attach the UI/visual `CON-n` to every frontend task, and include shared stylesheet, UI primitive, and shared API
   client paths in subsequent frontend tasks' `target_paths` whenever pages need to extend them so no screen is left
   unstyled or blocked on out-of-scope shared frontend helpers.
+- Wire navigation across tasks: when a later task adds a page, route or dialog that a screen from an earlier task
+  must lead to (e.g. a detail page with actions opened from a list built earlier), put that earlier screen's file in the
+  later task's `target_paths` and name the link (which element, which route) in its `integration_notes`. Every screen
+  and action must be reachable from the UI, not only by typing its URL: give each new screen its menu entry, row link,
+  back/cancel link or post-submit redirect in the task that creates it (or the first later task that has both ends),
+  and put a click-through check from the source screen in that task's `verification_scope`.
 - A requirement about tests or documentation as a whole (e.g. "add tests", "write a README") does not move test
   writing out of the feature tasks: every task tests its own criteria; the last task keeps only what is left. `kind` is only a label (bootstrap, feature,
   integration, hardening). Do not list internal functions or code diffs.

@@ -108,6 +108,14 @@ def commit_payload(data):
     return data
 
 
+def context_text(work, project_dir, relative):
+    """Read a harness context file (.raac/context/...) the role was pointed to; it lives under the workspace project."""
+    for base in (Path(project_dir), Path(work["execution_environment"]["repo_dir"])):
+        if (base / relative).is_file():
+            return (base / relative).read_text(encoding="utf-8")
+    raise FileNotFoundError(relative)
+
+
 def scripted_hub_choice(artifacts):
     """What a cooperative Hub would pick from the summary alone (the usual Chain order)."""
     allowed, summary = artifacts["allowed"], artifacts["summary"]
@@ -196,7 +204,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(payload["max_tokens"], 8192 if role_id == "coder" else config.max_tokens)
             selected.append(role_id)
             work = json.loads(messages[1]["content"])
-            self.assertNotIn("solution.py", work["repository_files"])
+            listing = context_text(work, self.project_dir, work["repository_files"]["path"])
+            self.assertNotIn("solution.py", listing.splitlines())
             system = messages[0]["content"].replace("**", "")
             if system.startswith("You are the Environment"):
                 self.assertIn("requirement", work)
@@ -435,7 +444,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(record["execution"]["mode"], "local")
         self.assertNotIn("evaluation", record)
         self.assertNotIn("sandbox_image_id", record)
-        self.assertEqual(record["provenance"]["registry_version"], "0.27.8")
+        self.assertEqual(record["provenance"]["registry_version"], "0.27.11")
         declaration = record["provenance"]["registry_snapshot"]["roles"]["planner"]
         self.assertEqual(declaration["role"], "Planner")
         self.assertEqual(declaration["model"], {"ref": "default"})

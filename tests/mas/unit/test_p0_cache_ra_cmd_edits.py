@@ -20,7 +20,12 @@ from raac.collaboration.levels.l3_collaboration.chain_handoff import (
     prepare_role_request,
 )
 from raac.harness.layer1_lifecycle import AgentRunner
-from raac.harness.layer2_core.context_metrics import chars_per_token_for_model, estimate_tokens, request_metrics
+from raac.harness.layer2_core.context_metrics import (
+    chars_per_token_for_model,
+    common_prefix_length,
+    estimate_tokens,
+    request_metrics,
+)
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages, serialize_task_message
 from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
 from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
@@ -51,6 +56,23 @@ def _make_workspace(tmp_path: Path) -> WorkspaceTools:
 
 
 # ---------------------------------------------------------------- 1. Prefix freeze & immutable_contract hoisting
+
+
+def test_task_message_puts_stable_fields_before_round_state_so_rounds_share_a_prefix():
+    task = {"id": "T1", "global_contract": {"files": [{"path": "a.py"}]}, "acceptance_criteria": [{"id": "AC1"}]}
+    def round_request(number, report):
+        return {"run_id": "r", "task_id": "T1", "round": number, "incoming_message": {"from": "Tester"},
+                "repository_files": ["a.py", f"t{number}.py"], "output_schema": {"type": "object"},
+                "artifacts": {"coder_evidence": [{"round": number}], "task": task, "spec": {"s": 1},
+                              "plan": {"steps": []}, "test_report": report}}
+    first = serialize_task_message(round_request(1, None))
+    second = serialize_task_message(round_request(2, {"failed": 1}))
+    assert list(json.loads(first)) == ["run_id", "task_id", "output_schema", "artifacts",
+                                       "incoming_message", "repository_files", "round"]
+    assert list(json.loads(first)["artifacts"]) == ["task", "spec", "plan", "coder_evidence", "test_report"]
+    shared = common_prefix_length(first, second)
+    # Everything up to the first round-specific artifact is byte-identical between rounds.
+    assert first[:shared].endswith('"plan":{"steps":[]},"coder_evidence":[{"round":')
 
 
 def test_immutable_contract_hoisted_first_across_all_roles_and_tasks():

@@ -246,7 +246,7 @@ async def _execute_task(
     )
     task_artifact = build_micro_task_artifact(
         task, tasks_data, repo_snapshot=snap, dependency_handoffs=handoffs,
-        toolchain=resolved, env_check=env_check,
+        toolchain=resolved, env_check=env_check, context_dir=workspace,
     )
     store.write_text(f"prompts/{tid}.md", prompt)
     attempt_extra = {

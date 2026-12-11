@@ -19,7 +19,7 @@ from pathlib import Path  # Biểu diễn đường dẫn, ghép path và đọc
 
 from .patching import apply_repo_patch, apply_tool_patch, rebase_repo_patch  # Áp patch vào dữ liệu trong RAM, chưa ghi ổ đĩa.
 # excluded_directory: thư mục bỏ qua; repo_path: kiểm tra tên; test_path: đoán file test theo tên.
-from .paths import excluded_artifact_file, excluded_directory, excluded_runtime_name, repo_path, safe_report_path, test_path
+from .paths import CONTEXT_DIR, excluded_artifact_file, excluded_directory, excluded_runtime_name, repo_path, safe_report_path, test_path
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
@@ -568,11 +568,29 @@ class WorkspaceTools:
             result["pattern"] = pattern
         return result
 
+    def _context_file(self, path: str):
+        """Read-only task context written by the harness (`.raac/context/...`, e.g. global_contract_file.path).
+
+        Lives under the project's .raac/, which every other tool excludes, so it never enters snapshots or patches.
+        Returns (resolved path, normalized name), or None for ordinary repository paths."""
+        if not isinstance(path, str):
+            return None
+        name = path.replace("\\", "/")
+        prefix = CONTEXT_DIR + "/"
+        if not name.startswith(prefix):
+            return None
+        rest = name[len(prefix):]
+        if not rest or any(part in {"", ".", ".."} for part in rest.split("/")) or ":" in rest:
+            raise ValueError("Invalid task context path")
+        boundary = self.project / CONTEXT_DIR
+        return self._checked_path(boundary / rest, boundary), prefix + rest
+
     # Đọc nội dung file hoặc một khoảng dòng.
     # Start_line/end_line dùng số dòng từ 1; end_line=None nghĩa là tới hết file.
     def read_file(self, path: str, start_line=1, end_line=None) -> dict:
-        # User chat đã nằm trong request của role; file tools chỉ truy cập repo/.
-        target = self._path(path)
+        # User chat đã nằm trong request của role; file tools chỉ truy cập repo/, trừ context chỉ-đọc .raac/context/.
+        context = self._context_file(path)
+        target, name = context if context else (self._path(path), None)
         # Đọc văn bản có kiểm tra dung lượng, rồi tách dòng và giữ ký tự xuống dòng.
         text = self._read(target)
         lines = text.splitlines(keepends=True)
@@ -582,7 +600,7 @@ class WorkspaceTools:
         # Python đánh index từ 0, slice không lấy phần tử cuối: dòng 10–20 là [9:20].
         content = "".join(lines[start_line - 1:end_line])
         # Cắt tối đa 131072 ký tự (không phải byte); total_lines đếm toàn bộ file.
-        return {"path": repo_path(path), "content": content[:131072], "total_lines": len(lines),
+        return {"path": name or repo_path(path), "content": content[:131072], "total_lines": len(lines),
                 "truncated": len(content) > 131072}
 
     # Tìm chuỗi trong các file văn bản, trả tên file và số dòng.

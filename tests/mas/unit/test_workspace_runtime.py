@@ -168,7 +168,9 @@ def test_coder_starts_after_environment_artifacts_with_full_context(project, tmp
     assert result["next_node"] == "tester"
     assert len(payloads) == 1
     request = json.loads(payloads[0]["messages"][1]["content"])
-    assert request["repository_files"] == ["xarray/app.py"]
+    listing = request["repository_files"]
+    assert listing["count"] == 1 and listing["truncated"] is False
+    assert (workspace.project / listing["path"]).read_text(encoding="utf-8") == "xarray/app.py\n"
     assert client.usage.snapshot(run_id="runtime-regression")["calls"] == 1
 
 

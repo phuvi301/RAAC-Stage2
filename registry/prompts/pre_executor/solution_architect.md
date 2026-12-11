@@ -28,6 +28,12 @@ Ground rules:
   UI primitive files inside the frontend package in `files`, and add one concise `CON-n` (with that `ADR-n` as `basis`)
   defining the visual system (palette, typography, spacing, responsive cards/forms/tables, and loading/empty/error
   states) so every later frontend task delivers consistent, polished UI.
+- Screen navigation (mandatory when the system has a browser UI): in the `purpose` of each page/route file in `files`,
+  state its route and how users reach and leave it (menu entry for the actor's role, list row to detail, back link,
+  cancel link, redirect after submit). Every screen and action must be reachable by clicking from the app entry or a
+  role menu, never only by typing its URL: each list links its rows to their detail, detail and sub-pages link back,
+  forms offer cancel/back, and each role's menu lists that role's top-level screens. Add one concise `CON-n` stating
+  this rule so frontend tasks and reviews apply it.
 - External provider selection & integration specification (mandatory whenever `ba_spec.external_integrations` is
   non-empty): for **every** `INT-n` in `ba_spec.external_integrations`, explicitly choose and name a **concrete
   external provider/service** (or standard protocol such as SMTP/OAuth 2.0 when appropriate) and specify the complete

@@ -2,7 +2,7 @@ id: coder
 role: Coder
 group: core
 prompt: prompts/coder.md
-prompt_version: chain-v21
+prompt_version: chain-v22
 tools:
   - list_files
   - search_repo

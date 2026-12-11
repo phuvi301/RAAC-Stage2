@@ -22,7 +22,8 @@ from raac.common.errors import (
     RunGuardError,
     WorkspaceSnapshotError,
 )
-from raac.harness.layer2_core.context_metrics import request_metrics
+from raac.harness.layer2_core.context_metrics import encoded, prefix_reuse, request_metrics
+from raac.harness.layer2_core.context_files import externalize_request
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
 from raac.llm.client import CompletionFormatError, has_dsml_tool_call
 from raac.registry.output_formats import validate_unified_diff
@@ -71,6 +72,8 @@ class AgentRunner:
         self._active_states = {}
         # (run_id, task_id, work_id) -> saved Coder conversation for append-only continuation across retry rounds.
         self._coder_sessions = {}
+        # (run_id, work_id, role) -> (agent_call_id, encoded last request): prefix-reuse metric only.
+        self._last_requests = {}
 
     def _model_ref(self, role_spec) -> str:
         return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
@@ -251,6 +254,9 @@ class AgentRunner:
         docker_mode = (
             getattr(self.tools.workspace, "execution_mode", "local") == "docker"
         )
+        # Handoff shaping: the contract and repository listing become read-only files under .raac/context/.
+        if not docker_mode and "read_file" in role.spec.tools:
+            externalize_request(request, self.tools.workspace.project, role.spec.id)
         default_python = (
             self.tools.workspace.python_candidates()[0]
             if docker_mode
@@ -598,6 +604,17 @@ class AgentRunner:
             )
         return effective_max
 
+    def _prefix_reuse(self, context, tools, messages):
+        """Shared leading text with this role's previous request on the same work (same or previous activation).
+
+        Tools come first, as providers place them before the messages."""
+        key = (context.get("run_id"), context.get("work_id") or context.get("task_id"), context.get("role"))
+        current = encoded([tools, messages])
+        previous_call, previous = self._last_requests.get(key, (None, None))
+        scope = "same_activation" if previous_call == context.get("agent_call_id") else "previous_activation"
+        self._last_requests[key] = (context.get("agent_call_id"), current)
+        return prefix_reuse(previous, current, scope=scope)
+
     async def _reason(self, state):
         role, context = (
             self.registry.get(state["context"]["role"]),
@@ -698,6 +715,7 @@ class AgentRunner:
             "before": request_metrics(messages, raw_declarations, model=model_name),
             "after": request_metrics(prepared, effective_tools, model=model_name),
             "preparation_ms": round((time.perf_counter() - preparation_started) * 1000, 3),
+            "prefix_reuse": self._prefix_reuse(context, effective_tools, prepared),
         }
         state["inflight"] = {"kind": "llm", "turn": turn}
         self._save(state)

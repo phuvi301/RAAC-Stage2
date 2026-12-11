@@ -4,6 +4,9 @@ from pathlib import PurePosixPath, PureWindowsPath
 import re
 
 
+# Read-only task context the harness writes for roles (e.g. the full global contract); read_file may read it,
+# every other tool keeps excluding .raac/.
+CONTEXT_DIR = ".raac/context"
 EXCLUDED_DIRS = {".git", ".hg", ".svn", ".raac", ".venv", "venv", "node_modules", "__pycache__",
                  ".pytest_cache", ".mypy_cache", ".ruff_cache", ".idea",
                  # Build / bundle / cache / coverage outputs across Java, Node, Rust, Python; never source.

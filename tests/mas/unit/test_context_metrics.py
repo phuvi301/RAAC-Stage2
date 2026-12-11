@@ -63,6 +63,11 @@ async def test_http_lifecycle_metrics_match_wire_and_keep_usage(tmp_path, trace_
         assert len(metrics) == len(seen) == 2
         assert metrics[0]["repeated_representation_bytes"] == 0
         assert metrics[1]["repeated_representation_bytes"] > 0
+        # Second call of the same activation repeats the first request as its leading text.
+        assert metrics[0]["prefix_reuse"]["scope"] == "none"
+        assert metrics[1]["prefix_reuse"]["scope"] == "same_activation"
+        assert 0 < metrics[1]["prefix_reuse"]["shared_chars"] <= metrics[1]["prefix_reuse"]["request_chars"]
+        assert metrics[1]["prefix_reuse"]["ratio"] > 0.5
         for event, wire in zip(metrics, seen):
             assert event["after"] == request_metrics(wire["messages"], wire.get("tools", []))
             assert "policy" not in event
@@ -73,6 +78,17 @@ async def test_http_lifecycle_metrics_match_wire_and_keep_usage(tmp_path, trace_
         assert not usage["cache_usage_complete"]
     finally:
         await client.aclose()
+
+
+def test_common_prefix_length_and_prefix_reuse_report_counts_only():
+    from raac.harness.layer2_core.context_metrics import common_prefix_length, prefix_reuse
+
+    assert common_prefix_length("abcdef", "abcxyz") == 3
+    assert common_prefix_length("", "abc") == 0 and common_prefix_length("abc", "abc") == 3
+    report = prefix_reuse("secret-prefix-A", "secret-prefix-B", scope="previous_activation")
+    assert report == {"scope": "previous_activation", "shared_chars": 14, "request_chars": 15, "ratio": 0.9333}
+    assert prefix_reuse(None, "x", scope="same_activation")["scope"] == "none"
+    assert "secret" not in json.dumps(report)
 
 
 def test_metrics_are_read_only_and_do_not_leak_content():

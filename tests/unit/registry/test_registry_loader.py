@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.8"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.11"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -187,10 +187,10 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
     expected_versions = {
         "analyst": "chain-v13",
-        "planner": "chain-v12",
-        "coder": "chain-v21",
-        "tester": "chain-v18",
-        "reviewer": "chain-v12",
+        "planner": "chain-v13",
+        "coder": "chain-v22",
+        "tester": "chain-v20",
+        "reviewer": "chain-v14",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     read_only_tools = {"list_files", "read_file", "search_repo"}
@@ -254,8 +254,8 @@ def test_coder_tool_declarations_fit_footprint_budget():
 
 def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     registry = load_registry(REAL_REGISTRY)
-    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v13"
-    assert registry.get_role("project_manager").prompt_version == "pre-executor-v11"
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v14"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v12"
 
     sa_prompt = " ".join(registry.prompts["solution_architect"].split())
     assert "Separate frontend UI and backend system packages" in sa_prompt
