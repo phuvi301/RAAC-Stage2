@@ -180,6 +180,9 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
         approval_handler=request_approval if approval_handler is not None else None,
         approval_tools=frozenset({"run_command", "run_tests"}),
         role_model_refs=override_refs,
+        # Harness `context.summary`, overridden per run (WebUI toggle) by args.context_summary.
+        context_summary={**((harness.get("context") or {}).get("summary") or {}),
+                         **(getattr(args, "context_summary", None) or {})} or None,
     )
 
     # Tạo đầu vào của Chain: ID, yêu cầu và baseline.
@@ -316,14 +319,15 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                     event_handler=None, run_handler=None, model=None, hub=None, max_rounds=None,
                     max_review_rounds=None, max_dispatches=None, test_spec=None,
                     role_models=None, acceptance_criteria=None, resume_from=None,
-                    task_artifact=None, requirement_profile=None):
+                    task_artifact=None, requirement_profile=None, context_summary=None):
     """Run one local request. No handler means process execution is denied.
 
     test_spec: lệnh test chọn sẵn ({command, cwd, env, report_path}) để `run_tests {}` chạy ngay.
     role_models: map `{role_id: model_id}` ghi đè model riêng cho từng role MAS trong lần chạy này.
     acceptance_criteria: [{id, description}] fixed by the caller (Macro); the Analyst may not add or drop any.
     resume_from: {source_run_id, entry_node, state, prior_diff} để chạy tiếp/chạy lại từ một role L3.
-    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor."""
+    requirement_profile: Requirement Analyzer entry for this task; L2 uses it as the routing floor.
+    context_summary: per-run override of harness `context.summary` (e.g. {"enabled": True, "trigger_tokens": 300000})."""
     async def deny(request):
         from raac.harness.layer1_lifecycle import ApprovalDecision
         return ApprovalDecision(**{key: request[key] for key in
@@ -335,7 +339,8 @@ async def run_local(workspace, requirement, topology="chain", approval_handler=N
                            role_models=role_models,
                            acceptance_criteria=list(acceptance_criteria or []),
                            resume_from=resume_from,
-                           task_artifact=task_artifact, requirement_profile=requirement_profile)
+                           task_artifact=task_artifact, requirement_profile=requirement_profile,
+                           context_summary=context_summary)
     return await execute(args, approval_handler=approval_handler or deny, return_record=True,
                          event_handler=event_handler, run_handler=run_handler)
 

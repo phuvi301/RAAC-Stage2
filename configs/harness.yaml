@@ -1,4 +1,4 @@
-version: harness-demo-v14
+version: harness-demo-v15
 trace_content: true
 token_limit: 5000000
 timeout_seconds: 900000.0
@@ -9,3 +9,10 @@ execution:
   max_output_bytes: 131072
   # A suite with skipped tests (optional dependencies) still passes when tests really ran and none failed.
   allow_skipped_tests: true
+# T4 summary fallback (docs/context_compaction_design.md): when on and a role's request passes trigger_tokens, the old middle
+# of its conversation is replaced by a summary written by the same model (prompt: registry/prompts/harness/context_summary.md).
+context:
+  summary:
+    enabled: false  # off by default; WebUI can turn it on per run with its own trigger_tokens
+    trigger_tokens: 300000
+    keep_recent_turns: 3

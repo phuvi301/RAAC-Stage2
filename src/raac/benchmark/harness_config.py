@@ -8,6 +8,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy
 
 
+class SummaryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool = True
+    trigger_tokens: int = Field(default=300_000, gt=0)
+    keep_recent_turns: int = Field(default=3, ge=1)
+
+
+class ContextConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    summary: SummaryConfig | None = None
+
+
 class HarnessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -17,6 +31,7 @@ class HarnessConfig(BaseModel):
     timeout_seconds: float = Field(gt=0)
     agent_timeout_seconds: float = Field(gt=0)
     execution: LocalExecutionPolicy
+    context: ContextConfig | None = None
 
 
 def load_harness(root, config):

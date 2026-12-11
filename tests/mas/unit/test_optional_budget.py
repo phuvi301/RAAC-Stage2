@@ -44,6 +44,7 @@ def test_trial_config_disables_budget_with_explicit_deadlines():
         "version": "harness-demo-v14-no-budget",
         "timeout_seconds": 9000.0,
         "agent_timeout_seconds": 400.0,
+        "context": None,  # no context.summary section: the LLM summary stays off (also off by default)
     }
 
 

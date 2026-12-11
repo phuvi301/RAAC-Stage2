@@ -67,8 +67,10 @@ def test_hydrate_messages_uses_concise_json_for_coder_and_omits_absent_sections(
     )
 
 
-def test_harness_yaml_has_no_memory_or_context_compaction_section():
+def test_harness_yaml_has_no_memory_section_and_only_the_summary_context_layer():
     for name in ("harness.yaml", "experiments/harness-no-budget.yaml"):
         harness = yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))
         assert "memory" not in harness
-        assert "context" not in harness
+        assert set(harness.get("context") or {}) <= {"summary"}
+    summary = yaml.safe_load((ROOT / "configs/harness.yaml").read_text(encoding="utf-8"))["context"]["summary"]
+    assert summary == {"enabled": False, "trigger_tokens": 300000, "keep_recent_turns": 3}  # off unless a run turns it on

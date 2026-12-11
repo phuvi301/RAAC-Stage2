@@ -170,6 +170,27 @@ class ApiError(ValueError):
         self.extra = dict(extra or {})
 
 
+DEFAULT_SUMMARY_TOKENS = 300_000
+
+
+def summary_option(body: dict) -> dict:
+    """Per-run LLM context summary (T4) from the run options: off unless `context_summary` is true."""
+    try:
+        tokens = int(body.get("summary_tokens") or DEFAULT_SUMMARY_TOKENS)
+    except (TypeError, ValueError):
+        raise ApiError("Ngưỡng tóm tắt context phải là số token") from None
+    enabled = body.get("context_summary") is True
+    if enabled and tokens < 1000:
+        raise ApiError("Ngưỡng tóm tắt context phải từ 1000 token trở lên")
+    return {"enabled": enabled, "trigger_tokens": tokens}
+
+
+def summary_note(option: dict | None) -> str:
+    if not option or not option.get("enabled"):
+        return ""
+    return f" · tóm tắt context khi vượt {option['trigger_tokens']:,} token"
+
+
 def _orch_usage(state) -> dict:
     """Token của các lần chạy MAS (mỗi task một hoặc nhiều run), tách khỏi token tầng Macro."""
     total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
@@ -562,7 +583,8 @@ class WebState:
             )
 
     def start_task(self, task_id: str | None, level: str, approve: str, force: bool, gate_enabled: bool,
-                   topology: str | None = None, *, model_stream: bool = True) -> dict:
+                   topology: str | None = None, *, model_stream: bool = True,
+                   context_summary: dict | None = None) -> dict:
         """Một task (task_id) hoặc cả chuỗi (task_id=None) qua raac.orchestration (auto hoặc ép L1/L2/L3).
         topology: topology khi task chạy L3 (chain | chain_review_loop | star); None = theo configs/orchestration.yaml."""
         workspace = self.workspace or self.artifacts().workspace
@@ -586,10 +608,12 @@ class WebState:
             if role_models:
                 model_note.extend(f"{k}={v}" for k, v in role_models.items())
             job.log(f"▶ {label}" + (" · tự duyệt mọi lệnh" if approve == "all" else "")
-                    + (f" · model: {', '.join(model_note)}" if model_note else ""))
+                    + (f" · model: {', '.join(model_note)}" if model_note else "")
+                    + summary_note(context_summary))
             cfg = orch_cfg.load_config()
             cfg.task_gate.run_test_command = gate_enabled
-            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream)
+            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream,
+                                               context_summary=context_summary)
 
             def on_event(event: dict) -> None:
                 kind, tid = event.get("event"), event.get("task_id", "")
@@ -653,7 +677,7 @@ class WebState:
             )
         return self.jobs.start("task", label, work).snapshot()
 
-    def _mas_runner(self, job, approve: str, *, model_stream: bool = True):
+    def _mas_runner(self, job, approve: str, *, model_stream: bool = True, context_summary: dict | None = None):
         from raac import mas_cli
 
         async def approve_all(request):
@@ -678,6 +702,7 @@ class WebState:
                 role_models=role_models,
                 acceptance_criteria=acceptance_criteria, resume_from=resume_from,
                 task_artifact=task_artifact, requirement_profile=requirement_profile,
+                context_summary=context_summary,
             )
         return run
 
@@ -699,6 +724,7 @@ class WebState:
         note: str | None = None,
         *,
         model_stream: bool = True,
+        context_summary: dict | None = None,
     ) -> dict:
         """Chạy tiếp hoặc chạy lại một task L3 bắt đầu từ `role`, dùng lại đầu ra các role trước của `run_id`."""
         workspace = self.workspace or self.artifacts().workspace
@@ -729,10 +755,12 @@ class WebState:
             job.log(f"▶ {label} (từ {run_id})"
                     + (" · tự duyệt mọi lệnh" if approve == "all" else "")
                     + (f" · model: {', '.join(model_note)}" if model_note else "")
-                    + (f" · ghi chú: {clean_note}" if clean_note else ""))
+                    + (f" · ghi chú: {clean_note}" if clean_note else "")
+                    + summary_note(context_summary))
             cfg = orch_cfg.load_config()
             cfg.task_gate.run_test_command = gate_enabled
-            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream)
+            mas = self.mas or self._mas_runner(job, approve, model_stream=model_stream,
+                                               context_summary=context_summary)
 
             def on_event(event: dict) -> None:
                 kind, tid = event.get("event"), event.get("task_id", "")
@@ -1001,7 +1029,8 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                                                            "all" if body.get("approve") == "all" else "ask",
                                                            bool(body.get("force")), body.get("gate", True) is not False,
                                                            str(body["topology"]) if body.get("topology") else None,
-                                                           model_stream=body.get("model_stream", True) is not False),
+                                                           model_stream=body.get("model_stream", True) is not False,
+                                                           context_summary=summary_option(body)),
                 "/api/env": lambda: state.save_env(body.get("values"), delete=body.get("delete")),
                 "/api/env/submit": lambda: state.submit_env_request(
                     str(body.get("id", "")), body.get("values"), cancel=bool(body.get("cancel"))
@@ -1018,6 +1047,7 @@ def create_server(state: WebState, port: int = 8780) -> ThreadingHTTPServer:
                     str(body["topology"]) if body.get("topology") else None,
                     str(body.get("note", "")) or None,
                     model_stream=body.get("model_stream", True) is not False,
+                    context_summary=summary_option(body),
                 ),
                 "/api/job/stop": lambda: state.stop_job(),
                 "/api/approval": lambda: {"ok": bool(state.jobs.current and state.jobs.current.answer(

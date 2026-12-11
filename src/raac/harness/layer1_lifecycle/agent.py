@@ -22,7 +22,13 @@ from raac.common.errors import (
     RunGuardError,
     WorkspaceSnapshotError,
 )
-from raac.harness.layer2_core.context_metrics import encoded, prefix_reuse, request_metrics
+from raac.harness.layer2_core.context_metrics import encoded, estimate_tokens, prefix_reuse, request_metrics
+from raac.harness.layer2_core.context_summary import (
+    load_summary_prompt,
+    summary_cut,
+    summary_message,
+    summary_policy,
+)
 from raac.harness.layer2_core.context_files import externalize_request
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
 from raac.llm.client import CompletionFormatError, has_dsml_tool_call
@@ -52,7 +58,11 @@ class AgentRunner:
         l3_tester_max_extra_calls: int = 6,
         l3_tester_extension_step: int = 3,
         max_tool_calls_per_turn: int = 16,
+        context_summary: dict | None = None,
     ):
+        # T4: harness `context.summary` (None or enabled: false = never summarize).
+        self.summary_policy = summary_policy(context_summary)
+        self._summary_prompt: str | None = None
         self.role_model_refs = dict(role_model_refs or {})
         self.l3_coder_max_extra_calls = max(0, int(l3_coder_max_extra_calls))
         self.l3_coder_extension_step = max(1, int(l3_coder_extension_step))
@@ -626,13 +636,16 @@ class AgentRunner:
         effective_max = self._effective_call_budget(state, role, call_context)
         if turn > effective_max:
             raise AgentExecutionError("agent_call_limit")
+        model_name = self._model_name(role.spec)
+        raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
+        if self.summary_policy is not None:
+            await self._summarize_if_needed(state, role, call_context, raw_declarations, model_name)
         messages = state["messages"]
         tail_notes: list[str] = []
         # Giữ messages[0] (system) và messages[1] (user_init) bất biến 100% suốt vòng đời activation để giữ KV-cache.
         # Mọi trạng thái động (cảnh báo gần hết lượt, tiến độ Coder, gần deadline <120s)
         # chỉ được nối vào tin nhắn `[Harness note]` ở cuối `prepared` (không sửa prefix).
         preparation_started = time.perf_counter()
-        raw_declarations = self.tools.declarations(role, exclude_tools=self._excluded_tools(role))
         # Model nhận nguyên vẹn lịch sử (không cắt/nén); bản sao nông chỉ để nối `[Harness note]` mà không sửa state.
         prepared = list(messages)
         remaining = effective_max - turn
@@ -710,7 +723,6 @@ class AgentRunner:
         # Giữ nguyên `tools_schema` cả ở lượt final_call (chỉ tắt bằng tool_choice="none") để bảo toàn KV-cache.
         effective_tools = raw_declarations
         effective_tool_choice = "none" if (final_call and effective_tools) else "auto"
-        model_name = self._model_name(role.spec)
         call_context["context_metrics"] = {
             "before": request_metrics(messages, raw_declarations, model=model_name),
             "after": request_metrics(prepared, effective_tools, model=model_name),
@@ -737,6 +749,54 @@ class AgentRunner:
         state.update(inflight=None, phase="decide")
         self._save(state)
         self._guard(state)
+
+    async def _summarize_if_needed(self, state, role, call_context, tools, model_name) -> None:
+        """T4: when the request exceeds `trigger_tokens`, replace the old middle of `state["messages"]` with a summary.
+
+        The summary call sends the unchanged conversation (same model, tools and order) plus the summary instruction at
+        the end, so the provider's prompt cache covers the history. It does not count as a role turn. On any failure
+        the role continues with its full history."""
+        policy = self.summary_policy
+        messages = state["messages"]
+        tokens = estimate_tokens({"messages": messages, "tools": tools}, model=model_name)
+        if tokens <= policy.trigger_tokens:
+            return
+        cut = summary_cut(messages, policy.keep_recent_turns)
+        if cut is None:
+            return
+        trace = {"tokens_before": tokens, "trigger_tokens": policy.trigger_tokens,
+                 "replaced_messages": cut - 2, "kept_recent_messages": len(messages) - cut}
+        summary_context = {**call_context, "purpose": "context_summary"}
+        try:
+            if self._summary_prompt is None:
+                self._summary_prompt = load_summary_prompt()
+            completion = await self.client.complete(
+                [*messages, {"role": "user", "content": self._summary_prompt}],
+                context=summary_context,
+                tools=tools,
+                tool_choice="none" if tools else "auto",
+                allow_empty=False,
+                model_ref=self._model_ref(role.spec),
+            )
+            text = str(completion.message.get("content") or "").strip()
+            if not text:
+                raise ValueError("empty summary")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a failed summary must never stop the role
+            self.client.trace_event(call_context, "context_summary_failed", **trace,
+                                    error=f"{type(exc).__name__}: {exc}"[:500])
+            return
+        archive = self.client.log_path.parent / "context_summaries" / (
+            f"{call_context.get('agent_call_id', 'agent')}-turn{call_context.get('turn')}.json")
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_text(json.dumps({"replaced": messages[2:cut], "summary": text}, ensure_ascii=False, indent=1),
+                           encoding="utf-8")
+        state["messages"] = [*messages[:2], summary_message(text), *messages[cut:]]
+        self.client.trace_event(
+            call_context, "context_summarized", **trace,
+            tokens_after=estimate_tokens({"messages": state["messages"], "tools": tools}, model=model_name),
+            summary_chars=len(text), summary_llm_call_id=completion.call_id, archive=str(archive))
 
     def _validate_contract(
         self, role_name: str, content: str, state: dict
