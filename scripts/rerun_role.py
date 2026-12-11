@@ -97,7 +97,8 @@ async def run(args) -> int:
     client.stream = not args.no_stream
     tools = ToolOrchestrator(workspace, timeout_seconds=policy.timeout_seconds + 15, trace=client.trace_event)
     runner = AgentRunner(
-        registry, client, tools, provenance={}, token_limit=harness["token_limit"], auto_approve=True)
+        registry, client, tools, provenance={}, token_limit=harness["token_limit"], auto_approve=True,
+        context_summary=(harness.get("context") or {}).get("summary"))
     print(f"Chạy lại role {args.role} từ {args.run} -> {run_id}", file=sys.stderr, flush=True)
     try:
         client.trace.emit({"run_id": run_id, "task_id": request["task_id"], "level": "L3"},

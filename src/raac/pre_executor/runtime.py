@@ -135,7 +135,8 @@ async def open_runtime(workspace: Path, request_text: str, flow: str, *, model: 
     tools = ToolOrchestrator(workspace_tools, timeout_seconds=policy.timeout_seconds + 15, trace=client.trace_event)
     runner = AgentRunner(registry, client, tools, provenance=provenance, token_limit=harness["token_limit"],
                          auto_approve=False,
-                         approval_handler=approval_handler or _deny, approval_tools=APPROVAL_TOOLS)
+                         approval_handler=approval_handler or _deny, approval_tools=APPROVAL_TOOLS,
+                         context_summary=(harness.get("context") or {}).get("summary"))
     context = {"run_id": run_id, "task_id": task_id, "level": level}
     if continuing:
         runner._restore_trace_sequence()  # nối tiếp số thứ tự sự kiện của log đã có

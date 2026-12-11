@@ -825,7 +825,7 @@ async def test_mas_runner_forwards_task_and_stream_options(tmp_path, monkeypatch
 def test_model_stream_option_reaches_each_mas_entry_point(server, tmp_path, monkeypatch):
     state = WebState(tmp_path)
 
-    def capture(*args, model_stream):
+    def capture(*args, model_stream, context_summary=None):
         return {"model_stream": model_stream}
 
     monkeypatch.setattr(state, "start_task", capture)
@@ -840,3 +840,42 @@ def test_model_stream_option_reaches_each_mas_entry_point(server, tmp_path, monk
             response = client.post(path, json={**body, **options})
             assert response.status_code == 200
             assert response.json()["model_stream"] is expected
+
+
+def test_context_summary_option_is_off_by_default_and_reaches_each_mas_entry_point(server, tmp_path, monkeypatch):
+    state = WebState(tmp_path)
+
+    def capture(*args, model_stream, context_summary=None):
+        return {"context_summary": context_summary}
+
+    monkeypatch.setattr(state, "start_task", capture)
+    monkeypatch.setattr(state, "start_resume_role", capture)
+    client = server(state)
+    for path, body in (
+        ("/api/micro/run", {}),
+        ("/api/orch/resume_role", {"task": "T1", "run_id": "chain-1", "role": "coder"}),
+    ):
+        assert client.post(path, json=body).json()["context_summary"] == {"enabled": False, "trigger_tokens": 300000}
+        on = client.post(path, json={**body, "context_summary": True, "summary_tokens": 150000}).json()
+        assert on["context_summary"] == {"enabled": True, "trigger_tokens": 150000}
+        too_small = client.post(path, json={**body, "context_summary": True, "summary_tokens": 10})
+        assert too_small.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_mas_runner_forwards_the_context_summary_option(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from raac import mas_cli
+
+    captured = {}
+
+    async def fake_run_local(workspace, requirement, **kwargs):
+        captured.update(kwargs)
+        return {"run_id": "chain-1", "status": "completed", "verdict": "PASS"}
+
+    monkeypatch.setattr(mas_cli, "run_local", fake_run_local)
+    job = SimpleNamespace(meta={}, log=lambda *_a, **_k: None, on_trace=lambda *_a, **_k: None, approve=None)
+    option = {"enabled": True, "trigger_tokens": 200000}
+    await WebState(tmp_path)._mas_runner(job, "all", context_summary=option)(tmp_path, "Build it")
+    assert captured["context_summary"] == option
+

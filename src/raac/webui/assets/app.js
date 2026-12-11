@@ -16,7 +16,7 @@ const AXIS_LABEL = { complexity: "Complexity (C)", testability: "Testability (T)
   architecture_impact: "Architecture impact (A)" };
 
 const app = { graphRun: null, graphSnap: null, resumeNote: "", overview: null, step: "clarify", job: null, jobLines: 0, jobHidden: false, selectedTask: null,
-  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain", model_stream: true },
+  taskTab: "requirement", runOptions: { approve: "ask", force: false, gate: true, topology: "chain", model_stream: true, context_summary: false, summary_tokens: 300000 },
   promptedEnvIds: new Set(), envModalMode: null, envModalReqId: null };
 
 // ---------------------------------------------------------------- tiện ích
@@ -302,6 +302,17 @@ async function renderDocument(view, step) {
 // ---------------------------------------------------------------- bước 5: task, Requirement Analyzer, MAS
 const scoreCell = (value) => value ? h("span", { class: `score s${value}` }, value) : h("span", { class: "muted" }, "·");
 
+// T4: tóm tắt context bằng LLM khi request của một role vượt ngưỡng token (mặc định tắt).
+function summaryOption(opts) {
+  const tokens = h("input", { type: "number", class: "small", min: 1000, step: 10000, value: opts.summary_tokens,
+    disabled: !opts.context_summary, style: "width: 7.5em", title: "Ngưỡng token của request một role",
+    onchange: (e) => { opts.summary_tokens = Math.max(1000, parseInt(e.target.value, 10) || 300000); e.target.value = opts.summary_tokens; } });
+  return h("label", { title: "Khi request của một role vượt ngưỡng, model của role tóm tắt phần lịch sử cũ (giữ system, task và 3 lượt cuối)." },
+    h("input", { type: "checkbox", checked: opts.context_summary,
+      onchange: (e) => { opts.context_summary = e.target.checked; tokens.disabled = !e.target.checked; } }),
+    " Tóm tắt context bằng LLM khi vượt ", tokens, " token");
+}
+
 async function renderTasks(view) {
   const data = await act(() => api("/api/tasks"));
   if (!data) return;
@@ -319,6 +330,7 @@ async function renderTasks(view) {
     h("label", { title: "Bật để hiện phản hồi của model từng phần. Khi tắt, Studio vẫn cập nhật tiến độ, tool và Task Gate." },
       h("input", { type: "checkbox", checked: opts.model_stream, onchange: (e) => { opts.model_stream = e.target.checked; } }),
       " Streaming model"),
+    summaryOption(opts),
     h("label", { title: "Topology khi task chạy L3 (chọn tay hoặc Controller chọn L3)" }, "Topology L3 ",
       h("select", { class: "small", onchange: (e) => { opts.topology = e.target.value; } },
         [["chain", "chain"], ["chain_review_loop", "chain_review_loop"], ["star", "star (Hub LLM)"]].map(([v, label]) =>
