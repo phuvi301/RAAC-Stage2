@@ -654,3 +654,27 @@ async def test_partial_assistant_output_mentioning_error_never_retries(tmp_path,
         assert client.usage.snapshot(run_id='profiles-run')['usage_complete'] is False
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', [httpx.ReadError, httpx.RemoteProtocolError])
+async def test_dropped_connection_is_retried_and_usage_stays_marked_incomplete(tmp_path, error):
+    body = wire(event({'content': 'partial'}), done=False)
+    client, stream, requests = client_for(tmp_path, body, error=error('private body'), invalid_stream_max_retries=2)
+    good = wire(event({'content': 'hello'}, 'stop', usage=USAGE))
+    replies = [httpx.Response(200, stream=stream), httpx.Response(200, content=good), httpx.Response(200, content=good)]
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(base_url='http://fixture/', transport=httpx.MockTransport(lambda _: replies.pop(0)))
+    try:
+        assert (await client.complete([], context=call_context())).message['content'] == 'hello'
+        # The lost attempt's tokens are unknown: report that, but let the run go on, also after a resume.
+        assert not client.usage.snapshot(run_id='profiles-run')['usage_complete']
+        client.usage.restore_run('profiles-run', client.usage.export_run('profiles-run'))
+        assert not client.usage.snapshot(run_id='profiles-run')['usage_complete']
+        await client.complete([], context=call_context())
+        assert client.usage.snapshot(run_id='profiles-run')['calls'] == 3 and not replies
+        failed = next(e for e in map(json.loads, client.log_path.read_text().splitlines()) if e.get('error'))
+        assert (failed['error'], failed['status'], failed['retry_scheduled']) == (error.__name__, None, True)
+        assert 'private body' not in client.log_path.read_text()
+    finally:
+        await client.aclose()
