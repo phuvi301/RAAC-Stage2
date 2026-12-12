@@ -27,7 +27,7 @@ from textual.widgets.option_list import Option
 from .bridge import RuntimeBridge
 from .state import RunState, display_event, history, literal, read_page
 
-LEVEL_CHOICES = [('L1 Fixed', 'L1'), ('L2 Routing', 'L2'), ('L3 Collaboration', 'L3'), ('L4 Mock', 'L4')]
+LEVEL_CHOICES = [('L1 Fixed', 'L1'), ('L2 Routing', 'L2'), ('L3 Collaboration', 'L3'), ('L4 Team Formation', 'L4')]
 APPROVAL_MODES = [('Ask each time', 'manual'), ('Auto approve (Full access)', 'auto')]
 
 
@@ -403,7 +403,7 @@ class MASApp(App):
         yield Static(literal(str(self.workspace or self.current_path or 'RAAC')), id='workspace', markup=False)
         yield TextArea(self.initial_prompt, id='prompt', read_only=self.read_only)
         with Horizontal(id='controls'):
-            yield Select(LEVEL_CHOICES, value=self.level, allow_blank=False, id='level', disabled=self.read_only, tooltip='Collaboration level; L4 is a mock with no model or tools')
+            yield Select(LEVEL_CHOICES, value=self.level, allow_blank=False, id='level', disabled=self.read_only, tooltip='Collaboration level')
             yield Select([(label, label) for label in ('chain', 'chain_review_loop', 'star')], value=self.topology, allow_blank=False, id='topology', disabled=self.read_only or self.level != 'L3', tooltip='Topology applies to L3 only')
             yield Button('Run', id='run', disabled=self.read_only)
             yield Button('Approvals', id='approvals')
@@ -437,7 +437,7 @@ class MASApp(App):
             ('Current run', 'Return from history', self.action_current),
             ('Pending approvals', 'Approve once, deny or inspect', self.action_approval),
             ('Approval mode', 'Ask each time or auto approve (Full access)', self.action_approval_mode),
-            ('Change level', 'Select L1, L2, L3 or L4 Mock for the next run', self.action_level),
+            ('Change level', 'Select L1, L2, L3 or L4 for the next run', self.action_level),
             ('Change topology', 'Choose the next run topology', self.action_topology),
             ('Expand prompt', 'Read or edit the full request', self.action_prompt),
         ):
@@ -566,8 +566,7 @@ class MASApp(App):
             self.notified_approvals = tokens
             viewing = 'CURRENT' if self.view_path == self.current_path else 'HISTORY — Ctrl+R returns to current run'
             chosen = self.dashboard.query_one('#level', Select).value
-            next_run = 'L4 MOCK: no model/tools' if chosen == 'L4' else chosen
-            self.dashboard.query_one('#overview', Static).update(literal(f'{"Hub / " if self.state.level == "L3" else ""}Run overview | {self.state.level} {self.state.status} | {self.state.run_id or "No run"} | Next: {next_run}'))
+            self.dashboard.query_one('#overview', Static).update(literal(f'{"Hub / " if self.state.level == "L3" else ""}Run overview | {self.state.level} {self.state.status} | {self.state.run_id or "No run"} | Next: {chosen}'))
             self.update_level_controls()
             mode = 'AUTO APPROVE / FULL ACCESS' if self.bridge.approval_mode == 'auto' else 'Ask each time'
             self.dashboard.query_one('#status', Static).update(literal(f'{viewing} | {mode} | Pending {count} | {self.notice or self.bridge.message}'))

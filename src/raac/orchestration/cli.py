@@ -23,7 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd = commands.add_parser("run", help="chạy vòng lặp Micro theo tasks.json['execution_order']")
     run_cmd.add_argument("--workspace", required=True)
     run_cmd.add_argument("--model", help="model ghi đè cho RA và Micro")
-    run_cmd.add_argument("--force-level", choices=["L1", "L2", "L3"], help="ép level chạy đối chứng")
+    run_cmd.add_argument("--force-level", choices=["L1", "L2", "L3", "L4"], help="ép level chạy đối chứng")
     run_cmd.add_argument("--always-run-ra", action="store_true",
                          help="vẫn chạy Requirement Analyzer dù đang dùng --force-level (phục vụ benchmark thu thập profile)")
     run_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"], help="topology khi chạy L3")
@@ -54,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     prompts.add_argument("--prompt")
     prompts.add_argument("--prompt-file")
     tui_cmd.add_argument("--model")
-    tui_cmd.add_argument("--force-level", choices=["L1", "L2", "L3"])
+    tui_cmd.add_argument("--force-level", choices=["L1", "L2", "L3", "L4"])
     tui_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"])
     return parser
 

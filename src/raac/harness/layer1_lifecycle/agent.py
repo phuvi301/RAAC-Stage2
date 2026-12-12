@@ -195,13 +195,13 @@ class AgentRunner:
 
     def budget_guard(self, state: dict) -> bool:
         usage = self.client.usage.snapshot(run_id=state["work"]["run_id"])
-        return usage["usage_complete"] and (
+        return self.client.usage.can_continue(state["work"]["run_id"]) and (
             self.token_limit is None or usage["total_tokens"] < self.token_limit
         )
 
     def _check_budget(self, request):
         usage = self.client.usage.snapshot(run_id=request["run_id"])
-        if not usage["usage_complete"]:
+        if not self.client.usage.can_continue(request["run_id"]):
             raise RunGuardError("usage_unavailable")
         if self.token_limit is not None and usage["total_tokens"] >= self.token_limit:
             raise RunGuardError("budget_exceeded")

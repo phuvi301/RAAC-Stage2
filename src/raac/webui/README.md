@@ -28,7 +28,7 @@ Lệnh tự mở trình duyệt ở `http://127.0.0.1:8780/`. Thêm `--port` đ�
 3. **Task → RA → MAS**:
    - Bảng task theo thứ tự thực thi, có điểm C/T/S/A (đánh dấu "cũ" khi đầu vào đổi) và trạng thái MAS.
    - Nút "Chấm" gọi Requirement Analyzer.
-   - Chọn level L1/L2/L3 rồi "Chạy MAS". Nút "Chạy cả chuỗi" chạy lần lượt mọi task chưa passed ở level đã chọn,
+   - Chọn level L1–L4 rồi "Chạy MAS". Nút "Chạy cả chuỗi" chạy lần lượt mọi task chưa passed ở level đã chọn,
      dừng khi có task fail. Nếu file cấu hình thay đổi giữa các lần chạy, Web UI giữ kết quả đã passed và dùng cấu hình hiện tại cho các task còn lại.
    - Tuỳ chọn: tự duyệt mọi lệnh của agent, bật/tắt Task Gate, cho chạy khi task phụ thuộc chưa passed.
    - **Streaming model** mặc định bật: phản hồi model hiện dần khi chạy MAS. Tắt nếu cần khoanh vùng lỗi stream (ví dụ InvalidStream qua 9Router). Studio vẫn cập nhật tiến độ và tool ở cả hai chế độ.
@@ -36,7 +36,7 @@ Lệnh tự mở trình duyệt ở `http://127.0.0.1:8780/`. Thêm `--port` đ�
      file đã đổi, output test của Task Gate, nút mở trace viewer của MAS).
 
 Khi đang chạy MAS, trang task hiện **graph MAS trực tiếp** theo topology của level (L1 fixed-workflow, L2
-linear-routed, L3 chain/star/...):
+linear-routed, L3 chain/star/..., L4 team-formation):
 
 - role đang chạy, đã xong, bị bỏ qua, lỗi;
 - token vào/ra và số lượt gọi model của từng role, tool gần nhất;

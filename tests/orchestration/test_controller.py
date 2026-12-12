@@ -1,3 +1,4 @@
+import itertools
 from pathlib import Path
 
 import pytest
@@ -79,8 +80,15 @@ def test_decide_rejects_invalid_profile(bad_profile):
 def test_decide_rejects_invalid_overrides():
     rules = ControllerRules()
     with pytest.raises(ValueError):
-        decide([2, 2, 2, 2], rules, force_level="L4")
+        decide([2, 2, 2, 2], rules, force_level="L5")
     with pytest.raises(ValueError):
         decide([4, 2, 2, 2], rules, topology_override="mesh")
     with pytest.raises(ValueError):
         decide([4, 2, 2, 2], rules, hub_mode_override="invalid")
+
+
+def test_l4_is_manual_only():
+    rules = ControllerRules()
+    forced = decide([2, 2, 2, 2], rules, force_level="L4")
+    assert (forced.level, forced.forced, forced.topology) == ("L4", True, None)
+    assert all(decide(list(p), rules).level != "L4" for p in itertools.product(range(1, 6), repeat=4))

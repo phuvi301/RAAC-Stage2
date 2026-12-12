@@ -18,7 +18,7 @@ test("selects level during setup, preserves history across pages and supports le
   }
   assert.equal(topologyForRun([{event:"run_started",topology:"linear-routed"},{event:"llm_call"}]),"linear-routed");
   assert.equal(topologyForRun([{event:"agent_started"}]),"chain");
-  assert.equal(topologyForRun([],"L4"),null);
+  assert.equal(topologyForRun([],"L4"),"team-formation");
 });
 
 const routing = {selected_roles:["Coder","Tester"],skipped:[{role:"Analyst",reason:"Already specified"},

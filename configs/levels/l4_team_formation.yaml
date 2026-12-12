@@ -1,2 +1,17 @@
-# TODO: Define and validate configuration; see docs/implementation_checklist.md.
-{}
+version: l4-team-formation-v1
+level: L4
+topology: team-formation
+# One round is one Team Lead decision plus one Coder patch. All limits are starting points,
+# to be recalibrated after real-model runs.
+max_rounds: 3
+hard_max_rounds: 3
+# Roles created over the whole run; replacing or removing one refunds nothing.
+max_new_roles: 3
+# Roles the Requirement Profile makes mandatory. Same values as configs/levels/l2_routing.yaml.
+profile_floor:
+  min_confidence: 0.5
+  rules:
+    - {id: C>=3, axis: complexity, min_score: 3, require: [Planner]}
+    - {id: T>=3, axis: testability, min_score: 3, require: [Analyst, Reviewer]}
+    - {id: S>=3, axis: security, min_score: 3, require: [Security Reviewer, Reviewer]}
+    - {id: A>=3, axis: architecture_impact, min_score: 3, require: [Planner, Reviewer]}

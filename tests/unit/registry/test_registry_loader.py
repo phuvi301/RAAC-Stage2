@@ -33,8 +33,8 @@ def test_real_registry_loads():
     assert {r.id for r in registry.roles_in_group(RoleGroup.CORE)} == (
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
-    assert registry.roles_in_group(RoleGroup.EXTENDED) == []
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.27.11"
+    assert {r.id for r in registry.roles_in_group(RoleGroup.EXTENDED)} == {"team_lead", "advisor", "specialist_reviewer"}
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.28.0"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():

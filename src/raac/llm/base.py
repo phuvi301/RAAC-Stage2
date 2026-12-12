@@ -211,7 +211,7 @@ class BaseModelClient:
     def _require_complete_usage(self, context):
         # A later successful attempt cannot account for a timed-out request.
         # Apply the same run-wide rule as the adapter before spending again.
-        if not self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]:
+        if not self._runtime.usage.can_continue(context["run_id"]):
             raise RunGuardError("usage_unavailable")
 
     @staticmethod
@@ -421,8 +421,11 @@ class BaseModelClient:
                     error="Cancelled",
                 )
                 raise
-            except StreamFormatError as exc:
-                usage_complete = self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]
+            except (StreamFormatError, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+                # A connection broken mid-reply is the same outage as a broken stream: same retries.
+                dropped = isinstance(exc, httpx.HTTPError)
+                code = "connection_dropped" if dropped else exc.code
+                usage_complete = self._runtime.usage.can_continue(context["run_id"])
                 retry_scheduled = usage_complete and invalid_stream_retries < tier.invalid_stream_max_retries
                 delay = tier.invalid_stream_retry_delay_seconds if retry_scheduled else None
                 blocked_reason = (
@@ -434,31 +437,33 @@ class BaseModelClient:
                     event="llm_call",
                     attempt=attempt + 1,
                     requested_model=settings.model,
-                    status=200,
+                    status=None if dropped else 200,
                     latency_ms=round((time.perf_counter() - started) * 1000, 3),
                     usage=None,
-                    error="InvalidStream",
-                    response_error=exc.code,
+                    error=type(exc).__name__ if dropped else "InvalidStream",
+                    response_error=code,
                     retry_scheduled=retry_scheduled,
                     retry_delay_seconds=delay,
                     invalid_stream_retry=invalid_stream_retries + 1 if retry_scheduled else invalid_stream_retries,
                     retry_blocked_reason=blocked_reason,
                 )
                 if retry_scheduled:
+                    if dropped:
+                        self._runtime.usage.record_dropped(context)
                     invalid_stream_retries += 1
                     attempt += 1
                     await asyncio.sleep(tier.invalid_stream_retry_delay_seconds)
                     continue
                 if not getattr(exc, "retryable", False):
                     self._runtime.usage.add(context, None, count_call=False)
-                raise LLMError(f"Invalid or incomplete completion stream ({exc.code})") from None
+                raise LLMError(f"Invalid or incomplete completion stream ({code})") from None
             except httpx.HTTPError as exc:
                 if isinstance(exc, httpx.HTTPStatusError):
                     response = exc.response
                 status = response.status_code if response is not None else None
                 if status is None or status in (408, 504, 524):
                     self._runtime.usage.add(context, None, count_call=False)
-                usage_complete = self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]
+                usage_complete = self._runtime.usage.can_continue(context["run_id"])
                 retryable = status is None or status in (408, 429) or status >= 500
                 retry_scheduled = usage_complete and retryable and http_retries < tier.max_retries
                 self._log(
@@ -502,7 +507,7 @@ class BaseModelClient:
             supports_usage = getattr(self.provider, "supports_token_usage", True)
             if usage is not None or supports_usage:
                 self._runtime.usage.add(context, usage, count_call=False)
-            if self._runtime.stream and not self._runtime.usage.snapshot(run_id=context["run_id"])["usage_complete"]:
+            if self._runtime.stream and not self._runtime.usage.can_continue(context["run_id"]):
                 self._log(
                     context,
                     event="llm_call",

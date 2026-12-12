@@ -64,6 +64,7 @@ FORCE_LEVEL_CHOICES = [
     ("Force L1", "L1"),
     ("Force L2", "L2"),
     ("Force L3", "L3"),
+    ("Force L4", "L4"),
 ]
 APPROVAL_MODE_CHOICES = [
     ("Ask each time", "manual"),
@@ -466,6 +467,7 @@ class TaskFailureModal(ModalScreen[tuple[str, str | None]]):
                 yield Button("L1", id="retry-l1")
                 yield Button("L2", id="retry-l2")
                 yield Button("L3", id="retry-l3", variant="warning")
+                yield Button("L4", id="retry-l4", variant="warning")
             with Horizontal(classes="buttons"):
                 yield Button("Skip task", id="skip")
                 yield Button("Stop", id="stop", variant="error")
@@ -477,6 +479,7 @@ class TaskFailureModal(ModalScreen[tuple[str, str | None]]):
             "retry-l1": ("retry", "L1"),
             "retry-l2": ("retry", "L2"),
             "retry-l3": ("retry", "L3"),
+            "retry-l4": ("retry", "L4"),
             "skip": ("skip", None),
             "stop": ("stop", None),
         }

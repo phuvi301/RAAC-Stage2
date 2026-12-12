@@ -119,13 +119,13 @@ Thay topology có thể thực hiện bằng chọn từ các graph template đ�
 
 **Định nghĩa:** kế thừa routing, topology và số vòng phản hồi của L3, rồi bổ sung quyền hình thành/thay đổi đội nhóm: thêm/bớt/thay vai trò, thêm agent instance hoặc tái phân công trách nhiệm theo chính sách.
 
-Ví dụ minh họa: bổ sung Security Reviewer cho task xác thực; tạo hai Coder phụ trách hai subtask và một Integrator; thay một vai trò tổng quát bằng chuyên gia phù hợp rồi cập nhật luồng trao đổi. Đây là các khả năng thiết kế, không mặc định mỗi run L4 phải dùng tất cả.
+Ví dụ minh họa: lập vai trò cố vấn di trú dữ liệu cho task đổi schema; thay Coder tổng quát bằng Coder chuyên migration sau khi test lỗi; tạo hai Coder phụ trách hai subtask và một Integrator. Bật Security Reviewer không tính là formation, vì L2 đã khai báo sẵn vai trò này. Đây là các khả năng thiết kế, không mặc định mỗi run L4 phải dùng tất cả.
 
 Formation có thể chọn từ extended roles đã có trong registry hoặc tạo role theo schema/chính sách đã định nghĩa. Không bắt buộc sinh system prompt không giới hạn. Đổi tên role mà không đổi trách nhiệm, hay gọi lại cùng một Coder, không tự động được tính là hình thành đội nhóm mới.
 
 Mỗi agent mới vẫn chịu sandbox, schema, quyền tool và trần tài nguyên chung. Formation không được tự cấp quyền host/network hoặc truy cập gold/test đánh giá. Các subtask cần phân công, hợp nhất artifact và xử lý xung đột; không coi nhiều patch độc lập là một kết quả đã tích hợp.
 
-**Bằng chứng cần có:** trạng thái đội nhóm trước/sau, agent ID và role/capability, lý do thêm/bớt/thay, phân công subtask, topology/vòng tương ứng, kết quả hợp nhất và chi phí formation. Chi tiết L4 cần đặc tả và review riêng trước khi hiện thực; file [l4_spec.md](l4_spec.md) hiện chưa cung cấp hợp đồng đầy đủ.
+**Bằng chứng cần có:** trạng thái đội nhóm trước/sau, agent ID và role/capability, lý do thêm/bớt/thay, phân công subtask, topology/vòng tương ứng, kết quả hợp nhất và chi phí formation. Chi tiết L4 nằm trong [bản thiết kế](superpowers/specs/2026-12-07-l4-team-formation-design.md), chờ cả nhóm review. Bản hiện thực chạy lần lượt từng thành viên, chưa có nhiều Coder song song hay Integrator.
 
 ## 8. Phân biệt chọn level, thích ứng trong level và escalation
 
@@ -180,6 +180,6 @@ Tại ngày 2026-10-22:
 - `coordinate_chain` trong `src/raac/collaboration/levels/l3_collaboration/l3_collaboration.py` nhận topology và số vòng **do người vận hành đặt tay**: `topology`/`max_rounds` trong `configs/levels/l3_collaboration.yaml`, hoặc `--topology`/`--max-rounds` của `raac-mas run-chain`; `source="fixed_default"`. Ba template có sẵn: `chain`; `chain_review_loop` (cùng 6 role và hợp đồng, thêm cạnh Reviewer → Coder/Planner, reset quota `max_rounds` cho mỗi chu kỳ feedback và chỉ kết thúc sau hết `max_review_rounds`; tổng `rounds_completed` vẫn cộng dồn); và `star` (một role **Hub** ở giữa, mọi role báo về Hub, Hub chọn role kế tiếp theo luật cứng hoặc, ở `hub.mode: llm`, bằng LLM trong tập role mà luật cho phép; giới hạn `max_dispatches`; event `hub_decision`). Chưa có controller tự chọn topology/vòng, đổi topology giữa lúc chạy hay Debate.
 - **Cần nhóm xem xét (L4):** Hub được đăng ký là role core thứ 7 (`registry/roles/core/hub.yaml`, không tool, không đọc/sửa repo) theo quyết định của người dùng ngày 2026-10-27, trong khi mục 6 ở trên giữ danh mục role cố định và xếp việc thêm vai trò vào team formation của L4. Hub là controller của L3, chỉ chọn role kế tiếp trong danh sách do code tính. Reviewer quyết định verdict L3 cho patch hiện tại và Task Gate kiểm tra kết quả ở lớp orchestration. Nếu nhóm xếp Hub là vai trò mới thì chỉ chạy được `hub.mode: rules` hoặc tắt `star` cho tới khi L4 được duyệt; chain và chain_review_loop không bị ảnh hưởng.
 - Vì vậy, pilot chứng minh đường thực thi Chain/candidate/evaluator, **chưa chứng minh L3 Adaptive Collaboration đầy đủ theo proposal**. Các nhánh feedback/test gate hiện có không thay thế bằng chứng chọn topology/vòng thích ứng.
-- L1/L2, L4 và Engine chung còn cần hoàn thiện theo [checklist](implementation_checklist.md). Tài liệu định nghĩa này không tự nâng trạng thái nghiệm thu những phần đó hoặc xác nhận nhóm đã duyệt đặc tả L4.
+- L4 đã chạy qua Engine chung và được kiểm thử bằng LLM giả (2026-12-07), chưa chạy với model thật. L1/L2, L4 và Engine chung còn cần nghiệm thu theo [checklist](implementation_checklist.md). Tài liệu định nghĩa này không tự nâng trạng thái nghiệm thu những phần đó hoặc xác nhận nhóm đã duyệt đặc tả L4.
 
 Các định nghĩa nghiên cứu là căn cứ để tiếp tục hiện thực; tên thư mục hoặc nhãn CLI hiện tại không thay thế ranh giới biến cố định/tự do trong Bảng 1 của proposal.

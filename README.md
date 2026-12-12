@@ -2,7 +2,7 @@
 
 TUI local (cài `python -m pip install -e ".[tui]"`):
 - **Trọn vòng đời Macro → RA → Micro (RAAC v1)**: chạy `raac-orch tui --workspace "C:/work/my-project"` (hoặc thêm `--force-level L1|L2|L3 --topology star|chain|chain_review_loop`). Xem thêm [hướng dẫn orchestration](src/raac/orchestration/README.md).
-- **Riêng tầng Micro (MAS)**: chạy `raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter. Chọn được L1 Fixed, L2 Routing, L3 Collaboration (mặc định) và L4 Mock (chỉ xem thử, không gọi model hoặc sửa workspace). Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
+- **Riêng tầng Micro (MAS)**: chạy `raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter. Chọn được L1 Fixed, L2 Routing, L3 Collaboration (mặc định) và L4 Team Formation (Team Lead lập và đổi đội; chưa nghiệm thu với model thật). Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
 
 Khung dự án Python >= 3.11 / LangGraph để xây dựng và so sánh bốn cấp điều phối agent.
 
@@ -46,13 +46,13 @@ Lệnh giữ các pin hiện có khi còn hợp lệ; chỉ thêm `--upgrade` kh
 Các bản lock được resolve cho Python >= 3.11 và có marker theo nền tảng;
 kiểm chứng cài đặt hiện tại dùng Windows/Python 3.11.
 
-CLI local, sandbox và benchmark L1–L3 đã có; L4 orchestration và nghiệm thu toàn bộ thực nghiệm chưa hoàn tất.
+CLI local, sandbox và benchmark L1–L3 đã có; L4 chạy được ở CLI local, TUI và web, chưa nghiệm thu với model thật.
 
 ## Cấu trúc codebase
 
 Cây rút gọn theo mã hiện tại; bỏ các file `__init__.py`, cache và artifact build.
 **Bốn layer harness** bao quanh từng agent, còn **L1–L4** là các mức điều phối
-giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
+giữa agent.
 
 ```text
 ./
@@ -123,7 +123,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   │   │   └── cost_control.py       # token budget và deadline
 │   │   └── layer4_connectors/        # interface connector (base, mcp_client); A2A còn stub
 │   ├── collaboration/
-│   │   ├── engine.py                 # Engine dùng chung; L1/L2 local đi qua đây
+│   │   ├── engine.py                 # Engine dùng chung; L1/L2/L4 local đi qua đây
 │   │   ├── graph_builder.py          # dựng LangGraph từ hợp đồng level
 │   │   ├── state.py                  # state điều phối, tách lifecycle từng agent
 │   │   ├── topologies.py             # khai báo chain, chain_review_loop, star
@@ -132,7 +132,8 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 │   │       ├── l1_fixed.py           # luồng role cố định
 │   │       ├── l2_routing.py         # Router chọn role và ghi lý do bỏ qua
 │   │       ├── l3_collaboration/     # coordinator, Hub, graph, handoff, limits
-│   │       └── l4_team_formation.py  # stub; chưa có orchestration L4 thật
+│   │       ├── l4_team_policy.py     # cấu hình và kiểm tra quyết định lập đội
+│   │       └── l4_team_formation.py  # Team Lead lập và đổi đội, graph, kết quả
 │   ├── common/                       # hợp đồng output, lỗi, provenance, trace
 │   │   ├── tracing.py                # JSONL và subscriber sau redaction
 │   │   ├── trace_viewer.py           # viewer terminal
@@ -184,12 +185,12 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 ├── data/                             # dataset, evaluator, cache repo; phần lớn gitignored
 ├── results/                          # artifact benchmark/báo cáo; phần lớn gitignored
 ├── docs/
-│   ├── tui.md                        # thao tác TUI, streaming, approval và level mock
+│   ├── tui.md                        # thao tác TUI, streaming, approval và chọn level
 │   ├── idea.md                       # tổng quan ý tưởng hệ thống MAS mục tiêu
 │   ├── architecture.md               # thiết kế harness và collaboration
 │   ├── two_tier_architecture_and_proposal_eval.md  # kiến trúc 2 tầng Macro/Micro và đối chiếu proposal
 │   ├── level_definitions.md
-│   ├── l4_spec.md                    # bản nháp đặc tả L4, không phải bằng chứng hiện thực
+│   ├── l4_spec.md                    # bản nháp cũ; trỏ tới bản thiết kế L4 hiện hành
 │   ├── pre_executor_clarifier_ba_plan.md
 │   ├── pre_executor_sa_pm_plan.md
 │   └── implementation_checklist.md   # tiến độ, bằng chứng và giới hạn nghiệm thu
@@ -204,7 +205,7 @@ giữa agent. L4 hiện chỉ có stub và lựa chọn mock trong TUI.
 Local TUI/API dùng workspace thật và lưu artifact ngoài workspace tại
 `%LOCALAPPDATA%/RAAC/results/` (fallback `~/.local/share/RAAC/results/`).
 Benchmark/sandbox dùng các đường dẫn trong config, thường là `data/` và `results/`.
-TUI mặc định L3; L1/L2 dùng Engine, L4 mock không tạo client hay executor.
+TUI mặc định L3; L1, L2 và L4 dùng Engine chung.
 Streaming mặc định chỉ bật trong TUI; CLI/benchmark giữ chế độ non-streaming.
 
 Xem [kiến trúc](docs/architecture.md) về trách nhiệm từng layer và luồng dữ liệu;

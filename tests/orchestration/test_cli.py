@@ -70,3 +70,9 @@ def test_cli_tui_saves_prompt_and_delegates(tmp_path: Path):
     assert code == 0
     assert Artifacts(tmp_path).request() == "Build inventory API"
     assert seen["force_level"] == "L2"
+
+
+def test_cli_accepts_l4_for_run_and_tui(tmp_path: Path):
+    for command in ("run", "tui"):
+        args = cli.build_parser().parse_args([command, "--workspace", str(tmp_path), "--force-level", "L4"])
+        assert args.force_level == "L4"

@@ -33,6 +33,9 @@ def test_four_axis_collab_and_topology_diagrams():
     assert "Hub" in star and "* Coder" in star
     l1 = render_topology_diagram("L1", None, active_role="Planner")
     assert "* Planner" in l1 and "Reviewer" in l1 and "Architect" not in l1
+    assert "L4 · TEAM FORMATION" in render_collab_divider({"level": "L4", "topology": None})
+    l4 = render_topology_diagram("L4", None, active_role="Specialist Reviewer")
+    assert "Team Lead" in l4 and "* Specialist Reviewer" in l4 and "* Reviewer" not in l4
 
 
 def test_telemetry_tracks_agents_tools_permissions_and_ttft():

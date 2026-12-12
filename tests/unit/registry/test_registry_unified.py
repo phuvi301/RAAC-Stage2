@@ -75,7 +75,8 @@ def test_extended_role_can_be_loaded_without_claiming_execution(copied_registry)
     (copied_registry / "roles/extended/performance_reviewer.yaml").write_text(yaml.safe_dump(data))
     (copied_registry / "prompts/performance.md").write_text("Review performance.")
     registry = load_registry(copied_registry)
-    assert [role.id for role in registry.roles_in_group(RoleGroup.EXTENDED)] == ["performance_reviewer"]
+    assert [role.id for role in registry.roles_in_group(RoleGroup.EXTENDED)] == [
+        "advisor", "performance_reviewer", "specialist_reviewer", "team_lead"]
     assert registry.get("Performance Reviewer").system_prompt == "Review performance."
     assert len(registry.roles_in_group(RoleGroup.CORE)) == 8  # five required + Hub + Router + Security Reviewer
 
@@ -93,9 +94,9 @@ def test_real_registry_v026_snapshot_and_tool_allowlists():
     from raac.registry import OutputFormat, REQUIRED_CORE_ROLES
 
     registry = load_registry(ROOT / "registry")
-    assert registry.version == "0.27.11"
+    assert registry.version == "0.28.0"
     snapshot = registry.snapshot()
-    assert snapshot["version"] == "0.27.11"
+    assert snapshot["version"] == "0.28.0"
     expected_caps = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     expected_counts = {"analyst": 3, "planner": 3, "coder": 8, "tester": 8, "reviewer": 3}
     for role_id in REQUIRED_CORE_ROLES:

@@ -9,8 +9,9 @@ max_tokens: 100000
 timeout_seconds: 400.0
 max_retries: 2
 backoff_seconds: 0.5
-# Upstream outage banner from 9router (InvalidStream / upstream_temporarily_unavailable): retry 4 times,
-# 30 s apart (outages usually last minutes; failed attempts are not billed).
+# Upstream outage banner from 9router (InvalidStream / upstream_temporarily_unavailable) or a connection
+# dropped mid-reply (ReadError; its tokens are unknown, so the run's usage is marked incomplete): retry 4 times,
+# 30 s apart (outages usually last minutes; failed banner attempts are not billed).
 invalid_stream_max_retries: 4
 invalid_stream_retry_delay_seconds: 30
 # Model tiers:

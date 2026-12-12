@@ -130,6 +130,15 @@ class Registry(_Strict):
         prompt = self.prompts[spec.id]
         return LoadedRole(spec, prompt, hashlib.sha256(prompt.encode("utf-8")).hexdigest())
 
+    def specialize(self, role_id: str, member_id: str, section: str) -> Registry:
+        """In-memory copy whose only change is one role's prompt; tools, output and limits stay the template's."""
+        spec = self.get_role(role_id)
+        return self.model_copy(update={
+            "roles": {**self.roles, role_id: spec.model_copy(
+                update={"prompt_version": f"{spec.prompt_version}+{member_id}"})},
+            "prompts": {**self.prompts, role_id: f"{self.prompts[role_id]}\n\n{section}"},
+        })
+
     def roles_in_group(self, group: RoleGroup):
         return [role for role in self.roles.values() if role.group == group]
 

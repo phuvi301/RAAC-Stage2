@@ -173,6 +173,7 @@ def test_tasks_detail_and_mas_run(server, tmp_path):
     assert rows["T1"]["micro"]["status"] == "passed" and rows["T1"]["micro"]["level"] == "L2"
     assert client.get("/api/task", params={"id": "T1"}).json()["requirement_sent"]
     assert client.get("/api/overview").json()["micro_usage"]["prompt_tokens"] == 50
+    assert "L4" in client.get("/api/tasks").json()["levels"]
     client.post("/api/micro/run", json={"task": "T3", "level": "L1", "gate": False})
     assert "T3 phụ thuộc T2" in wait_job(client)["error"]
 
@@ -366,6 +367,9 @@ def test_models_api_persists_per_component_overrides_and_forwards_to_macro_ra_an
     assert initial["custom_count"] == 0 and initial["overrides"] == {}
     avail = client.get("/api/models/available").json()
     assert avail["error"] is None and avail["models"] == ["cc/claude-opus-5-5", "ds/deepseek-v4-pro"]
+
+    micro = next(group for group in initial["groups"] if group["id"] == "micro")
+    assert {"team_lead", "advisor", "specialist_reviewer", "security_reviewer"} <= {i["id"] for i in micro["items"]}
 
     # 2. Validate bad key
     assert client.post("/api/models", json={"overrides": {"unknown_role": "x"}}).status_code == 400

@@ -1,0 +1,13 @@
+id: advisor
+role: Advisor
+group: extended
+prompt: prompts/advisor.md
+prompt_version: advisor-v1
+tools:
+  - list_files
+  - read_file
+  - search_repo
+model:
+  ref: default
+cost_weight: 1.0  # TODO: calibrate cost weight (default 1.0 until pilot data exists)
+max_llm_calls: 6

@@ -34,8 +34,9 @@ class UsageTracker:
 
     def restore_run(self, run_id: str, entries: list[dict]) -> None:
         restored = {}
-        counts = {"prompt_tokens", "completion_tokens", "calls", "cached_tokens", "cache_reports"}
+        counts = {"prompt_tokens", "completion_tokens", "calls", "cached_tokens", "cache_reports", "dropped_calls"}
         for entry in entries:
+            entry = {"dropped_calls": 0, **entry}  # Checkpoints from before this counter.
             if (set(entry) != counts | {"agent_id", "level", "usage_complete"}
                     or any(type(entry[key]) is not int or entry[key] < 0 for key in counts)
                     or type(entry["usage_complete"]) is not bool
@@ -53,11 +54,19 @@ class UsageTracker:
     def __init__(self):
         self._totals = defaultdict(lambda: {"prompt_tokens": 0, "completion_tokens": 0,
                                            "calls": 0, "usage_complete": True,
-                                           "cached_tokens": 0, "cache_reports": 0})
+                                           "cached_tokens": 0, "cache_reports": 0,
+                                           "dropped_calls": 0})
 
     def record_attempt(self, context):
         key = (context["run_id"], context["agent_id"], context["level"])
         self._totals[key]["calls"] += 1
+
+    def record_dropped(self, context):
+        """A retried call whose connection broke: its tokens are unknown, but the run may go on."""
+        self._totals[(context["run_id"], context["agent_id"], context["level"])]["dropped_calls"] += 1
+
+    def can_continue(self, run_id: str) -> bool:
+        return all(total["usage_complete"] for (run, _, _), total in self._totals.items() if run == run_id)
 
     def add(self, context, usage: dict | None, *, count_call=True):
         key = (context["run_id"], context["agent_id"], context["level"])
@@ -88,7 +97,7 @@ class UsageTracker:
                 continue
             for key in ("prompt_tokens", "completion_tokens", "calls"):
                 result[key] += total[key]
-            result["usage_complete"] &= total["usage_complete"]
+            result["usage_complete"] &= total["usage_complete"] and not total["dropped_calls"]
             cached += total["cached_tokens"]
             cache_reports += total["cache_reports"]
         result["total_tokens"] = result["prompt_tokens"] + result["completion_tokens"]

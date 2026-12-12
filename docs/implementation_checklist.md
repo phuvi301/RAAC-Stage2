@@ -14,7 +14,7 @@ Cách dùng file này
 - Chữ trong ngoặc cuối dòng là người phụ trách, Vũ, Vinh hoặc Tuấn, đổi lại nếu hoán đổi việc.
 - Ghi ngày cập nhật cuối mỗi khi sửa file, và ghi vấn đề phát sinh vào mục nhật ký cuối file.
 
-Cập nhật gần nhất ngày 2026-12-09
+Cập nhật gần nhất ngày 2026-12-07
 
 ---
 
@@ -514,11 +514,11 @@ Ghi chú tuần 9
 
 ### Đặc tả L4 (`docs/l4_spec.md`)
 
-- [~] Liệt kê danh sách role mở rộng dưới dạng template trong `registry/roles/extended/` — 2026-11-25: đã liệt kê trong docs/l4_spec.md mục 3 (bản nháp); chưa tạo file template YAML, chờ nhóm review.
+- [~] Liệt kê danh sách role mở rộng dưới dạng template trong `registry/roles/extended/` — 2026-12-07: đã có `team_lead`, `advisor`, `specialist_reviewer` (YAML + prompt, registry 0.28.0), thay danh sách trong docs/l4_spec.md mục 3; chờ nhóm review.
 - [~] Định nghĩa điều kiện kích hoạt thêm role — l4_spec.md mục 4 (ngưỡng là giả thuyết khởi điểm), chờ review.
 - [~] Mô tả ba thao tác thêm, bớt và thay role — l4_spec.md mục 5, chờ review.
 - [~] Đặt giới hạn số agent và số lần thay đổi — l4_spec.md mục 6 (giá trị đề xuất), chờ review.
-- [~] Viết JSON schema cho quyết định về đội — l4_spec.md mục 9; chưa có model pydantic/test, chờ review.
+- [~] Viết JSON schema cho quyết định về đội — 2026-12-07: `TeamLeadOutput` trong `src/raac/common/agent_contracts.py`, test `tests/unit/collaboration/test_l4_contracts.py`; chờ nhóm review.
 - [~] Thêm ít nhất hai kịch bản ví dụ, chẳng hạn task phát hiện vấn đề bảo mật giữa chừng — l4_spec.md mục 11 (kịch bản A bảo mật giữa chừng, B xung đột ngữ nghĩa), chờ review.
 - [ ] Cả nhóm review và duyệt đặc tả trước khi sang tuần 9
 
@@ -549,16 +549,23 @@ Ghi chú tuần 8
 
 ### Team Manager (`levels/l4_team_formation.py`)
 
-- [ ] Viết node Team Manager đề xuất đội ban đầu từ pool role
-- [ ] Sau mỗi vòng, đọc tín hiệu như test fail, ghi chú của reviewer và bất đồng để cập nhật đội
-- [ ] Engine tạo agent từ template trong registry
-- [ ] Kiểm tra quyết định của LLM trước khi áp dụng, quyết định không hợp lệ thì bỏ qua và ghi log
-- [ ] Đặt ràng buộc chi phí gồm số agent tối đa và số vòng tối đa
-- [ ] Log thành phần đội ở từng vòng
+- [x] Viết node Team Manager đề xuất đội ban đầu từ pool role
+  - 2026-12-07 | Node `team_lead` trong `levels/l4_team_formation.py`, chọn từ vai trò có sẵn và ba khuôn. `tests/unit/collaboration/test_l4_team_formation.py` (22 test, LLM giả) qua. Tên role là Team Lead, không dùng `team_manager` | Agent hỗ trợ Vũ
+- [x] Sau mỗi vòng, đọc tín hiệu như test fail, ghi chú của reviewer và bất đồng để cập nhật đội
+  - 2026-12-07 | Team Lead nhận báo cáo test, lỗi chặn còn mở và vướng mắc của Coder qua `last_round`; test thay Coder, thêm người rà soát sau vòng lỗi trong `tests/unit/collaboration/test_l4_team_formation.py` qua | Agent hỗ trợ Vũ
+- [x] Engine tạo agent từ template trong registry
+  - 2026-12-07 | `Registry.specialize` và `Engine.invoke_agent(registry=, work_id=)`; `tests/unit/collaboration/test_l4_engine.py` (7 test qua AgentRunner thật với HTTP giả) qua | Agent hỗ trợ Vũ
+- [x] Kiểm tra quyết định của LLM trước khi áp dụng, quyết định không hợp lệ thì bỏ qua và ghi log
+  - 2026-12-07 | `levels/l4_team_policy.py` và schema; quyết định sai ghi `team_decision_rejected` rồi dùng đội mặc định hoặc giữ đội. `tests/unit/collaboration/test_l4_policy.py` (19 test) qua | Agent hỗ trợ Vũ
+- [x] Đặt ràng buộc chi phí gồm số agent tối đa và số vòng tối đa
+  - 2026-12-07 | `configs/levels/l4_team_formation.yaml`: tối đa 3 vòng, 3 vai trò mới; run dài nhất 31 bước, dưới giới hạn 40 của Engine (có test) | Agent hỗ trợ Vũ
+- [x] Log thành phần đội ở từng vòng
+  - 2026-12-07 | Sự kiện `team_formed`, `team_changed`, `round_planned`; `team_history` và `created_roles` trong result.json; hiển thị ở trình xem log web. TUI và log terminal chưa hiện các sự kiện này | Agent hỗ trợ Vũ
 
 ### Kiểm thử
 
-- [ ] Viết unit test cho logic thêm, bớt và thay role bằng LLM giả
+- [x] Viết unit test cho logic thêm, bớt và thay role bằng LLM giả
+  - 2026-12-07 | Bốn file `tests/unit/collaboration/test_l4_*.py`; chạy `python -m pytest tests/unit/collaboration/test_l4_*.py -q` | Agent hỗ trợ Vũ
 - [ ] Chạy L4 trên 3 task thật và so sánh log với L3
 - [ ] Sửa các lỗi của L3 phát sinh khi tích hợp vào harness
 
@@ -595,6 +602,7 @@ Ghi chú tuần 9
 
 # Nhật ký vấn đề và quyết định
 
+- 2026-12-10 | Kết nối tới model đứt giữa chừng (`ReadError`, `RemoteProtocolError`) làm cả run dừng với `usage_unavailable` (gặp ở L2 và L4). Theo yêu cầu của người dùng, lỗi này nay được thử lại như luồng hỏng (`invalid_stream_max_retries`/`_delay_seconds` trong `configs/llm.yaml`); run chạy tiếp và `usage_complete` vẫn là false. Timeout và lỗi không kết nối được giữ hành vi cũ. Sửa `src/raac/llm/{base,usage}.py`, `layer1_lifecycle/agent.py`. | Agent hỗ trợ Vũ | Test mới trong `tests/mas/unit/test_token_streaming.py` lỗi trước, qua sau; toàn bộ pytest so theo tên với `HEAD` e011652 (trước khi rebase lên `main` 593f5d8) không có lỗi mới. Chưa thử với lần đứt kết nối thật.
 - 2026-12-11 | Theo yêu cầu người dùng, gỡ nốt mọi cơ chế nén/cắt context để thiết kế lại từ đầu (bản đề xuất `docs/context_compaction_design.md`, chưa hiện thực): (1) xóa `layer2_core/context_manager.py` (`RoleContextPolicy`, `prepare_messages`, `compact_test_messages`/`compact_command_messages`) và `layer2_core/command_output.py`; `AgentRunner._reason` gửi nguyên `state["messages"]` (bản sao nông để nối `[Harness note]`), bỏ sự kiện `context_compacted`, tham số `context_policy`, `context` trong identity checkpoint và `policy` trong `context_metrics` (giữ `before`/`after`); `Agent.layer2` trả `{}`; (2) bỏ mục `context:` (`enabled`, `max_tool_output_chars`) khỏi `configs/harness.yaml`, `harness-no-budget.yaml` và mọi loader (`mas_cli`, `pre_executor/runtime`, `benchmark/*`, `scripts/rerun_role.py`, `HarnessConfig` nay từ chối khóa `context`); (3) bỏ công tắc theo lần chạy `context_compaction`/`context_enabled` ở `orchestration/runner.py`, `mas_cli.run_local`, WebUI (`server.py`, ô "Cắt bớt context", badge/cột nén trong `app.js`, `compaction_enabled`/`saved_chars` trong `mas_live.py`); viewer coi `context_compacted` trong log cũ là sự kiện chung; (4) xóa `common/report_context.py`: báo cáo test/môi trường bàn giao nguyên vẹn ở `handoff.py`, L1, L2 (deepcopy chống alias), `previous_test_summary` không còn cắt chuỗi; (5) xóa bộ thử nghiệm token_reduction (`configs/experiments/token_reduction/`, `scripts/analyze_context.py`, `docs/token_reduction.md`, test riêng); (6) theo mở rộng phạm vi, xóa tool `read_tool_result` (`ReadToolResult`, kho `_observations`, `ObservationLookupError`, mục `registry/tools.yaml`, gợi ý trong `prompt_hydrator.py`); `observation_ref` vẫn sinh làm mã tương quan, snapshot tool runtime vẫn `version` 1 và bỏ qua khóa `observations` của checkpoint cũ. Giữ `context_metrics`, giới hạn nguồn `execution.max_output_bytes`/tail `summary` của `local_test_runner`, Coder session continuation. Không đổi prompt; `registry/tools.yaml` bỏ mục `read_tool_result` nên nâng Registry `0.27.6` → `0.27.7`. Cùng ngày bỏ khoá `task_artifact` trùng trong request gửi role (`prepare_role_request` chỉ giữ `artifacts.task`; đo trước đó bản trùng chiếm khoảng 18% token prompt). Đổi hash `configs/harness.yaml` và identity lifecycle: checkpoint cũ báo `resume_identity_or_config_mismatch`, workspace orchestration cũ có thể cần `reset`. | Agent hỗ trợ Tuấn | pytest `tests/mas tests/unit tests/orchestration tests/webui tests/ra tests/integration`: 1296 passed, 47 skipped, 40 failed + 11 subtest failed + 1 error đều có trong danh sách lỗi có sẵn chụp trước khi sửa (không có lỗi mới; 3 lỗi có sẵn biến mất do test compaction/read_tool_result đã gỡ); `tests/pre_executor` 203 passed; Node `tests/mas/web` 19/21 (2 lỗi có sẵn). Test mới: model nhận nguyên output `run_command`, không còn `context_compacted`/`policy`, `read_tool_result` không khai báo được. Chưa chạy model thật; không commit/push.
 - 2026-12-11 | Bỏ trường trùng trong view handoff gửi role khi có `artifacts.task` (`prepare_role_request` → `_drop_task_duplicates`, chỉ sửa bản sao; state LangGraph giữ nguyên): (1) `acceptance_criteria` cấp trên cùng (bản text phẳng của `artifacts.task.acceptance_criteria`, khoảng 1,8–2,1k ký tự mỗi role), giữ lại khi task không có AC; (2) `artifacts.task.target_paths` khi đúng bằng `existing_target_files` + `missing_target_paths`, giữ lại khi có target thư mục/glob hoặc danh sách file bị cắt để không mất phạm vi. Prompt Analyst/Planner/Coder/Tester đổi cách gọi sang "target paths của task" (chain-v13/v12/v21/v18), Registry `0.27.7` → `0.27.8`. | Agent hỗ trợ Tuấn | Test mới `test_task_view_drops_flattened_acs_and_derivable_target_paths_without_touching_state`; pytest bộ chính 1296 passed, 41 failed + 1 error đều có trong danh sách lỗi có sẵn (trừ `test_tui.py::test_history_during_run_keeps_approvals_and_panel_scroll` lỗi chập chờn, chạy riêng 3/3 passed; không sửa TUI); `tests/pre_executor` 203 passed. Chưa chạy model thật.
 - 2026-12-11 | Handoff shaping T1 (ghi ra file, theo `docs/context_compaction_design.md` mục T1): `global_contract` cả 8 mục chỉ còn trong `.raac/context/<task>/global_contract.json`, message mang `context_files.global_contract` (path/sha256/lines + `sections.<mục>` có `lines`, `count`, `index` ID như `CON-1`, `DM-3 User`); `repository_files` ra `.raac/context/<run>/<work>/<role>/repository_files.txt` thành tham chiếu; `spec`/`plan`/report giữ inline; bỏ danh sách file bắt buộc, không có harness chặn hay nhắc. Hướng dẫn trong system message (chỉ khi có `context_files`): chỉ đọc section cần, đọc trước khi dựa vào (runtime_contract trước khi chọn lệnh, data_models trước khi đụng entity/schema, files trước khi tạo file dự kiến, constraints/security trước khi quyết định/review), không đoán. Chỉ cho analyst/planner/coder/tester/reviewer/security_reviewer chế độ local có `read_file` (`CONTEXT_FILE_ROLES`). Phát lại log 150 run: msg[1] tổng 42,3k→21,4k (giảm 49%; coder 51%, tester 51%, analyst 72%, reviewer 31%, planner 65%), cỡ section nếu đọc: files 7,5k, data_models 3,0k, các mục khác 0,6–1,8k. Không sửa `registry/prompts`, giữ Registry `0.27.8`. | Agent hỗ trợ Tuấn | `tests/mas/unit/test_context_files.py` (4 test), `test_whole_contract_goes_to_a_context_file_with_a_section_index`, `test_roles_read_the_contract_file_but_never_edit_or_list_it`; test cũ đọc `repository_files` từ file (`test_demo_local`, `test_workspace_runtime`). Chưa chạy model thật.
@@ -609,6 +617,8 @@ Ghi chú tuần 9
 
 - 2026-12-09 | Theo yêu cầu người dùng, gỡ các cơ chế nén context đang tắt hoặc đo là vô ích để thiết kế lại từ đầu: masking theo ngưỡng (`mask_old_observations`, các trường `trigger_chars`/`recent_tool_turns`/`max_old_tool_output_chars`/`max_file_context_chars`/`max_checkpoint_tokens`), lọc stdout (`filter_messages`/`filter_observation`, `command_output_filter`), `concise_output`, dedup read_file (`find_active_read_in_messages`), nén task/schema/tool (`compact_request`/`compact_schema`/`compact_tools`, tham số `compact=`), short-term memory Coder (`layer2_core/memory/`, `working_memory.py`, `memory_viewer.py`, `memory.mjs`, panel/API/`--memory`, sự kiện memory_*, memory trong checkpoint), `previous_attempt` cùng transcript `results/<run>/memory/` và mục `memory:` trong mọi harness YAML. Giữ `compact_test_messages`/`compact_command_messages`, `context_metrics`, sự kiện `context_compacted`, Coder session continuation. `context.enabled` hiện không đổi bản gửi model nên bốn harness token_reduction chạy như nhau. RA prompt bỏ nhắc previous_attempt: `ra-v7`, Registry `0.27.6`. Đổi hash `configs/harness.yaml` nên workspace orchestration cũ có thể cần `reset`. | Agent hỗ trợ Tuấn | pytest `tests/mas tests/unit tests/orchestration tests/webui tests/ra tests/integration`: 1311 passed, 51 skipped, không có lỗi mới so với danh sách lỗi có sẵn (1 guard footprint tool 3800→4400 ký tự trong `test_l1_fixed.py` đã chỉnh vì tool schema không còn nén, 4167 ký tự); `tests/pre_executor` 203 passed; Node `tests/mas/web` 19/21 (2 lỗi có sẵn ở HEAD). Chưa chạy model thật; không commit/push.
 
+- 2026-12-07 | Hiện thực L4 theo yêu cầu của người dùng: Team Lead lập và đổi đội trước mỗi vòng, ba khuôn vai trò mới, chạy qua Engine chung; thay nhánh L4 mock ở CLI/TUI và mở L4 (chỉ ép tay) cho orchestration, web, trình xem log. Không đổi hành vi L1–L3. | Agent hỗ trợ Vũ | Chỉ kiểm chứng bằng LLM giả. Cả nhóm chưa duyệt đặc tả L4; chưa chạy 3 task thật và chưa so sánh với L3, các mục đó giữ `[ ]`. Toàn bộ pytest so theo tên với `HEAD` 4a0ed1f trong cùng điều kiện: không có test nào mới lỗi (1599 qua; các lỗi còn lại đã có sẵn, riêng test prompt/tool trong `test_demo_support.py` vốn lỗi cho mọi role nên thêm 6 subtest cho 3 role mới). 70 test riêng của L4 qua; test JS 27 qua, 2 lỗi sẵn.
+- 2026-12-07 | Viết lại bản thiết kế L4 theo `Proposal_DACN.pdf`: Team Lead lập đội và đổi đội sau mỗi vòng; vai trò mới được tạo từ ba khuôn (Advisor, Specialist Reviewer, Coder chuyên môn); code kiểm tra mọi quyết định. Người dùng chốt giữ định nghĩa L4 của Proposal và cách tạo vai trò theo khuôn. | Agent hỗ trợ Vũ | Bản nháp tại `docs/superpowers/specs/2026-12-07-l4-team-formation-design.md`, dự kiến thay `docs/l4_spec.md`. Chờ cả nhóm review; các mục đặc tả L4 giữ `[~]`/`[ ]`. Phần code xem dòng trên.
 - 2026-12-09 | Sửa HTTP 422 của Requirement Analyzer khi override tên model 9Router nhưng request vẫn đi NaceAI. | Agent hỗ trợ Tuấn | Đã kiểm tra route mặc định, override SystemOne và override 9Router. Bộ hồi quy RA/Pre-executor đạt 216 ca.
 
 - 2026-12-08 | Theo yêu cầu Tuấn, cho chọn chế độ phản hồi model khi chạy MAS trong RAAC Studio để khoanh vùng lỗi InvalidStream qua 9Router. Mặc định tắt streaming. | Agent hỗ trợ Tuấn | Đã triển khai trong `src/raac/webui/`. Kiểm thử web đạt 30/30. Chưa xác minh bằng lượt MAS gọi model thật.
