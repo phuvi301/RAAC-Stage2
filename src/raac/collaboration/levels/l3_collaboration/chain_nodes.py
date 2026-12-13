@@ -38,7 +38,7 @@ from .chain_state import (
     parse_role_output,
     role_output_model,
 )
-from .hub_policy import hub_options, hub_summary
+from .hub_policy import hub_options, hub_summary, needs_hub_model
 
 
 class AgentRunner(Protocol):
@@ -297,9 +297,12 @@ class ChainNodes:
         except (ValueError, TypeError, KeyError):
             return self._abort(state, "coder", "invalid_output", events=events)
         patch_hash = compute_patch_hash(code_output["patch"], state["work"]["baseline_ref"])
-        unchanged = feedback is not None and state["patch"] is not None and code_output["patch"] == state["patch"]
+        unchanged = (
+            (feedback is not None or state.get("topology_id") == "star")
+            and state["patch"] is not None and code_output["patch"] == state["patch"]
+        )
         if unchanged:
-            # Vòng sửa không đổi gì code: test lại chỉ ra đúng kết quả cũ. Giữ báo cáo cũ, để Limit chuyển Reviewer.
+            # Preserve valid reports. Star can also stall before the first test of a patch.
             return {
                 "coder_evidence": code_output["execution_evidence"], "coder_summary": code_output["summary"],
                 "coder_report": coder_report, "round_number": state["round_number"] + 1,
@@ -363,6 +366,8 @@ class ChainNodes:
             "test_report": output, "rounds_completed": state["round_number"],
             "next_node": self._next(state, "check"), "events": events, "hub_note": "",
         }
+        if state.get("topology_id") == "star" and state.get("test_report") is not None:
+            update["previous_test_report"] = state["test_report"]
         if state.get("review_report") is not None:
             # The earlier review judged the earlier test report. Keep it as feedback, but the new
             # results need a fresh verdict, so the run is not finished on (or stuck behind) the old one.
@@ -380,7 +385,7 @@ class ChainNodes:
         choice, source, reason, note, events = default, "rules", "rule-based default", "", []
         if default != "finish" and used >= limits["max_dispatches"]:
             choice, source, reason = "finish", "forced", "max_dispatches reached"
-        elif state.get("hub_mode") == "llm" and len(options) > 1:
+        elif len(options) > 1 and needs_hub_model(state, passed):
             output, failure, events = await self._call(
                 state, "hub", "Hub",
                 {"from": "Framework", "content": "Choose the next role"},
@@ -401,6 +406,8 @@ class ChainNodes:
         decided = [*events, self._event(state, "hub", "hub_decision", **decision)]
         if choice == "finish":
             stop = state["stop_reason"]
+            if state.get("coder_stalled") and not stop:
+                stop = "coder_no_progress"
             if state.get("verdict") != "PASS" and source == "forced":
                 stop = "max_dispatches_reached"
             return {"next_node": "result", "stop_reason": stop, "events": decided}

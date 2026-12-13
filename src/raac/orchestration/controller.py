@@ -9,7 +9,7 @@ from .config import ControllerRules
 
 VALID_LEVELS = frozenset({"L1", "L2", "L3", "L4"})  # L4 chỉ chạy khi ép tay (force_level)
 VALID_TOPOLOGIES = frozenset({"chain", "chain_review_loop", "star"})
-VALID_HUB_MODES = frozenset({"rules", "llm"})
+VALID_HUB_MODES = frozenset({"rules", "llm", "hybrid"})
 
 
 class LevelDecision(BaseModel):
@@ -17,7 +17,7 @@ class LevelDecision(BaseModel):
 
     level: Literal["L1", "L2", "L3", "L4"]
     topology: Literal["chain", "chain_review_loop", "star"] | None = None
-    hub_mode: Literal["rules", "llm"] | None = None
+    hub_mode: Literal["rules", "llm", "hybrid"] | None = None
     profile: list[int]
     profile_max: int
     profile_sum: int

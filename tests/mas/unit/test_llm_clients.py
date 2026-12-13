@@ -519,6 +519,20 @@ async def test_naceai_bridges_hub_router_ra_and_keeps_9router_reasoning_unblocke
     assert snap["total_tokens"] == 15  # 10 + 5 from reasoning call
 
 
+def test_naceai_preserves_progress_when_stall_blocks_coder_and_tester():
+    from raac.llm.naceai import build_systemone_request
+
+    summary = {"progress": {"plan_ready": True, "patch_ready": True, "coder_stalled": True}}
+    envelope = {"artifacts": {"allowed": ["planner", "reviewer"], "summary": summary}}
+    body, _, _ = build_systemone_request(
+        {"model": "mock", "messages": [{"role": "user", "content": json.dumps(envelope)}]},
+        {"agent_id": "hub"},
+    )
+    assert body["state"]["workflow_progress"]["plan_ready"]
+    assert body["state"]["workflow_progress"]["patch_ready"]
+    assert body["state"]["artifacts"]["summary"] == summary
+
+
 def test_naceai_router_derives_roles_dynamically_from_schema():
     from raac.llm.naceai import answers_to_completion_payload, build_systemone_request
 

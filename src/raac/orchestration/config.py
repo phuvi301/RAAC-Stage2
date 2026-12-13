@@ -18,7 +18,7 @@ class ControllerRules(BaseModel):
     l3_min_max_axis: int = Field(default=4, ge=1, le=5)
     l3_min_sum: int = Field(default=12, ge=4, le=20)
     l3_topology: Literal["chain", "chain_review_loop", "star"] = "star"
-    l3_hub_mode: Literal["rules", "llm"] = "llm"
+    l3_hub_mode: Literal["rules", "llm", "hybrid"] = "llm"
 
     @model_validator(mode="after")
     def _validate_thresholds(self):

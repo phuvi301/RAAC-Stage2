@@ -166,10 +166,11 @@ def build_systemone_request(payload: dict[str, Any], context: dict[str, Any]) ->
         allowed = [str(opt) for opt in (artifacts.get("allowed") or ["analyst", "planner", "coder", "tester", "reviewer", "finish"])]
         summary = artifacts.get("summary") if isinstance(artifacts.get("summary"), dict) else {}
         hub_state = dict(state) if isinstance(state, dict) else {"raw": state}
+        progress = summary.get("progress") if isinstance(summary.get("progress"), dict) else {}
         hub_state["workflow_progress"] = {
             "spec_ready": "planner" in allowed,
-            "plan_ready": "coder" in allowed or "tester" in allowed,
-            "patch_ready": "tester" in allowed,
+            "plan_ready": progress.get("plan_ready", "coder" in allowed or "tester" in allowed),
+            "patch_ready": progress.get("patch_ready", "tester" in allowed),
             "tests_ready": summary.get("tests") is not None,
             "review_ready": summary.get("review") is not None,
         }

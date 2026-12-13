@@ -113,10 +113,12 @@ class StarCoordinatorTests(unittest.TestCase):
 
     def test_star_decision_carries_hub_settings(self):
         decision = coordinate_chain(self.config)
-        self.assertEqual((decision.topology, decision.topology_version), ("star", "4"))
+        self.assertEqual((decision.topology, decision.topology_version), ("star", "5"))
         self.assertEqual((decision.hub_mode, decision.max_dispatches, decision.max_review_rounds), ("llm", 12, 2))
 
     def test_arguments_override_the_hub_configuration(self):
+        hybrid = coordinate_chain(self.config, hub_mode="hybrid")
+        self.assertEqual(hybrid.hub_mode, "hybrid")
         decision = coordinate_chain(self.config, hub_mode="rules", max_dispatches=6)
         self.assertEqual((decision.hub_mode, decision.max_dispatches), ("rules", 6))
         self.assertEqual(self.config["hub"], {"mode": "llm", "max_dispatches": 12})

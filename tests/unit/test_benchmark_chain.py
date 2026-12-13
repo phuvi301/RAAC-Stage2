@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "rules", "llm", "hybrid"])
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_chain_adapter_preserves_usage_and_writes_partial_on_cancel(tmp_path, monkeypatch, cancel):
+async def test_chain_adapter_preserves_usage_and_writes_partial_on_cancel(tmp_path, monkeypatch, cancel, mode):
     import raac.benchmark.chain_runner as module
 
     registry = load_registry(ROOT / "registry")
@@ -28,6 +29,8 @@ async def test_chain_adapter_preserves_usage_and_writes_partial_on_cancel(tmp_pa
 
     class Graph:
         async def ainvoke(self, state, options):
+            if mode:
+                assert state["topology_id"] == "star" and state["hub_mode"] == mode
             if cancel:
                 client.usage.record_attempt({"run_id": "benchmark-fixture", "agent_id": "coder", "level": "L3"})
                 client.usage.add({"run_id": "benchmark-fixture", "agent_id": "coder", "level": "L3"}, None, count_call=False)
@@ -48,6 +51,9 @@ async def test_chain_adapter_preserves_usage_and_writes_partial_on_cancel(tmp_pa
               "llm_config": config, "harness": yaml.safe_load((ROOT / "configs/harness.yaml").read_text()),
               "level_config": yaml.safe_load((ROOT / "configs/levels/l3_collaboration.yaml").read_text()),
               "output_dir": tmp_path}
+    if mode:
+        kwargs["level_config"]["topology"] = "star"
+        kwargs["level_config"]["hub"]["mode"] = mode
     task = Task("fixture__repo-1", "fixture/repo", "https://github.com/fixture/repo", "Fix value", "Fix value", "a" * 40)
     if cancel:
         with pytest.raises(asyncio.CancelledError):
