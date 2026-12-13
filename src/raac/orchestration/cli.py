@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--always-run-ra", action="store_true",
                          help="vẫn chạy Requirement Analyzer dù đang dùng --force-level (phục vụ benchmark thu thập profile)")
     run_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"], help="topology khi chạy L3")
-    run_cmd.add_argument("--hub", choices=["rules", "llm"], help="chế độ Hub khi chạy L3 star")
+    run_cmd.add_argument("--hub", choices=["rules", "llm", "hybrid"], help="chế độ Hub khi chạy L3 star")
     run_cmd.add_argument("--auto-approve", action="store_true", help="tự duyệt tool/gate (benchmark/unattended)")
     run_cmd.add_argument("--retry-failed", action="store_true", help="chạy lại task đang failed")
     run_cmd.add_argument("--skip-task", action="append", default=[], help="bỏ qua task id (có thể truyền nhiều lần)")

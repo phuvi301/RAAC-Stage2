@@ -68,7 +68,7 @@ _SPOKES = ("analyst", "planner", "coder", "tester", "reviewer")
 
 # Star: every role reports to the Hub; check/limit are folded into its routing rules.
 STAR = TopologySpec(
-    topology_id="star", version="4",
+    topology_id="star", version="5",
     steps=(
         TopologyStep("hub", "Hub"),
         *(TopologyStep(node, node.capitalize()) for node in _SPOKES),

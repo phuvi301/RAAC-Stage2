@@ -67,6 +67,8 @@ def test_force_level_and_topology_override():
     assert forced_l3.level == "L3" and forced_l3.forced is True
     assert forced_l3.topology == "chain_review_loop" and forced_l3.hub_mode is None
 
+    assert decide([4, 2, 2, 2], ControllerRules(l3_hub_mode="hybrid")).hub_mode == "hybrid"
+    assert decide([4, 2, 2, 2], rules, hub_mode_override="hybrid").hub_mode == "hybrid"
     star_rules = decide([4, 2, 2, 2], rules, hub_mode_override="rules")
     assert star_rules.topology == "star" and star_rules.hub_mode == "rules"
 

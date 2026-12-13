@@ -12,7 +12,7 @@ from .chain_state import StructuredOutput
 
 class HubConfig(StructuredOutput):
     """Only used by topology star."""
-    mode: Literal["rules", "llm"] = "rules"
+    mode: Literal["rules", "llm", "hybrid"] = "rules"
     max_dispatches: int = Field(default=12, ge=1)
 
 
@@ -38,7 +38,7 @@ class CoordinatorDecision(StructuredOutput):
     topology_version: str = "8"
     max_rounds: int = Field(ge=1)
     max_review_rounds: int | None = Field(default=None, ge=0)  # only set for topologies with a review feedback loop
-    hub_mode: Literal["rules", "llm"] | None = None  # only set for star
+    hub_mode: Literal["rules", "llm", "hybrid"] | None = None  # only set for star
     max_dispatches: int | None = Field(default=None, ge=1)  # only set for star
     source: Literal["fixed_default"] = "fixed_default"
 
@@ -61,7 +61,7 @@ def coordinate_chain(config: dict, *, max_rounds: int | None = None, topology: s
     Coordinator hiện tại chọn theo cấu hình, không gọi LLM để quyết định.
     `topology`, `max_rounds` và `max_review_rounds` truyền vào (ví dụ từ CLI) ghi đè giá trị trong cấu hình.
     `max_review_rounds` chỉ có nghĩa với topology có vòng phản hồi từ Reviewer; các topology khác ghi None.
-    `hub_mode` (rules|llm) và `max_dispatches` chỉ có nghĩa với star.
+    `hub_mode` (rules|llm|hybrid) và `max_dispatches` chỉ có nghĩa với star.
     """
     settings = CoordinatorConfig.model_validate(config)
     rounds = settings.max_rounds if max_rounds is None else max_rounds

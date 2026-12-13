@@ -374,7 +374,7 @@ def main(argv=None) -> int:
     parser.add_argument("--max-rounds", type=int, default=None)
     parser.add_argument("--max-review-rounds", type=int, default=None,
                         help="run-chain with chain_review_loop: Reviewer -> Planner feedback loops (default from config)")
-    parser.add_argument("--hub", choices=["rules", "llm"], default=None,
+    parser.add_argument("--hub", choices=["rules", "llm", "hybrid"], default=None,
                         help="run-chain with star: how the Hub picks the next role (default from config)")
     parser.add_argument("--max-dispatches", type=int, default=None,
                         help="run-chain with star: maximum Hub dispatches (default from config)")

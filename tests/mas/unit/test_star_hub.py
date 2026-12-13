@@ -6,7 +6,11 @@ from copy import deepcopy
 from test_chain_nodes import FakeAgents
 
 from raac.collaboration.levels.l3_collaboration import (
-    ChainLimits, ChainNodes, WorkItem, build_chain_graph, initial_chain_state,
+    ChainLimits,
+    ChainNodes,
+    WorkItem,
+    build_chain_graph,
+    initial_chain_state,
 )
 from raac.collaboration.levels.l3_collaboration.hub_policy import hub_options
 from raac.collaboration.topologies import get_topology
@@ -111,6 +115,79 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(d["next"], d["default"]) for d in fallback], [("coder", "coder")])
         self.assertEqual(output["verdict"], "PASS")
 
+    async def test_hybrid_uses_no_hub_calls_for_success_or_first_product_failure(self):
+        for attempt in (1, 2):
+            agents = HubAgents(pass_on_round=attempt)
+            output = await self.run_star(agents, mode="hybrid")
+            self.assertEqual(output["verdict"], "PASS")
+            self.assertEqual(self.hub_requests(agents), [])
+
+    async def test_hybrid_repeated_failure_sends_bounded_progress_and_falls_back(self):
+        agents = HubAgents(pass_on_round=3, choices=[{"next": "finish", "reason": "illegal"}])
+        output = await self.run_star(agents, mode="hybrid")
+        self.assertEqual(output["verdict"], "PASS")
+        request, = self.hub_requests(agents)
+        summary = request["artifacts"]["summary"]
+        self.assertEqual([e["role"] for e in summary["recent_decisions"]], ["coder", "tester"] * 2)
+        self.assertTrue(summary["progress"]["consecutive_failures"])
+        self.assertEqual(summary["progress"]["coder_attempts"], 2)
+        self.assertEqual(summary["tests"]["failure_scope"], "product")
+        self.assertNotIn("attempt_2", str(summary))
+        self.assertEqual(self.decisions(output)[6]["source"], "fallback")
+
+    async def test_hybrid_escalates_unclear_failure_and_replans_on_stall(self):
+        agents = HubAgents(pass_on_round=2, overrides={
+            "Tester": lambda out, req: {**out, "failure_scope": "none"},
+        }, choices=[{"next": "coder", "reason": "fix"}])
+        output = await self.run_star(agents, mode="hybrid")
+        self.assertEqual(output["verdict"], "PASS")
+        self.assertEqual(len(self.hub_requests(agents)), 1)
+
+        agents = HubAgents(pass_on_round=3, overrides={
+            "Coder": lambda out, req: {**out, "patch": ""} if req["round"] < 3 else out,
+        }, choices=[{"next": "planner", "reason": "revise plan"}])
+        output = await self.run_star(agents, mode="hybrid")
+        self.assertEqual(self.roles(agents)[-4:], ["Planner", "Coder", "Tester", "Reviewer"])
+        self.assertEqual(output["verdict"], "PASS")
+
+    async def test_stall_after_review_does_not_retry_unchanged_patch(self):
+        agents = HubAgents(overrides={"Reviewer": reject_always, "Coder": lambda out, req: {**out, "patch": "same"}})
+        output = await self.run_star(agents, mode="hybrid")
+        self.assertEqual(self.roles(agents), ["Analyst", "Planner", "Coder", "Tester", "Reviewer", "Coder"])
+        self.assertEqual(output["verdict"], "REJECT")
+        self.assertTrue(output["coder_stalled"])
+
+    async def test_stall_on_product_error_cannot_dispatch_reviewer_or_retry_coder(self):
+        agents = HubAgents(pass_on_round=100, overrides={
+            "Tester": lambda out, req: {**out, "status": "error"},
+            "Coder": lambda out, req: {**out, "patch": ""},
+        })
+        output = await self.run_star(agents, mode="hybrid", rounds=2)
+        self.assertEqual(self.roles(agents), ["Analyst", "Planner", "Coder", "Tester", "Coder"])
+        self.assertEqual(output["stop_reason"], "coder_no_progress")
+
+    async def test_hybrid_consults_hub_on_rejection(self):
+        agents = HubAgents(overrides={"Reviewer": reject_first_review},
+                           choices=[{"next": "coder", "reason": "fix"}])
+        output = await self.run_star(agents, mode="hybrid")
+        self.assertEqual(output["verdict"], "PASS")
+        request, = self.hub_requests(agents)
+        self.assertEqual(request["artifacts"]["summary"]["review"]["verdict"], "REJECT")
+
+    async def test_stalled_coder_cannot_be_redispatched_even_by_model(self):
+        for mode in ("rules", "llm", "hybrid"):
+            agents = HubAgents(pass_on_round=100, overrides={"Coder": lambda out, req: {**out, "patch": ""}},
+                               choices=([SKIP] * 4 if mode == "llm" else []) + [{"next": "coder", "reason": "retry"}])
+            output = await self.run_star(agents, mode=mode)
+            self.assertEqual(self.roles(agents), ["Analyst", "Planner", "Coder", "Tester", "Coder", "Reviewer"])
+            self.assertEqual(output["stop_reason"], "coder_no_progress")
+            decision = self.decisions(output)[5]
+            self.assertNotIn("coder", decision["allowed"])
+            if mode != "rules":
+                self.assertEqual(decision["source"], "fallback")
+                summary = self.hub_requests(agents)[-1]["artifacts"]["summary"]
+                self.assertTrue(summary["progress"]["coder_stalled"])
+
     async def test_rules_mode_follows_the_usual_sequence_without_the_llm(self):
         agents = HubAgents()
         output = await self.run_star(agents, mode="rules")
@@ -176,11 +253,10 @@ class StarHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again["artifacts"]["previous_spec"]["code_context"][0]["note"], "Handle empty input")
         self.assertEqual(again["artifacts"]["test_report"]["failed"], 1)
         self.assertEqual(again["artifacts"]["hub_note"], "re-read the issue")
-        # With a new spec the plan is stale, so the rule default is the Planner and the summary says so.
-        after_analyst = self.hub_requests(agents)[4]
-        self.assertEqual(after_analyst["artifacts"]["default"], "planner")
-        self.assertTrue(after_analyst["artifacts"]["summary"]["spec_changed_since_plan"])
-        self.assertNotIn("reviewer", after_analyst["artifacts"]["allowed"])  # its test report was invalidated
+        # Replanning is mandatory and needs no model decision.
+        after_analyst = self.decisions(output)[5]
+        self.assertEqual(after_analyst["allowed"], ["planner"])
+        self.assertEqual(after_analyst["source"], "rules")
         self.assertEqual(output["verdict"], "PASS")
         self.assertFalse(output["spec_changed"] or output["plan_changed"])
 
@@ -341,12 +417,11 @@ class HubPolicyTests(unittest.TestCase):
         tested = {**patched, "test_report": {"x": 1}, "rounds_completed": 1}
         self.assertEqual(hub_options(tested, True), (["analyst", "planner", "coder", "tester", "reviewer"], "reviewer"))
 
-    def test_a_new_spec_or_plan_changes_the_default_but_not_the_choice(self):
+    def test_spec_requires_planner_but_replanned_patch_can_be_retested(self):
         base = self.state(spec={}, plan={}, patch="p", round_number=1)
         self.assertEqual(hub_options({**base, "plan_changed": True}, False),
                          (["analyst", "planner", "coder", "tester"], "coder"))
-        self.assertEqual(hub_options({**base, "spec_changed": True}, False),
-                         (["analyst", "planner", "coder", "tester"], "planner"))
+        self.assertEqual(hub_options({**base, "spec_changed": True}, False), (["planner"], "planner"))
 
     def test_failed_tests_keep_every_role_open_except_finish(self):
         failed = self.state(spec={}, plan={}, patch="p", test_report={"x": 1}, round_number=1, rounds_completed=1)

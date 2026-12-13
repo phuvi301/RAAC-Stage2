@@ -1,23 +1,22 @@
 """Full MAS CLI runs with HTTP mock and real local development commands."""
 
-import os
-import difflib
 import io
 import json
-import tempfile
+import os
 import sys
+import tempfile
+import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import httpx
 
-from raac.mas_cli import execute
 from raac.harness.layer3_execution.tools.patching import apply_solution_patch
 from raac.llm.client import LLMClient
-from raac.llm.config import load_llm_config, ModelProfile
+from raac.llm.config import ModelProfile, load_llm_config
+from raac.mas_cli import execute
 from raac.registry.loader import load_registry
 
 PROJECT = Path(__file__).resolve().parents[3]
@@ -582,6 +581,8 @@ class ServiceTests(unittest.TestCase):
                            "prompt_tokens_details": {"cached_tokens": 6}}})
 
         def client_factory(config, *, log_path):
+            # This mock implements Chat Completions, regardless of local decision-provider credentials.
+            config = config.model_copy(update={"decision": None})
             return LLMClient(config, log_path=log_path, transport=httpx.MockTransport(handler))
 
         stdout = io.StringIO()
@@ -595,7 +596,7 @@ class ServiceTests(unittest.TestCase):
         record = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(record["verdict"], "PASS")
         decision = record["coordinator_decision"]
-        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "4"))
+        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "5"))
         self.assertEqual((decision["hub_mode"], decision["max_dispatches"]), ("llm", 12))
         self.assertEqual(record["topology"], "star")
         hub_events = [event for event in record["events"] if event["event"] == "hub_decision"]
@@ -691,6 +692,8 @@ class ServiceTests(unittest.TestCase):
                            "prompt_tokens_details": {"cached_tokens": 6}}})
 
         def client_factory(config, *, log_path):
+            # This mock implements Chat Completions, regardless of local decision-provider credentials.
+            config = config.model_copy(update={"decision": None})
             return LLMClient(config, log_path=log_path, transport=httpx.MockTransport(handler))
 
         stdout = io.StringIO()
@@ -704,7 +707,7 @@ class ServiceTests(unittest.TestCase):
         record = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(record["verdict"], "PASS")
         decision = record["coordinator_decision"]
-        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "4"))
+        self.assertEqual((decision["topology"], decision["topology_version"]), ("star", "5"))
         self.assertEqual((decision["hub_mode"], decision["max_dispatches"]), ("llm", 12))
         self.assertEqual(record["topology"], "star")
         hub_events = [event for event in record["events"] if event["event"] == "hub_decision"]
@@ -732,11 +735,13 @@ class ServiceTests(unittest.TestCase):
         args = SimpleNamespace(command="run-chain", model="base-id", base_url="http://mock.invalid/v1",
                                max_rounds=1, project_dir=str(self.project_dir))
         from raac.mas_cli import DemoError
-        with patch("raac.mas_cli.load_registry", return_value=registry), \
-                patch("raac.mas_cli.WorkspaceTools") as workspace, \
-                patch("raac.mas_cli.LLMClient") as client:
-            with self.assertRaisesRegex(DemoError, "analyst.*Unknown model profile.*no task was sent"):
-                await execute(args)
+        with (
+            patch("raac.mas_cli.load_registry", return_value=registry),
+            patch("raac.mas_cli.WorkspaceTools") as workspace,
+            patch("raac.mas_cli.LLMClient") as client,
+            self.assertRaisesRegex(DemoError, "analyst.*Unknown model profile.*no task was sent"),
+        ):
+            await execute(args)
         workspace.assert_not_called()
         client.assert_not_called()
         self.assertEqual((self.project_dir / "repo/solution.py").read_text(), BASELINE)
