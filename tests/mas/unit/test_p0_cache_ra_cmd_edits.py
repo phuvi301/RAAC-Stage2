@@ -315,6 +315,100 @@ def test_force_level_skips_ra_by_default_and_honors_always_run_ra(tmp_path):
     assert ra_calls == ["T1"]
 
 
+def _ra_fakes(ra_error=None, save=True, profile=(2, 2, 2, 2)):
+    """RA/MAS/gate doubles that record what they were called with."""
+    calls = {"ra": [], "mas": []}
+
+    async def ra(workspace, task_id, **kwargs):
+        calls["ra"].append(task_id)
+        if ra_error is not None:
+            raise ra_error
+        if save:
+            store = RaArtifacts(workspace)
+            data = store.read_json("requirement_profile.json") or {"profiles": {}}
+            data["profiles"][task_id] = {"task_id": task_id, "profile": list(profile), "summary": "RA", "inputs": {}}
+            store.write_json("requirement_profile.json", data)
+        return {"status": "done"}
+
+    async def mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+        calls["mas"].append((level, kwargs.get("requirement_profile")))
+        return {"run_id": "chain-ra", "status": "completed", "verdict": "PASS", "diff": "", "usage": {}}
+
+    async def gate(workspace, runtime_contract, **kwargs):
+        return TaskGateResult(passed=True, command=["pytest"], exit_code=0, status="completed", summary="ok")
+
+    return calls, {"run_ra": ra, "run_mas": mas, "run_gate": gate}
+
+
+@pytest.mark.parametrize("level", ["L2", "L4"])
+def test_forced_profile_levels_always_run_ra(tmp_path, level):
+    _seed_macro(tmp_path)
+    calls, fakes = _ra_fakes()
+    res = asyncio.run(run_single_task(tmp_path, "T1", force_level=level, **fakes))
+    assert res["status"] == "passed" and calls["ra"] == ["T1"]
+    assert calls["mas"][0][0] == level and calls["mas"][0][1]["profile"] == [2, 2, 2, 2]
+    assert OrchestrationArtifacts(tmp_path).load_state().tasks["T1"].decision["level"] == level
+
+
+def test_forced_profile_level_reuses_fresh_profile(tmp_path, monkeypatch):
+    _seed_macro(tmp_path)
+    RaArtifacts(tmp_path).write_json("requirement_profile.json", {"profiles": {"T1": {
+        "task_id": "T1", "profile": [3, 3, 3, 3], "summary": "saved", "inputs": {}}}})
+    monkeypatch.setattr("raac.orchestration.runner.ra_analyze.stale", lambda *a, **k: False)
+    calls, fakes = _ra_fakes()
+    res = asyncio.run(run_single_task(tmp_path, "T1", force_level="L2", **fakes))
+    assert res["status"] == "passed" and calls["ra"] == []
+    assert calls["mas"][0][1]["profile"] == [3, 3, 3, 3]
+
+
+@pytest.mark.parametrize("ra", ["raises", "saves_nothing"])
+def test_ra_failure_fails_the_task_without_calling_agents(tmp_path, ra):
+    _seed_macro(tmp_path)
+    calls, fakes = _ra_fakes(RuntimeError("boom") if ra == "raises" else None, save=False)
+    events = []
+    res = asyncio.run(run_single_task(tmp_path, "T1", force_level="L4", on_task_event=events.append, **fakes))
+    assert res["status"] == "failed" and res["error"].startswith("requirement_profile_missing")
+    assert calls["mas"] == []
+    rec = OrchestrationArtifacts(tmp_path).load_state().tasks["T1"]
+    assert rec.status == "failed" and rec.error.startswith("requirement_profile_missing")
+    assert any(e["event"] == "task_failed" and e["error"].startswith("requirement_profile_missing") for e in events)
+
+
+def test_retry_after_ra_failure_calls_ra_again(tmp_path):
+    _seed_macro(tmp_path)
+    failed_calls, failing = _ra_fakes(RuntimeError("boom"))
+    assert asyncio.run(run_single_task(tmp_path, "T1", force_level="L2", **failing))["status"] == "failed"
+    calls, fakes = _ra_fakes()
+    assert asyncio.run(run_single_task(tmp_path, "T1", force_level="L2", **fakes))["status"] == "passed"
+    assert failed_calls["ra"] == ["T1"] and calls["ra"] == ["T1"]
+
+
+def test_auto_mode_ra_failure_is_a_failed_task(tmp_path):
+    _seed_macro(tmp_path)
+    calls, fakes = _ra_fakes(RuntimeError("boom"))
+    res = asyncio.run(run_pipeline(tmp_path, **fakes))
+    assert res["status"] == "failed" and str(res.get("reason")).startswith("requirement_profile_missing")
+    assert calls["mas"] == []
+
+
+def test_auto_mode_picks_l4_for_two_high_axes(tmp_path):
+    _seed_macro(tmp_path)
+    calls, fakes = _ra_fakes(profile=(4, 2, 4, 2))
+    res = asyncio.run(run_single_task(tmp_path, "T1", **fakes))
+    assert res["status"] == "passed"
+    assert calls["mas"][0][0] == "L4" and calls["mas"][0][1]["profile"] == [4, 2, 4, 2]
+    decision = OrchestrationArtifacts(tmp_path).load_state().tasks["T1"].decision
+    assert (decision["level"], decision["rule_matched"], decision["forced"]) == ("L4", "l4_multi_axis", False)
+
+
+def test_cancel_during_ra_is_still_cancelled(tmp_path):
+    _seed_macro(tmp_path)
+    _, fakes = _ra_fakes(asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run_single_task(tmp_path, "T1", force_level="L2", **fakes))
+    assert OrchestrationArtifacts(tmp_path).load_state().tasks["T1"].error == "cancelled"
+
+
 # ---------------------------------------------------------------- 3. Calibrated token estimator
 
 

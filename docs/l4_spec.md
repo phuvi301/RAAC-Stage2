@@ -1,6 +1,6 @@
 # Đặc tả L4 — Adaptive Team Formation
 
-> **Bản nháp cũ (2026-11-25), không còn khớp với code.** Code L4 hiện theo [bản thiết kế mới](superpowers/specs/2026-12-07-l4-team-formation-design.md), chờ cả nhóm review.
+> **Bản nháp cũ (2026-11-25), không còn khớp với code.** Code L4 hiện theo bản thiết kế mới (đã gỡ khỏi repo ngày 2026-12-14 theo yêu cầu người dùng; xem lại bằng `git show 93722e9:docs/superpowers/specs/2026-12-07-l4-team-formation-design.md`), chờ cả nhóm review.
 > Khác biệt chính: chỉ có một Coder tại một thời điểm, không chia subtask song song và không gộp patch.
 
 ## 1. Định nghĩa và phạm vi

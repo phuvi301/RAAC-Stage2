@@ -15,14 +15,12 @@ For a pinned development environment, install `requirements.lock`, then install
 this project editable with `--no-deps --no-build-isolation`. The lock includes
 the `dev` and `tui` extras. Existing CLI commands import no Textual modules.
 
-Enter a prompt, select a level, then press **Ctrl+Enter**. Default level is L3.
+Enter a prompt, select a level, then press **Ctrl+Enter**. Default level is L3. The local TUI offers L1 and L3 only: L2 Routing and L4 Team Formation choose roles from the Requirement Analyzer profile, so they run through `raac.orchestration` (web UI or `--force-level`), which always scores the task first.
 
 | Level | Behavior |
 | --- | --- |
 | L1 Fixed | Existing Engine runs Analyst → Planner → Coder → Tester → Reviewer once. |
-| L2 Routing | Existing Router chooses the roles, retaining Coder and Tester; skipped roles show their reasons. |
 | L3 Collaboration | Choose `chain`, `chain_review_loop`, or `star`; default topology is `chain`. |
-| L4 Team Formation | A Team Lead forms the team, may create up to three specialised roles, and may change the team before each of at most three rounds. Not yet accepted with a real model. |
 
 Topology selection applies only to L3. Level and topology are locked while a run
 is active. **Ctrl+P → Change level** also works when the terminal hides the
