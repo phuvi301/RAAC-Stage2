@@ -27,7 +27,8 @@ from textual.widgets.option_list import Option
 from .bridge import RuntimeBridge
 from .state import RunState, display_event, history, literal, read_page
 
-LEVEL_CHOICES = [('L1 Fixed', 'L1'), ('L2 Routing', 'L2'), ('L3 Collaboration', 'L3'), ('L4 Team Formation', 'L4')]
+# L2/L4 need a Requirement Analyzer profile, which only orchestration tasks have.
+LEVEL_CHOICES = [('L1 Fixed', 'L1'), ('L3 Collaboration', 'L3')]
 APPROVAL_MODES = [('Ask each time', 'manual'), ('Auto approve (Full access)', 'auto')]
 
 
@@ -437,7 +438,7 @@ class MASApp(App):
             ('Current run', 'Return from history', self.action_current),
             ('Pending approvals', 'Approve once, deny or inspect', self.action_approval),
             ('Approval mode', 'Ask each time or auto approve (Full access)', self.action_approval_mode),
-            ('Change level', 'Select L1, L2, L3 or L4 for the next run', self.action_level),
+            ('Change level', 'Select L1 or L3 for the next run', self.action_level),
             ('Change topology', 'Choose the next run topology', self.action_topology),
             ('Expand prompt', 'Read or edit the full request', self.action_prompt),
         ):

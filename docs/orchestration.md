@@ -84,13 +84,14 @@ Quy tắc ánh xạ từ bộ 4 điểm `(C, T, S, A)` (mỗi trục `1..5` cùn
 
 | Điều kiện | Level | Topology / Hub | `rule_matched` |
 | --- | --- | --- | --- |
-| Truyền `--force-level L1\|L2\|L3` | Level được ép | Theo `topology_override` hoặc `star` nếu `L3` | `forced_override` |
+| Truyền `--force-level L1\|L2\|L3\|L4` | Level được ép | Theo `topology_override` hoặc `star` nếu `L3` | `forced_override` |
 | `max(C,T,S,A) <= l1_max_axis` **và** `sum <= l1_max_sum` | **`L1`** | `None` | `l1_simple` |
 | `max(C,T,S,A) >= l3_min_max_axis` **hoặc** `sum >= l3_min_sum` | **`L3`** | Mặc định **`star`** (`hub_mode: llm`) | `l3_high_risk` |
 | Các trường hợp còn lại | **`L2`** | `None` | `l2_moderate` |
 
 - Đầu vào sai độ dài, ngoài đoạn `1..5` hoặc sai kiểu (`bool`, `str`) bị từ chối ngay bằng `ValueError`.
 - Dùng `--force-level L1|L2|L3` để chạy đối chứng cùng một `tasks.json` đóng băng (`Frozen Macro + all-L1/L2/L3` so với `RAAC`).
+- Ép `L1`/`L3` thì bỏ qua Requirement Analyzer (trừ `--always-run-ra`). Ép `L2`/`L4` thì RA **luôn** chấm task trước (dùng lại điểm còn mới trên đĩa), vì hai mức này chọn role theo điểm RA. RA lỗi hoặc không lưu điểm thì task `failed` với lỗi `requirement_profile_missing` và không agent nào chạy; quy tắc này áp cả khi chạy tự động.
 
 ---
 

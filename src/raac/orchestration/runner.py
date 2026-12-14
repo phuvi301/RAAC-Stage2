@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from raac import mas_cli, toolchains
+from raac.collaboration.levels import PROFILE_LEVELS
 from raac.harness.layer1_lifecycle import ApprovalDecision
 from raac.pre_executor.artifacts import Artifacts
 from raac.pre_executor.runtime import PROJECT
@@ -176,7 +177,7 @@ async def _execute_task(
     env_handler=None,
     always_run_ra: bool = False,
 ) -> dict[str, Any]:
-    """always_run_ra: vẫn gọi Requirement Analyzer ngay cả khi force_level đang bật (phục vụ benchmark thu thập profile)."""
+    """always_run_ra: vẫn gọi Requirement Analyzer khi ép L1/L3; L2/L4 luôn chạy RA (cần profile)."""
     tid = str(task["id"])
     rec = state.tasks[tid]
     effective_model = model or cfg.model or None
@@ -196,7 +197,7 @@ async def _execute_task(
     existing_entry = ra_data.get(tid)
     fresh_entry = existing_entry if (existing_entry is not None and not ra_analyze.stale(pre, existing_entry, tid)) else None
 
-    if force_level is not None and not always_run_ra:
+    if force_level is not None and force_level not in PROFILE_LEVELS and not always_run_ra:
         # Đang ép level: không đốt token gọi LLM RA; nếu đã có profile còn mới trên đĩa thì tái sử dụng miễn phí.
         profile_entry = fresh_entry
         _emit(on_task_event, "task_ra_skipped", task_id=tid, force_level=force_level, reason="force_level")
@@ -214,10 +215,21 @@ async def _execute_task(
                 _write_summary(workspace, store, state, pre)
                 _emit(on_task_event, "task_failed", task_id=tid, error="cancelled", mas_run_id=rec.mas_run_id)
                 raise
-            ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
-            profile_entry = ra_data.get(tid)
-            if profile_entry is None:
-                raise RuntimeError(f"Requirement Analyzer did not save profile for task {tid}")
+            except Exception as exc:
+                missing = f"{type(exc).__name__}: {exc}"
+            else:
+                ra_data = (ra_store.read_json("requirement_profile.json") or {}).get("profiles", {})
+                profile_entry = ra_data.get(tid)
+                missing = None if profile_entry is not None else "Requirement Analyzer saved no profile"
+            if missing is not None:
+                # No profile, no run: L2/L4 pick roles from it and the controller picks the level from it.
+                err = f"requirement_profile_missing: {missing}"
+                rec.status = "failed"
+                rec.error = err
+                store.save_state(state)
+                _write_summary(workspace, store, state, pre)
+                _emit(on_task_event, "task_failed", task_id=tid, error=err, mas_run_id=rec.mas_run_id)
+                return {"task_id": tid, "status": "failed", "error": err}
         _emit(on_task_event, "task_ra_completed", task_id=tid, profile=profile_entry["profile"])
 
     decision = decide(

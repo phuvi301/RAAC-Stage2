@@ -125,7 +125,7 @@ Formation có thể chọn từ extended roles đã có trong registry hoặc t�
 
 Mỗi agent mới vẫn chịu sandbox, schema, quyền tool và trần tài nguyên chung. Formation không được tự cấp quyền host/network hoặc truy cập gold/test đánh giá. Các subtask cần phân công, hợp nhất artifact và xử lý xung đột; không coi nhiều patch độc lập là một kết quả đã tích hợp.
 
-**Bằng chứng cần có:** trạng thái đội nhóm trước/sau, agent ID và role/capability, lý do thêm/bớt/thay, phân công subtask, topology/vòng tương ứng, kết quả hợp nhất và chi phí formation. Chi tiết L4 nằm trong [bản thiết kế](superpowers/specs/2026-12-07-l4-team-formation-design.md), chờ cả nhóm review. Bản hiện thực chạy lần lượt từng thành viên, chưa có nhiều Coder song song hay Integrator.
+**Bằng chứng cần có:** trạng thái đội nhóm trước/sau, agent ID và role/capability, lý do thêm/bớt/thay, phân công subtask, topology/vòng tương ứng, kết quả hợp nhất và chi phí formation. Chi tiết L4 nằm trong bản thiết kế (đã gỡ khỏi repo ngày 2026-12-14 theo yêu cầu người dùng; xem lại bằng `git show 93722e9:docs/superpowers/specs/2026-12-07-l4-team-formation-design.md`), chờ cả nhóm review. Bản hiện thực chạy lần lượt từng thành viên, chưa có nhiều Coder song song hay Integrator.
 
 ## 8. Phân biệt chọn level, thích ứng trong level và escalation
 
