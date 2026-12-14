@@ -12,11 +12,14 @@ from raac.pre_executor.runtime import PROJECT
 class ControllerRules(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: str = "raac-v1-rules"
+    version: str = "raac-v2-rules"
     l1_max_axis: int = Field(default=2, ge=1, le=5)
     l1_max_sum: int = Field(default=6, ge=4, le=20)
     l3_min_max_axis: int = Field(default=4, ge=1, le=5)
     l3_min_sum: int = Field(default=12, ge=4, le=20)
+    # L4 khi ít nhất l4_min_high_axes trục đạt >= l4_min_axis: ngưỡng tạm, chờ hiệu chỉnh từ dữ liệu.
+    l4_min_axis: int = Field(default=4, ge=1, le=5)
+    l4_min_high_axes: int = Field(default=2, ge=2, le=4)
     l3_topology: Literal["chain", "chain_review_loop", "star"] = "star"
     l3_hub_mode: Literal["rules", "llm", "hybrid"] = "llm"
 
@@ -26,6 +29,8 @@ class ControllerRules(BaseModel):
             raise ValueError("l1_max_axis must be strictly less than l3_min_max_axis")
         if self.l1_max_sum >= self.l3_min_sum:
             raise ValueError("l1_max_sum must be strictly less than l3_min_sum")
+        if self.l4_min_axis < self.l3_min_max_axis:  # mọi profile L4 phải cũng thỏa L3: L4 nằm trên L3
+            raise ValueError("l4_min_axis must be >= l3_min_max_axis")
         return self
 
 

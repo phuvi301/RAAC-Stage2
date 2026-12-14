@@ -315,7 +315,7 @@ def test_force_level_skips_ra_by_default_and_honors_always_run_ra(tmp_path):
     assert ra_calls == ["T1"]
 
 
-def _ra_fakes(ra_error=None, save=True):
+def _ra_fakes(ra_error=None, save=True, profile=(2, 2, 2, 2)):
     """RA/MAS/gate doubles that record what they were called with."""
     calls = {"ra": [], "mas": []}
 
@@ -326,7 +326,7 @@ def _ra_fakes(ra_error=None, save=True):
         if save:
             store = RaArtifacts(workspace)
             data = store.read_json("requirement_profile.json") or {"profiles": {}}
-            data["profiles"][task_id] = {"task_id": task_id, "profile": [2, 2, 2, 2], "summary": "RA", "inputs": {}}
+            data["profiles"][task_id] = {"task_id": task_id, "profile": list(profile), "summary": "RA", "inputs": {}}
             store.write_json("requirement_profile.json", data)
         return {"status": "done"}
 
@@ -389,6 +389,16 @@ def test_auto_mode_ra_failure_is_a_failed_task(tmp_path):
     res = asyncio.run(run_pipeline(tmp_path, **fakes))
     assert res["status"] == "failed" and str(res.get("reason")).startswith("requirement_profile_missing")
     assert calls["mas"] == []
+
+
+def test_auto_mode_picks_l4_for_two_high_axes(tmp_path):
+    _seed_macro(tmp_path)
+    calls, fakes = _ra_fakes(profile=(4, 2, 4, 2))
+    res = asyncio.run(run_single_task(tmp_path, "T1", **fakes))
+    assert res["status"] == "passed"
+    assert calls["mas"][0][0] == "L4" and calls["mas"][0][1]["profile"] == [4, 2, 4, 2]
+    decision = OrchestrationArtifacts(tmp_path).load_state().tasks["T1"].decision
+    assert (decision["level"], decision["rule_matched"], decision["forced"]) == ("L4", "l4_multi_axis", False)
 
 
 def test_cancel_during_ra_is_still_cancelled(tmp_path):

@@ -17,6 +17,9 @@ def test_default_yaml_config_loads_raac_v1_star_defaults():
     assert cfg.controller.l3_min_sum == 12
     assert cfg.controller.l3_topology == "star"
     assert cfg.controller.l3_hub_mode == "llm"
+    assert cfg.controller.version == "raac-v2-rules"
+    assert cfg.controller.l4_min_axis == 4
+    assert cfg.controller.l4_min_high_axes == 2
 
 
 def test_config_rejects_unknown_keys_and_inverted_thresholds(tmp_path: Path):
@@ -29,6 +32,10 @@ def test_config_rejects_unknown_keys_and_inverted_thresholds(tmp_path: Path):
         ControllerRules(l1_max_axis=4, l3_min_max_axis=4)
     with pytest.raises(ValidationError):
         ControllerRules(l1_max_sum=12, l3_min_sum=12)
+    with pytest.raises(ValidationError):
+        ControllerRules(l4_min_axis=3)
+    with pytest.raises(ValidationError):
+        ControllerRules(l4_min_high_axes=1)
 
 
 @pytest.mark.parametrize(
@@ -41,7 +48,10 @@ def test_config_rejects_unknown_keys_and_inverted_thresholds(tmp_path: Path):
         ([3, 3, 3, 2], "L2", "l2_moderate", None, None),        # max=3, sum=11 -> L2 upper boundary
         ([3, 3, 3, 3], "L3", "l3_high_risk", "star", "llm"),    # max=3, sum=12 -> L3 via sum
         ([4, 1, 1, 1], "L3", "l3_high_risk", "star", "llm"),    # max=4, sum=7 -> L3 via max
-        ([5, 4, 5, 4], "L3", "l3_high_risk", "star", "llm"),
+        ([4, 3, 3, 3], "L3", "l3_high_risk", "star", "llm"),    # one high axis, sum=13 -> still L3
+        ([5, 4, 5, 4], "L4", "l4_multi_axis", None, None),
+        ([4, 1, 4, 1], "L4", "l4_multi_axis", None, None),      # C and S high -> L4
+        ([1, 4, 1, 4], "L4", "l4_multi_axis", None, None),      # T and A high -> L4
     ],
 )
 def test_raac_v1_rule_boundaries(profile, expected_level, expected_rule, expected_topology, expected_hub):
@@ -89,8 +99,20 @@ def test_decide_rejects_invalid_overrides():
         decide([4, 2, 2, 2], rules, hub_mode_override="invalid")
 
 
-def test_l4_is_manual_only():
+def test_l4_needs_two_high_axes_and_sits_above_l3():
     rules = ControllerRules()
-    forced = decide([2, 2, 2, 2], rules, force_level="L4")
-    assert (forced.level, forced.forced, forced.topology) == ("L4", True, None)
-    assert all(decide(list(p), rules).level != "L4" for p in itertools.product(range(1, 6), repeat=4))
+    for p in itertools.product(range(1, 6), repeat=4):
+        decision = decide(list(p), rules)
+        high = sum(score >= 4 for score in p)
+        assert (decision.level == "L4") == (high >= 2), p
+        if decision.level == "L4":
+            assert decision.topology is None and decision.hub_mode is None
+            assert "C=" in decision.rationale and decision.controller_version == "raac-v2-rules"
+
+
+def test_force_and_topology_override_with_two_high_axes():
+    rules = ControllerRules()
+    assert decide([4, 1, 4, 1], rules, force_level="L3").level == "L3"
+    auto = decide([4, 1, 4, 1], rules, topology_override="chain")
+    assert (auto.level, auto.topology, auto.hub_mode) == ("L4", None, None)
+    assert decide([4, 1, 4, 1], ControllerRules(l4_min_high_axes=3)).level == "L3"

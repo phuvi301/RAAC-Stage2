@@ -313,7 +313,7 @@ def build_micro_prompt(
     env_check: dict[str, Any] | None = None,
     workspace: Path | None = None,
 ) -> str:
-    """Dựng prompt cô đọng cho L1/L2/L3 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
+    """Dựng prompt cô đọng cho L1–L4 từ Global Contract bất biến + context_slice + repo_snapshot + handoffs."""
     ctx = task.get("context_slice") or {}
     # Đặt trường toàn dự án (global_tech_stack, global_runtime_contract, global_constraints) lên đầu
     # để tối đa hóa tiền tố byte trùng nhau giữa các task liên tiếp (cross-task KV-cache).

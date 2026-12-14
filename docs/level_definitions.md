@@ -129,7 +129,7 @@ Mỗi agent mới vẫn chịu sandbox, schema, quyền tool và trần tài ngu
 
 ## 8. Phân biệt chọn level, thích ứng trong level và escalation
 
-Requirement Profile gồm `(complexity, testability, security sensitivity, architecture impact)`: theo quyết định ngày 2026-12-03, trục Testability thay cho Ambiguity của bản proposal cũ (Clarifier ở tầng Macro đã xử lý độ mơ hồ); ngoài sai khác này, proposal là nguồn chân lý. Adaptivity Controller ánh xạ profile sang L1–L4; proposal chưa ấn định các ngưỡng tối ưu. Không đặt quy tắc như “security ≥ một giá trị thì L4” thành kết luận nghiên cứu khi chưa có dữ liệu/rubric đã duyệt.
+Requirement Profile gồm `(complexity, testability, security sensitivity, architecture impact)`: theo quyết định ngày 2026-12-03, trục Testability thay cho Ambiguity của bản proposal cũ (Clarifier ở tầng Macro đã xử lý độ mơ hồ); ngoài sai khác này, proposal là nguồn chân lý. Adaptivity Controller ánh xạ profile sang L1–L4; proposal chưa ấn định các ngưỡng tối ưu. Không đặt quy tắc như “security ≥ một giá trị thì L4” thành kết luận nghiên cứu khi chưa có dữ liệu/rubric đã duyệt. Bộ rule `raac-v2-rules` (từ 2026-12-14: L4 khi ít nhất 2 trục ≥ 4, xét trước L3) chỉ là ngưỡng tạm để vận hành, chờ hiệu chỉnh từ dữ liệu; trên 32 profile RA đã lưu tới ngày đó chưa task nào có hai trục ≥ 4.
 
 Ba quyết định phải tách riêng trong log:
 

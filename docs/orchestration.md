@@ -14,7 +14,7 @@ raac.orchestration
   ├── chấm 4 trục (C, T, S, A) khi cần     ──► raac.ra            (không sửa)
   ├── ánh xạ rule-based RAAC v1            ──► raac.orchestration.controller
   ├── chụp repo_snapshot + ghép prompt     ──► raac.orchestration.context
-  ├── thực thi T_i (1 run_id sạch / task)  ──► raac.mas_cli.run_local → raac.collaboration (L1/L2/L3)
+  ├── thực thi T_i (1 run_id sạch / task)  ──► raac.mas_cli.run_local → raac.collaboration (L1/L2/L3/L4)
   └── kiểm regression (test_command)       ──► raac.orchestration.gate → LocalExecutor
 ```
 
@@ -44,8 +44,8 @@ flowchart LR
 
 | File | Trách nhiệm |
 | --- | --- |
-| `configs/orchestration.yaml` | Cấu hình versioned (`orchestration-v1`): ngưỡng RAAC v1, topology mặc định L3, giới hạn snapshot, cấu hình Task Gate |
-| `config.py` | Schema Pydantic nghiêm (`extra="forbid"`) + validator khóa `l1_max_axis < l3_min_max_axis` và `l1_max_sum < l3_min_sum` |
+| `configs/orchestration.yaml` | Cấu hình versioned (`orchestration-v1`): ngưỡng controller `raac-v2-rules`, topology mặc định L3, giới hạn snapshot, cấu hình Task Gate |
+| `config.py` | Schema Pydantic nghiêm (`extra="forbid"`) + validator khóa `l1_max_axis < l3_min_max_axis`, `l1_max_sum < l3_min_sum` và `l4_min_axis >= l3_min_max_axis` (L4 luôn nằm trên L3) |
 | `controller.py` | Hàm thuần `decide(profile, rules, ...)` trả về `LevelDecision` kèm `rule_matched` và `rationale` diễn giải được |
 | `store.py` | `OrchestrationArtifacts` lưu tại `<workspace>/.raac/orchestration/`, kiểm `tasks_sha256`/provenance khi resume, `macro_only_usage()`, xuất `summary.md` |
 | `context.py` | `snapshot_repo()` (lọc `.raac/`, `.env*`, key/secret, `.git/`, `.venv/`), `build_micro_prompt()` (Global Contract read-only), `extract_handoff()` |
@@ -64,11 +64,13 @@ Cấu hình mặc định trong `configs/orchestration.yaml`:
 version: orchestration-v1
 model: ""
 controller:
-  version: raac-v1-rules
+  version: raac-v2-rules
   l1_max_axis: 2
   l1_max_sum: 6
   l3_min_max_axis: 4
   l3_min_sum: 12
+  l4_min_axis: 4
+  l4_min_high_axes: 2
   l3_topology: star
   l3_hub_mode: llm
 snapshot:
@@ -80,12 +82,13 @@ task_gate:
   max_output_tail_chars: 4000
 ```
 
-Quy tắc ánh xạ từ bộ 4 điểm `(C, T, S, A)` (mỗi trục `1..5` cùng chiều tăng độ khó/rủi ro):
+Quy tắc ánh xạ từ bộ 4 điểm `(C, T, S, A)` (mỗi trục `1..5` cùng chiều tăng độ khó/rủi ro), xét từ trên xuống, dòng đầu tiên khớp quyết định level:
 
 | Điều kiện | Level | Topology / Hub | `rule_matched` |
 | --- | --- | --- | --- |
 | Truyền `--force-level L1\|L2\|L3\|L4` | Level được ép | Theo `topology_override` hoặc `star` nếu `L3` | `forced_override` |
 | `max(C,T,S,A) <= l1_max_axis` **và** `sum <= l1_max_sum` | **`L1`** | `None` | `l1_simple` |
+| Ít nhất `l4_min_high_axes` trục đạt `>= l4_min_axis` (mặc định 2 trục ≥ 4) | **`L4`** | `None` | `l4_multi_axis` |
 | `max(C,T,S,A) >= l3_min_max_axis` **hoặc** `sum >= l3_min_sum` | **`L3`** | Mặc định **`star`** (`hub_mode: llm`) | `l3_high_risk` |
 | Các trường hợp còn lại | **`L2`** | `None` | `l2_moderate` |
 
@@ -170,4 +173,4 @@ python -m raac.orchestration tui --workspace <repo> [--prompt "..." | --prompt-f
 ## 7. Phạm vi hiện tại & Giới hạn
 
 - **Đã kiểm chứng offline:** 55 unit/integration/TUI test trong `tests/orchestration/` (mock RA/MAS + chạy thật `LocalExecutor` ở Task Gate + Textual pilot) cùng hồi quy `tests/ra/`, `tests/pre_executor/`, `tests/unit/registry/test_registry_loader.py`.
-- **Chưa thuộc phạm vi RAAC v1:** tự động escalate `L1/L2 → L3` khi fail (Giai đoạn 4 / ĐATN), tích hợp `L4 Adaptive Team Formation` (chờ duyệt `docs/l4_spec.md`), và chạy benchmark end-to-end với model thật qua `9router`.
+- **Chưa thuộc phạm vi RAAC v1:** tự động escalate `L1/L2 → L3` khi fail (Giai đoạn 4 / ĐATN), nghiệm thu L4 với model thật (controller đã tự chọn L4 từ 2026-12-14 với ngưỡng tạm, chờ hiệu chỉnh), và chạy benchmark end-to-end với model thật qua `9router`.

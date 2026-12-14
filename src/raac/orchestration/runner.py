@@ -1,4 +1,4 @@
-"""Vòng lặp điều phối Macro -> RA -> Controller -> MAS (L1/L2/L3) -> Task Gate."""
+"""Vòng lặp điều phối Macro -> RA -> Controller -> MAS (L1/L2/L3/L4) -> Task Gate."""
 
 import asyncio
 import inspect
