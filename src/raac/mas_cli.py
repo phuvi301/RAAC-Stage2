@@ -6,6 +6,7 @@ import hashlib
 import json
 import sys
 import uuid
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from raac.collaboration.levels.l3_collaboration import (
     coordinate_chain,
     initial_chain_state,
 )
+from raac.collaboration.levels import PROFILE_LEVELS
 from raac.common.provenance import collect_provenance
 from raac.harness.layer1_lifecycle import AgentRunner
 from raac.harness.layer3_execution.local_executor import (
@@ -49,6 +51,9 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
     selected_level = getattr(args, "level", "L3") if args.command == "run-local" else "L3"
     if selected_level not in {"L1", "L2", "L3", "L4"}:
         raise DemoError("Local level must be L1, L2, L3 or L4")
+    if selected_level in PROFILE_LEVELS and not (
+            isinstance(getattr(args, "requirement_profile", None), Mapping) and args.requirement_profile):
+        raise DemoError("L2 and L4 need a Requirement Analyzer profile; run them through raac.orchestration")
     load_dotenv(project / ".env")
     llm_path = project / "configs/llm.yaml"
     llm_config = load_llm_config(llm_path, model=args.model, base_url=args.base_url)
@@ -352,8 +357,8 @@ def main(argv=None) -> int:
     parser.add_argument("command", choices=["models", "probe-tools", "run", "run-chain", "run-local", "show-log", "tui"],
                         help="run/run-chain: L3 trên --project-dir (repo/ + requirement/); "
                              "run-local: chạy trên --workspace với --prompt/--prompt-file, chọn --level")
-    parser.add_argument("--level", choices=["L1", "L2", "L3", "L4"], default="L3",
-                        help="run-local: level cần chạy; run/run-chain luôn là L3")
+    parser.add_argument("--level", choices=["L1", "L3"], default="L3",
+                        help="run-local: L1 hoặc L3 (L2/L4 cần điểm RA, chạy qua raac.orchestration); run/run-chain luôn là L3")
     parser.add_argument("--tui", action="store_true", help="show-log: read-only Textual viewer")
     parser.add_argument("--workspace", help="run-local: directory to edit directly")
     prompts = parser.add_mutually_exclusive_group()

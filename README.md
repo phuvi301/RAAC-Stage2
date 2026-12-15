@@ -2,7 +2,7 @@
 
 TUI local (cài `python -m pip install -e ".[tui]"`):
 - **Trọn vòng đời Macro → RA → Micro (RAAC v1)**: chạy `raac-orch tui --workspace "C:/work/my-project"` (hoặc thêm `--force-level L1|L2|L3 --topology star|chain|chain_review_loop`). Xem thêm [hướng dẫn orchestration](src/raac/orchestration/README.md).
-- **Riêng tầng Micro (MAS)**: chạy `raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter. Chọn được L1 Fixed, L2 Routing, L3 Collaboration (mặc định) và L4 Team Formation (Team Lead lập và đổi đội; chưa nghiệm thu với model thật). Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
+- **Riêng tầng Micro (MAS)**: chạy `raac-mas tui --workspace "C:/work/my-project"` và bấm Ctrl+Enter. Chọn được L1 Fixed và L3 Collaboration (mặc định). L2 Routing và L4 Team Formation cần điểm của Requirement Analyzer nên chỉ chạy qua `raac.orchestration` (web UI hoặc `--force-level`), nơi RA luôn chấm task trước. Xem [hướng dẫn TUI](docs/tui.md) về approval, history và phím tắt.
 
 Khung dự án Python >= 3.11 / LangGraph để xây dựng và so sánh bốn cấp điều phối agent.
 
@@ -60,7 +60,7 @@ giữa agent.
 │   ├── mas_cli.py                    # raac-mas: run-local, tui, run-chain, show-log
 │   ├── cli.py                        # raac: sandbox và benchmark L1–L3
 │   ├── tui/                          # Textual UI cho MAS, extra tùy chọn [tui]
-│   │   ├── app.py                    # chọn L1–L4/topology, panel, approval, history
+│   │   ├── app.py                    # chọn L1/L3/topology, panel, approval, history
 │   │   ├── bridge.py                 # worker asyncio, queue thông báo, hủy run
 │   │   └── state.py                  # replay JSONL, gộp delta, state có giới hạn
 │   ├── pre_executor/                 # tầng Macro trước MAS (python -m raac.pre_executor)

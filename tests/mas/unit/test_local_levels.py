@@ -117,25 +117,58 @@ async def test_invalid_level_fails_before_model_configuration(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('level', ['L2', 'L4'])
+@pytest.mark.parametrize('profile', [None, {}])
+async def test_profile_levels_refuse_to_run_without_a_profile(tmp_path, monkeypatch, level, profile):
+    from raac import mas_cli
+    results = Path(mas_cli.__file__).resolve().parents[2] / 'results'
+    before = set(results.iterdir()) if results.is_dir() else set()
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError('no model client may be built')
+
+    monkeypatch.setattr('raac.mas_cli.LLMClient', unexpected)
+    monkeypatch.setattr('raac.mas_cli.load_llm_config', unexpected)
+    with pytest.raises(DemoError, match='Requirement Analyzer'):
+        await run_local(tmp_path, 'Set VALUE to 2', level=level, requirement_profile=profile)
+    assert (set(results.iterdir()) if results.is_dir() else set()) == before
+
+
+@pytest.mark.parametrize('level', ['L2', 'L4'])
+def test_run_local_cli_offers_only_l1_and_l3(level, tmp_path, monkeypatch):
+    from raac import mas_cli
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError('no model client may be built')
+
+    monkeypatch.setattr('raac.mas_cli.LLMClient', unexpected)
+    monkeypatch.setattr('raac.mas_cli.load_llm_config', unexpected)
+    with pytest.raises(SystemExit):
+        mas_cli.main(['run-local', '--workspace', str(tmp_path), '--prompt', 'x', '--level', level])
+
+
+@pytest.mark.asyncio
 async def test_pilot_selects_levels(tmp_path, monkeypatch):
     pytest.importorskip('textual')
     from textual.widgets import Select
 
+    from raac.tui import app as app_module
     from raac.tui.app import MASApp
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'artifacts'))
     app = MASApp(workspace=tmp_path / 'workspace', prompt='Mock request')
     app.workspace.mkdir()
     async with app.run_test(size=(100, 30)) as pilot:
         assert app.dashboard.query_one('#level', Select).value == 'L3'
-        for level in ('L1', 'L2', 'L3', 'L4'):
+        for level in ('L1', 'L3'):
             app.set_level(level)
             await pilot.pause()
             assert app.dashboard.query_one('#topology', Select).disabled == (level != 'L3')
         app.set_level('L3')
         await pilot.pause()
         app.dashboard.query_one('#level', Select).focus()
-        await pilot.press('enter', 'down', 'enter')
-        assert app.dashboard.query_one('#level', Select).value == 'L4'
+        await pilot.press('enter', 'up', 'enter')
+        assert app.dashboard.query_one('#level', Select).value == 'L1'
+        assert [value for _, value in app_module.LEVEL_CHOICES] == ['L1', 'L3']
         await pilot.resize_terminal(60, 20)
         await pilot.pause()
         app.action_level()

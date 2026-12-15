@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_cmd.add_argument("--model", help="model ghi đè cho RA và Micro")
     run_cmd.add_argument("--force-level", choices=["L1", "L2", "L3", "L4"], help="ép level chạy đối chứng")
     run_cmd.add_argument("--always-run-ra", action="store_true",
-                         help="vẫn chạy Requirement Analyzer dù đang dùng --force-level (phục vụ benchmark thu thập profile)")
+                         help="vẫn chạy Requirement Analyzer khi ép L1/L3 (L2/L4 luôn chạy RA)")
     run_cmd.add_argument("--topology", choices=["chain", "chain_review_loop", "star"], help="topology khi chạy L3")
     run_cmd.add_argument("--hub", choices=["rules", "llm", "hybrid"], help="chế độ Hub khi chạy L3 star")
     run_cmd.add_argument("--auto-approve", action="store_true", help="tự duyệt tool/gate (benchmark/unattended)")

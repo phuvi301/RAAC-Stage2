@@ -209,9 +209,9 @@ def test_run_and_run_chain_are_l3_only_and_run_local_takes_the_level(capsys, tmp
     try:
         assert mas_cli.main(["run", "--project-dir", "x"]) == 0
         assert mas_cli.main(["run-chain", "--project-dir", "x"]) == 0
-        assert mas_cli.main(["run-chain", "--level", "L1", "--project-dir", "x"]) == 2  # L1/L2 go through run-local
-        assert mas_cli.main(["run-local", "--level", "L2", "--workspace", str(tmp_path), "--prompt", "do it"]) == 0
+        assert mas_cli.main(["run-chain", "--level", "L1", "--project-dir", "x"]) == 2  # L1 goes through run-local
+        assert mas_cli.main(["run-local", "--level", "L1", "--workspace", str(tmp_path), "--prompt", "do it"]) == 0
     finally:
         mas_cli.execute = original
-    assert seen == [("run", "L3"), ("run-chain", "L3"), ("run-local", "L2")]
+    assert seen == [("run", "L3"), ("run-chain", "L3"), ("run-local", "L1")]
     assert "run-local --workspace <thư mục code> --prompt-file <file> --level L1" in capsys.readouterr().err
