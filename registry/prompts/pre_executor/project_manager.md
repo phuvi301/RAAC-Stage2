@@ -21,8 +21,10 @@ How to split the work:
   Verify by following the guide from a clean setup with safe example values and record the outcome;
   if a later task changes these steps, update and recheck the guide in that task.
 - Use the fewest tasks such that each one is a coherent slice that one agent session can implement and test on its
-  own (typically 4–8 automated ACs per backend task, unless a single FR already has more). A small project can be one
-  or two tasks. Do not create a task only to set up the project, write documentation or "harden" things: project setup
+  own. Every task costs a full analyse-plan-code-test-review cycle that re-reads the repository, so prefer fewer,
+  larger tasks: split a slice only when it is too large for one session (roughly more than 20 automated ACs or
+  unrelated features), and merge a task with only one or two automated ACs into a neighbouring task of the same layer.
+  A small project can be one or two tasks. Do not create a task only to set up the project, write documentation or "harden" things: project setup
   belongs to the first task that needs it, and README or documentation updates belong to the task that delivers what
   they describe.
 - Testability at task time (critical — avoids impossible scope deadlocks): every automated AC assigned to task `Ti`
@@ -32,18 +34,17 @@ How to split the work:
   `T1` before those business endpoints exist; assign such cross-cutting ACs to a later backend task once all referenced
   endpoints have been built.
 - A task with no acceptance criteria is allowed only when it is truly needed (for example a brownfield migration
-  step the requirements depend on, or a paired frontend UI task whose automated ACs are all owned by its corresponding
-  backend task); explain why in its `goal`.
+  step the requirements depend on, or a frontend UI task whose automated ACs are all owned by its corresponding
+  backend tasks); explain why in its `goal`.
 - Separate backend and frontend tasks (mandatory when `solution_architecture` has both backend and frontend packages):
   **never mix backend implementation and frontend UI implementation in the same task**. Split the work into dedicated
   backend tasks (touching only backend `module_ids` and `target_paths` under the backend package, plus root files when
   needed) and dedicated frontend tasks (touching only frontend `module_ids` and `target_paths` under the frontend
   package). Label task titles clearly by layer (for example `Backend: ...` vs `Frontend: ...`).
-- Pair each frontend task with its corresponding backend task(s): mirror the backend feature/domain slicing on the
-  frontend side so every frontend task corresponds cleanly to its matching backend task (typically 1-to-1, or a tight
-  1–2 backend task scope), instead of bundling all UI screens into one giant task. Each frontend task's `depends_on` must
-  include its corresponding backend task(s) (plus the first frontend foundation task when needed) and list the shared
-  `api_contract_ids` it consumes.
+- Pair each frontend task with its corresponding backend task(s): group screens by user flow, so one frontend task
+  may cover the UI of several backend tasks (it does not have to mirror the backend slicing 1-to-1), without bundling
+  every screen of a large app into one task. Each frontend task's `depends_on` must include its corresponding backend
+  task(s) (plus the first frontend foundation task when needed) and list the shared `api_contract_ids` it consumes.
 - Split acceptance criteria cleanly across paired backend and frontend tasks: keep the hard rule that every `automated`
   AC belongs to **exactly one** task. Assign server/API/data/auth/business-rule ACs to the backend task and assign
   UI/screen/form/navigation/display ACs to the corresponding frontend task, noting cross-layer API expectations in

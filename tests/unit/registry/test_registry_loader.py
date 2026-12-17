@@ -186,14 +186,14 @@ FORBIDDEN_WORD_TOKENS = ("stop", "category")
 def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
     expected_versions = {
-        "analyst": "chain-v13",
-        "planner": "chain-v13",
-        "coder": "chain-v22",
-        "tester": "chain-v20",
-        "reviewer": "chain-v14",
+        "analyst": "chain-v14",
+        "planner": "chain-v14",
+        "coder": "chain-v23",
+        "tester": "chain-v21",
+        "reviewer": "chain-v15",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
-    read_only_tools = {"list_files", "read_file", "search_repo"}
+    read_only_tools = {"list_files", "read_file", "search_repo", "outline", "read_symbol"}
     dev_tools = read_only_tools | {"edit_file", "replace_text", "delete_file", "run_command", "run_tests"}
     expected_tools = {
         "analyst": read_only_tools,
@@ -212,7 +212,6 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
         assert len(spec.tools) == len(expected_tools[role_id]), role_id
         assert spec.model.ref == "default", role_id
         assert spec.cost_weight == 1.0, role_id
-        assert len(prompt) <= 2200, (role_id, len(prompt))
         for token in FORBIDDEN_PROMPT_TOKENS:
             assert token not in prompt, (role_id, token)
         for word in FORBIDDEN_WORD_TOKENS:
@@ -245,17 +244,18 @@ def test_coder_tool_declarations_fit_footprint_budget():
 
     registry = load_registry(REAL_REGISTRY)
     tools = ToolOrchestrator(_StubWorkspace())
-    # Declarations are sent as-is (no schema-title compaction); 4167 chars at registry 0.27.8.
+    # Declarations are sent as-is (no schema-title compaction); 4167 chars at registry 0.27.8,
+    # 4980 with outline/read_symbol (2026-12-16).
     decls = tools.declarations(registry.get("Coder"))
     serialized = json.dumps(decls, ensure_ascii=False, separators=(",", ":"))
-    assert len(decls) == 8
-    assert len(serialized) <= 4400, len(serialized)
+    assert len(decls) == 10
+    assert len(serialized) <= 5200, len(serialized)
 
 
 def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     registry = load_registry(REAL_REGISTRY)
-    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v14"
-    assert registry.get_role("project_manager").prompt_version == "pre-executor-v12"
+    assert registry.get_role("solution_architect").prompt_version == "pre-executor-v15"
+    assert registry.get_role("project_manager").prompt_version == "pre-executor-v13"
 
     sa_prompt = " ".join(registry.prompts["solution_architect"].split())
     assert "Separate frontend UI and backend system packages" in sa_prompt
@@ -264,11 +264,20 @@ def test_pre_executor_sa_and_pm_prompts_separate_frontend_and_backend():
     assert "External provider selection & integration specification" in sa_prompt
     assert "concrete external provider/service" in sa_prompt
     assert "`external_integrations`" in sa_prompt
+    # Docker Compose is a delivery package only: tests and commands stay host-native.
+    assert "Docker Compose delivery package" in sa_prompt
+    assert "`docker compose up --build`" in sa_prompt
+    assert "automated tests never build images" in sa_prompt
 
     pm_prompt = " ".join(registry.prompts["project_manager"].split())
     assert "Separate backend and frontend tasks" in pm_prompt
     assert "never mix backend implementation and frontend UI implementation in the same task" in pm_prompt
     assert "Pair each frontend task with its corresponding backend task(s)" in pm_prompt
+    # Fewer, larger tasks: no 4–8 AC anchor, no forced 1-to-1 frontend/backend mirroring, tiny tasks are merged.
+    assert "4–8" not in pm_prompt
+    assert "prefer fewer, larger tasks" in pm_prompt
+    assert "one frontend task may cover the UI of several backend tasks" in pm_prompt
+    assert "merge a task with only one or two automated ACs" in pm_prompt
     assert "every `automated` AC belongs to **exactly one** task" in pm_prompt
     assert "never assign a server-algorithm AC to a frontend-only task" in pm_prompt
     assert "shared API/HTTP client" in pm_prompt

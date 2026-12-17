@@ -19,6 +19,7 @@ from pathlib import Path  # Biểu diễn đường dẫn, ghép path và đọc
 
 from .patching import apply_repo_patch, apply_tool_patch, rebase_repo_patch  # Áp patch vào dữ liệu trong RAM, chưa ghi ổ đĩa.
 # excluded_directory: thư mục bỏ qua; repo_path: kiểm tra tên; test_path: đoán file test theo tên.
+from . import code_outline  # outline/read_symbol: symbol theo tree-sitter (TS/JS) hoặc ast (Python).
 from .paths import CONTEXT_DIR, excluded_artifact_file, excluded_directory, excluded_runtime_name, repo_path, safe_report_path, test_path
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
@@ -602,6 +603,23 @@ class WorkspaceTools:
         # Cắt tối đa 131072 ký tự (không phải byte); total_lines đếm toàn bộ file.
         return {"path": name or repo_path(path), "content": content[:131072], "total_lines": len(lines),
                 "truncated": len(content) > 131072}
+
+    # Danh sách symbol (hàm, class, method, type, describe/it) kèm khoảng dòng, thay cho đọc nguyên file.
+    def outline(self, path: str) -> dict:
+        data = self.read_file(path)
+        return code_outline.outline(data["path"], data["content"])
+
+    # Chỉ đọc thân một symbol (`Class.method`, `function`, tiêu đề test); không khớp thì trả danh sách ứng viên.
+    def read_symbol(self, path: str, symbol: str) -> dict:
+        data = self.read_file(path)
+        found, candidates = code_outline.find_symbol(data["path"], data["content"], symbol)
+        if found is None:
+            return {"path": data["path"], "symbol": symbol, "found": False,
+                    "candidates": candidates, "total_lines": data["total_lines"]}
+        lines = data["content"].splitlines(keepends=True)
+        return {"path": data["path"], "symbol": symbol, "found": True, "start_line": found.start,
+                "end_line": found.end, "total_lines": data["total_lines"],
+                "content": "".join(lines[found.start - 1:found.end])}
 
     # Tìm chuỗi trong các file văn bản, trả tên file và số dòng.
     # Tìm hàm, class, API hoặc nơi sử dụng một thành phần.

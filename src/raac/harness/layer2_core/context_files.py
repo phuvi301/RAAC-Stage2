@@ -16,12 +16,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from raac.harness.layer2_core.test_output import compact_test_report, needs_compaction
 from raac.harness.layer3_execution.tools.paths import CONTEXT_DIR
 
 # Task-chain roles that read context files; Hub, Router, Environment and pre-executor roles keep inputs inline.
 CONTEXT_FILE_ROLES = frozenset({"analyst", "planner", "coder", "tester", "reviewer", "security_reviewer"})
 
 _SAFE_SEGMENT = re.compile(r"[^A-Za-z0-9_.-]+")
+_REPO_MAP_COUNTS = re.compile(r"^# Repository map: (\d+) of (\d+) ")
 
 
 def segment(value: Any) -> str:
@@ -75,6 +77,63 @@ def write_context_file(project: Path, relative: str, value: Any, *, text: str | 
     return reference
 
 
+def repo_map_reference(project: Path, reference: Mapping[str, Any]) -> dict[str, Any]:
+    """The repo map reference as the file is now: Coder/Tester turns rebuild the file after the task message was made."""
+    current = dict(reference)
+    try:
+        data = (Path(project) / str(reference.get("path", ""))).read_bytes()
+    except (OSError, ValueError):
+        return current
+    text = data.decode("utf-8", "replace")
+    current.update(sha256=hashlib.sha256(data).hexdigest(), lines=text.count("\n"))
+    counts = _REPO_MAP_COUNTS.match(text)
+    if counts:
+        current.update(files_shown=int(counts.group(1)), files_total=int(counts.group(2)))
+    return current
+
+
+def refresh_repo_map(project: Path, root: Path, reference: Mapping[str, Any], focus_paths,
+                     max_chars: int = 6000) -> dict[str, Any] | None:
+    """Rebuild the task's repo map file in place from the workspace as it is now.
+
+    Called after a Coder or Tester turn: the files they created exist now, so they can be the map's focus and the
+    later roles read current line numbers. Returns the new reference, or None when nothing could be built (the old
+    file is then left as it was)."""
+    from raac.harness.layer3_execution.tools.code_outline import build_repo_map
+
+    path = str(reference.get("path") or "")
+    if not path.startswith(f"{CONTEXT_DIR}/") or not path.endswith("/repo_map.txt"):
+        return None
+    try:
+        built = build_repo_map(root, focus_paths, max_chars=max_chars)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not built["files_shown"]:
+        return None
+    current = write_context_file(project, path, None, text=built["text"])
+    current.update(files_total=built["files_total"], files_shown=built["files_shown"])
+    return current
+
+
+def role_context_dir(run_id: Any, work_id: Any, role_id: Any) -> str:
+    return f"{CONTEXT_DIR}/{segment(run_id)}/{segment(work_id)}/{segment(role_id)}"
+
+
+def externalize_test_report(report: Any, project: Path, directory: str, name: str | None = None) -> Any:
+    """Write a large test report to `<directory>/<name>` and return the short view that points to it.
+
+    Small reports come back unchanged. Without a name the file is named by content, so a later round's report
+    never overwrites a file an earlier message still points to."""
+    if not needs_compaction(report):
+        return report
+    if name is None:
+        digest = hashlib.sha256(json.dumps(report, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+        name = f"test_report-{digest[:12]}.json"
+    reference = write_context_file(project, f"{directory}/{segment(name)}", report)
+    reference.pop("sections", None)
+    return compact_test_report(report, reference)
+
+
 def externalize_request(request: dict, project: Path, role_id: str) -> None:
     """Move the global contract reference into `request["context_files"]` and write the repository listing to a
     file, replacing it with its reference. Mutates the role's own request copy."""
@@ -82,9 +141,15 @@ def externalize_request(request: dict, project: Path, role_id: str) -> None:
         return
     base = f"{CONTEXT_DIR}/{segment(request.get('run_id'))}/{segment(request.get('work_id'))}"
     artifacts = request.get("artifacts")
+    if isinstance(artifacts, dict) and isinstance(artifacts.get("test_report"), dict):
+        # Failing results and the output tail inline; every result and the full output in a file.
+        artifacts["test_report"] = externalize_test_report(
+            artifacts["test_report"], project, role_context_dir(request.get("run_id"), request.get("work_id"), role_id))
     task = artifacts.get("task") if isinstance(artifacts, dict) else None
     if isinstance(task, dict) and isinstance(task.get("global_contract_file"), dict):
         request["context_files"] = {"global_contract": task.pop("global_contract_file")}
+    if isinstance(task, dict) and isinstance(task.get("repo_map_file"), dict):
+        request.setdefault("context_files", {})["repo_map"] = repo_map_reference(project, task.pop("repo_map_file"))
     listing = request.get("repository_files")
     if isinstance(listing, list):
         # Changes every activation, so it stays a separate round-state key at the end of the message.

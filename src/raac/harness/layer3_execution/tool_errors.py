@@ -7,6 +7,7 @@ exception text is never forwarded, because it can carry host paths or file conte
 import errno
 
 from raac.common.errors import PatchFormatError, RejectedEditError, SourceModifiedError
+from raac.harness.layer3_execution.tools.code_outline import OutlineUnavailable
 
 
 
@@ -61,6 +62,9 @@ def describe_tool_error(exc: BaseException) -> dict:
         kind, text = _OS_ERRORS.get(exc.errno, ("FileOperationFailed", "The file operation failed."))
         return {"error": text, "error_kind": kind}
     message = str(exc)
+    if isinstance(exc, OutlineUnavailable):
+        # Framework text (unsupported file type / parser missing), never file content.
+        return {"error": message[:300], "error_kind": "OutlineUnavailable"}
     if isinstance(exc, PermissionError):
         # Raised by the framework's own role rules, so the message is a static sentence.
         return {"error": message[:300] or "This role may not perform that operation.", "error_kind": "RoleNotAllowed"}

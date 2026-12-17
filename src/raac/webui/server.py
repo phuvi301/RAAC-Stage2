@@ -196,6 +196,7 @@ def summary_note(option: dict | None) -> str:
     return f" · tóm tắt context khi vượt {option['trigger_tokens']:,} token"
 
 
+
 def _orch_usage(state) -> dict:
     """Token của các lần chạy MAS (mỗi task một hoặc nhiều run), tách khỏi token tầng Macro."""
     total = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}

@@ -84,6 +84,25 @@ def _rewrite_task_incoming(incoming, requirement) -> None:
             incoming[key] = "artifacts.task"
 
 
+# Roles after the Planner work from the plan: the Analyst's file anchors and the conflicts the plan already resolved
+# are Planner input only. Coder and Tester keep only assumptions that change behaviour (their test oracle); the
+# Reviewer keeps every assumption to check the readings against the patch.
+SPEC_AFTER_PLAN_DROPPED = ("code_context", "conflicts")
+SPEC_PROJECTED_ROLES = frozenset({"Coder", "Tester", "Reviewer", "Security Reviewer"})
+
+
+def project_spec(spec: dict, role: str, *, has_plan: bool) -> dict:
+    """The part of the Analyst spec a role uses; Analyst and Planner (and runs without a plan) keep all of it."""
+    if role not in SPEC_PROJECTED_ROLES or not has_plan:
+        return spec
+    view = {key: value for key, value in spec.items() if key not in SPEC_AFTER_PLAN_DROPPED}
+    assumptions = view.get("assumptions")
+    if role in {"Coder", "Tester"} and isinstance(assumptions, list):
+        view["assumptions"] = [item for item in assumptions
+                               if not isinstance(item, dict) or item.get("affects_behavior", True) is not False]
+    return view
+
+
 def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = False) -> dict:
     """Select the role handoff before the runner receives it; reports are passed through unclipped.
 
@@ -140,6 +159,8 @@ def prepare_role_request(request: dict, *, role: str, keep_requirement: bool = F
                 incoming[key] = "environment_report"
     # Resolve duplicate incoming payloads first, so they cannot reintroduce a
     # full plan after filtering. The generated references still resolve here.
+    if isinstance(artifacts, dict) and isinstance(artifacts.get("spec"), dict):
+        artifacts["spec"] = project_spec(artifacts["spec"], role, has_plan=isinstance(artifacts.get("plan"), dict))
     plan = artifacts.get("plan") if isinstance(artifacts, dict) else None
     if isinstance(plan, dict) and role == "Tester":
         # Independent oracles come from the Analyst's spec/AC, not implementation.

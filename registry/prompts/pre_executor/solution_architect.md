@@ -59,6 +59,17 @@ Ground rules:
   sequence numbers to features (not "V1 common … V9 payout"); write the rule instead, for example "each schema change
   adds a new V{n}__description.sql with the next free n and never edits an existing migration". Planned file names
   in `files` are planned values that tasks may renumber.
+- Docker Compose delivery package (mandatory when the system has a server or web UI to start, unless the user
+  explicitly forbids Docker): this is packaging, not a feature, so it does not conflict with serving `ba_spec`
+  exactly. The finished product must start with one `docker compose up --build` from the repository root, without
+  installing the language runtime. Plan in `files`: one `Dockerfile` per runnable package (multi-stage build, slim
+  runtime image), a `.dockerignore` beside each, a root `docker-compose.yml` (one service per runnable component, plus
+  the database service when the stack has one; published host port; named volume for persistent data; environment
+  with working defaults; `depends_on` with a healthcheck where startup order matters) and a "Chạy bằng Docker" section
+  in the root `README.md`. Every variable the compose file reads has a working default. Docker is delivery only:
+  modules and code do not depend on it, and `install_command`, `build_command`, `run_command` and `test_command` stay
+  host-native commands without Docker, so automated tests never build images. Record it in one `ADR-n` and one
+  concise `CON-n`.
 - Do not invent technical details that need not be fixed at system level; put real uncertainties in
   `open_assumptions`.
 

@@ -1,0 +1,69 @@
+% Bản đề xuất thay cho dòng 1036--1089 của Report_DACN.tex.
+% Phạm vi đối chiếu: tuan-new, 135d138, registry 0.28.0.
+\subsection{Kiến trúc thực thi Micro và các thành phần dùng chung}
+
+\cach Sau khi chọn mức phối hợp cho một tác vụ, hệ thống cần giải quyết hai bài toán. Đồ thị cộng tác xác định tác nhân nào nhận việc tiếp theo và khi nào dừng. Trong từng lần nhận việc, bộ thực thi \texttt{AgentRunner} quản lý quá trình gọi mô hình, sử dụng công cụ và tạo kết quả bàn giao. Việc tách hai phạm vi này cho phép thay đổi cách tổ chức nhóm trong khi giữ chung cơ chế thực thi từng tác nhân.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw=mathblue,rounded corners,align=center,font=\small,inner sep=6pt},
+    link/.style={->,thick,>=stealth}]
+    \node[box,text width=11.6cm] (task) {Tác vụ Micro và mức phối hợp đã chọn\\RAAC v1 tự chọn L1--L3 hoặc người vận hành chỉ định L1--L4};
+    \node[box,text width=5.25cm,below=0.65cm of task,xshift=-3.05cm] (engine) {L1, L2, L4\\\texttt{Engine} và \texttt{CollaborationState}};
+    \node[box,text width=5.25cm,below=0.65cm of task,xshift=3.05cm] (chain) {L3\\Đồ thị riêng với \texttt{ChainState}};
+    \node[box,text width=11.6cm,below=0.65cm of engine,xshift=3.05cm] (runner) {\texttt{AgentRunner} thực thi từng vai trò\\Prompt, ngữ cảnh, mô hình, công cụ, phê duyệt và checkpoint};
+    \node[box,text width=11.6cm,below=0.65cm of runner] (out) {Đồ thị kiểm tra bằng chứng và trả kết quả MAS\\Khi MAS đạt, orchestration đánh giá Task Gate theo cấu hình};
+    \draw[link] (task.south -| engine.north) -- (engine.north);
+    \draw[link] (task.south -| chain.north) -- (chain.north);
+    \draw[<->,thick] (engine.south) -- (engine.south |- runner.north);
+    \draw[<->,thick] (chain.south) -- (chain.south |- runner.north);
+    \draw[link] (runner) -- (out);
+\end{tikzpicture}
+\caption{Hai đường thực thi Micro dùng chung vòng đời tác nhân trong chế độ cục bộ}
+\label{fig:harness-4layer}
+\end{figure}
+
+\subsubsection{Vòng đời, mô hình và kiểm soát thực thi}
+\cach Kiến trúc Agent Harness phân chia trách nhiệm thành bốn lớp. Lớp thứ nhất quản lý vòng đời của từng tác nhân, lớp thứ hai chuẩn bị ngữ cảnh, lớp thứ ba thực thi công cụ và lớp thứ tư dành cho kết nối giao thức ngoài. Trong phiên bản khảo sát, lớp kết nối mới là phần dự kiến mở rộng. Bốn lớp này độc lập với bốn mức phối hợp L1--L4.
+
+\cach Ở lớp vòng đời, tác nhân có thể lập kế hoạch, đề nghị dùng công cụ, chờ người dùng phê duyệt, nhận kết quả và tiếp tục suy luận. Hệ thống lưu trạng thái tác nhân bằng SQLite ở chế độ WAL. Trạng thái này có phạm vi khác với tiến độ của đồ thị cộng tác và trạng thái các tác vụ trong dự án. Khi phân tích một lần chạy tiếp, cần xác định rõ dữ liệu được khôi phục thuộc phạm vi nào.
+
+\cach Bộ gọi mô hình phân biệt tác vụ suy luận và tác vụ ra quyết định. Chẳng hạn, Router của L2 và Hub của L3 có thể sử dụng cấu hình mô hình quyết định riêng. Mỗi vai trò có tập công cụ và giới hạn lượt gọi được khai báo trong registry. Bộ thực thi kiểm tra ngân sách token, giới hạn thời gian và điều kiện sử dụng công cụ. Kết quả kiểm thử được đối chiếu với dữ liệu thực thi do hệ thống ghi nhận.
+
+\subsubsection{Hợp đồng bàn giao và khả năng truy vết}
+\cach Registry quản lý các nhóm vai trò \texttt{core}, \texttt{extended}, \texttt{pre\_executor} và \texttt{ra}. Khi tiếp nhận kết quả, hệ thống kiểm tra cấu trúc đầu ra theo vai trò. Với các bước kiểm thử và đánh giá, mã băm của bản thay đổi giúp phát hiện báo cáo thuộc phiên bản mã khác. Mỗi kết quả thực nghiệm cần đi kèm phiên bản registry, mã băm prompt, cấu hình hiệu lực và mã định danh lần chạy để có thể đối chiếu.
+
+\subsection{Quản lý ngữ cảnh và Global Contract}
+
+\subsubsection{Phân phối dữ liệu theo tác vụ và vai trò}
+\cach Khi chạy qua orchestration cục bộ, hệ thống trích các ràng buộc, giao diện, mô hình dữ liệu và thông tin môi trường liên quan đến tác vụ. Phần hợp đồng này được lưu trong tệp chỉ đọc \texttt{global\_contract.json} theo mã tác vụ. Vai trò được hỗ trợ nhận đường dẫn và chỉ mục theo dòng để đọc phần cần dùng. Ví dụ, Coder tra giao diện API trước khi sửa hàm, còn Tester tra hợp đồng môi trường trước khi chọn lệnh kiểm thử.
+
+\cach Cơ chế trên áp dụng cho Analyst, Planner, Coder, Tester, Reviewer và Security Reviewer khi đáp ứng điều kiện thực thi cục bộ và có quyền đọc tệp. Router và Hub nằm ngoài danh sách chuyển tham chiếu sang \texttt{context\_files}. Muốn xác nhận một tác nhân đã đọc đúng nội dung, cần kiểm tra vết gọi công cụ của lần chạy. Quyền truy cập tệp chỉ thể hiện khả năng đọc.
+
+\subsubsection{Theo dõi kích thước yêu cầu và tóm tắt lịch sử}
+\cach Bộ dựng prompt sắp xếp dữ liệu tác vụ và kết quả từng vòng trước khi gọi mô hình. Hệ thống ước lượng kích thước yêu cầu và theo dõi phần đầu nội dung có thể tái sử dụng. Số token ước lượng phục vụ phân tích ngữ cảnh. Khi đánh giá chi phí, nhóm sử dụng số liệu do nhà cung cấp trả về và ghi nhận các lần gọi thiếu dữ liệu.
+
+\cach Với chính sách tóm tắt được bật, khi yêu cầu vượt ngưỡng và có đủ lịch sử để rút gọn, mô hình của chính vai trò đó tạo một bản tóm tắt phần hội thoại cũ. Hệ thống giữ nguyên chỉ dẫn hệ thống, thông điệp tác vụ và các lượt gần nhất cùng kết quả công cụ tương ứng. Nếu lần gọi tóm tắt thất bại, tác nhân tiếp tục với lịch sử hiện có. Cấu hình khảo sát mặc định tắt chức năng này, đặt ngưỡng 300\,000 token ước lượng và giữ ba lượt gần nhất khi bật. Lần gọi tạo tóm tắt cũng phát sinh chi phí và cần được tính trong phép so sánh.
+
+\subsection{Bốn mức phối hợp tác nhân}
+
+\cach Điểm khác nhau giữa các mức là loại quyết định mà hệ thống được phép thay đổi. L1 cố định vai trò, L2 lựa chọn vai trò trong danh mục, L3 thay đổi đường bàn giao trong đồ thị và L4 cho phép điều chỉnh thành phần đội theo vòng.
+
+\subsubsection{L1 -- Quy trình với tập vai trò cố định}
+\cach Luồng chuẩn lần lượt thực hiện phân tích yêu cầu, lập kế hoạch, viết mã, kiểm thử và đánh giá mã. Khi kiểm thử phát hiện lỗi phía sản phẩm hoặc đánh giá yêu cầu sửa và còn lượt, hệ thống có thể chuyển lại cho tác nhân viết mã. Cấu hình hiện tại cho phép tối đa hai lượt viết mã. Tính cố định của L1 nằm ở thành phần đội và quy tắc chuyển bước.
+
+\subsubsection{L2 -- Lựa chọn vai trò theo yêu cầu}
+\cach Router đề xuất các vai trò cần tham gia. Coder và Tester là bắt buộc. Analyst, Planner, Security Reviewer và Reviewer được chọn theo tác vụ. Khi có hồ sơ yêu cầu, hệ thống áp dụng ngưỡng tối thiểu về vai trò theo điểm và độ tin cậy của từng trục. Ví dụ, điểm bảo mật từ 3 trở lên yêu cầu Security Reviewer và Reviewer theo cấu hình khảo sát.
+
+\cach Sau khi kiểm thử đạt ở vòng đầu, hệ thống có thể bỏ bước Reviewer nếu bản sửa nhỏ, không chạm đường dẫn nhạy cảm và Reviewer không thuộc nhóm bắt buộc theo hồ sơ. Khi quyết định định tuyến không hợp lệ và thuộc trường hợp dự phòng, hệ thống dùng đầy đủ danh mục L2. Nhật ký lưu các vai trò đã chọn và nguyên nhân thay đổi.
+
+\subsubsection{L3 -- Phối hợp theo đồ thị}
+\cach Hệ thống chọn một trong ba đồ thị trước khi chạy. Với \texttt{chain}, phản hồi kiểm thử có thể đưa tác vụ về Coder. Với \texttt{chain\_review\_loop}, Reviewer còn có thể yêu cầu Coder sửa cục bộ hoặc Planner lập lại kế hoạch. Với \texttt{star}, mỗi vai trò trả quyền điều phối về Hub. Sau khi Analyst cập nhật đặc tả, Hub phải chuyển sang Planner. Khi Coder trả lại cùng bản sửa, Hub chặn việc gọi lại Coder trực tiếp.
+
+\cach Hub tính tập lựa chọn hợp lệ và bước mặc định. Chế độ \texttt{rules} dùng luật, \texttt{llm} hỏi mô hình khi còn nhiều lựa chọn, còn \texttt{hybrid} chỉ hỏi trong các tình huống như lỗi lặp, nguyên nhân chưa rõ, thiếu tiến triển hoặc phản hồi từ chối cần xử lý. Cấu hình Star cho phép tối đa 12 lượt giao việc và ba lượt Coder trong toàn bộ lần chạy. Riêng đồ thị phản hồi Reviewer đặt lại hạn mức Coder theo chu kỳ.
+
+\subsubsection{L4 -- Hình thành và điều chỉnh đội}
+\cach Team Lead đề xuất thành viên, chuyên môn và thứ tự thực hiện theo từng vòng. Hệ thống hỗ trợ các vai trò như Advisor và Specialist Reviewer. Bộ kiểm định áp dụng ràng buộc về vai trò bắt buộc, thứ tự công việc, thành viên còn giữ vấn đề cần giải quyết và số thành viên chuyên biệt được tạo. Nếu đề xuất vi phạm ràng buộc, hệ thống giữ đội hiện tại hoặc dùng đội mặc định ở vòng đầu. Cấu hình khảo sát giới hạn ba vòng và tối đa ba thành viên mới có mô tả chuyên môn trong một lần chạy.
+
+\cach Trong phiên bản khảo sát, người vận hành có thể chỉ định L4 khi chạy cục bộ. Bộ điều phối RAAC v1 vẫn tự chọn giữa L1, L2 và L3. Các đối chứng chính của câu hỏi Q2 giữ phạm vi ba mức này. Việc đánh giá L4 cần được báo cáo riêng khi có dữ liệu tương ứng.

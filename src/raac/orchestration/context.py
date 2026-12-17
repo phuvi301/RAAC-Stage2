@@ -435,6 +435,27 @@ def _build_toolchain_info(
     return info
 
 
+def write_repo_map_file(workspace: Path, task_id: str, target_paths: Sequence[str] = (),
+                        max_chars: int = 6000) -> dict[str, Any] | None:
+    """Write `.raac/context/<task>/repo_map.txt`: source signatures ranked toward the task's target paths.
+
+    Built from the workspace as the task starts; the harness rebuilds the same file after each Coder/Tester turn
+    (`context_files.refresh_repo_map`). Returns its reference, or None when the repository has no supported source
+    file yet (a bootstrap task) or the outline parser is unavailable."""
+    from raac.harness.layer3_execution.tools.code_outline import build_repo_map
+
+    try:
+        built = build_repo_map(workspace, target_paths, max_chars=max_chars)
+    except (OSError, ValueError, RecursionError):  # optional context: never block the task
+        return None
+    if not built["files_shown"]:
+        return None
+    reference = write_context_file(workspace, f"{CONTEXT_DIR}/{segment(task_id)}/repo_map.txt", None,
+                                   text=built["text"])
+    reference.update(files_total=built["files_total"], files_shown=built["files_shown"])
+    return reference
+
+
 def write_contract_file(workspace: Path, task_id: str, contract: Mapping[str, Any],
                         target_paths: Sequence[str] = ()) -> dict[str, Any]:
     """Write the task's global contract to `.raac/context/<task>/global_contract.json`, one list entry per line.
@@ -560,6 +581,9 @@ def build_micro_task_artifact(
         del artifact["global_contract"]
         artifact["global_contract_file"] = write_contract_file(context_dir, task["id"], global_contract,
                                                               task.get("target_paths") or [])
+        repo_map = write_repo_map_file(context_dir, task["id"], task.get("target_paths") or [])
+        if repo_map:
+            artifact["repo_map_file"] = repo_map
     optional = {
         "functional_requirements": functional_requirements,
         "integration_notes": task.get("integration_notes"),

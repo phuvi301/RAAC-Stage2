@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -27,11 +28,33 @@ class AcceptanceCriterion(StructuredOutput):
     description: Text
 
 
+def _clip(limit: int):
+    """Shorten an over-long string instead of rejecting the whole role output."""
+    def clip(value):
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > limit:
+                return value[:limit - 1].rstrip() + "…"
+        return value
+    return clip
+
+
+def Brief(limit: int):  # noqa: N802 -- type factory
+    """Text whose schema shows `maxLength` to the model; longer values are clipped, never an invalid output.
+
+    The Analyst spec is resent to later roles on every call, so its prose has a size budget."""
+    return Annotated[Text, BeforeValidator(_clip(limit)), Field(json_schema_extra={"maxLength": limit})]
+
+
+# Analyst spec budget (items per list, characters per entry); the schema shows it, validation clips to it.
+ANALYST_LIMITS = {"code_context": 12, "conflicts": 6, "assumptions": 8}
+
+
 class Assumption(StructuredOutput):
     """A reading the Analyst chose because the request leaves a behaviour undecided; nobody is asked during a run."""
 
-    question: Text
-    assumption: Text
+    question: Brief(200)
+    assumption: Brief(300)
     affects_behavior: bool = True
 
 
@@ -40,15 +63,34 @@ class CodeAnchor(StructuredOutput):
 
     path: Text
     symbol: str = ""
-    note: Text
+    note: Brief(240)
 
 
 class AnalystOutput(StructuredOutput):
-    code_context: list[CodeAnchor] = Field(default_factory=list)
-    conflicts: list[Text] = Field(default_factory=list)
-    assumptions: list[Assumption] = Field(default_factory=list)
+    code_context: list[CodeAnchor] = Field(default_factory=list,
+                                           json_schema_extra={"maxItems": ANALYST_LIMITS["code_context"]})
+    conflicts: list[Brief(300)] = Field(default_factory=list,
+                                        json_schema_extra={"maxItems": ANALYST_LIMITS["conflicts"]})
+    assumptions: list[Assumption] = Field(default_factory=list,
+                                          json_schema_extra={"maxItems": ANALYST_LIMITS["assumptions"]})
     acceptance_criteria: list[Text] = Field(default_factory=list)
     constraints: list[Text] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def keep_within_budget(cls, data):
+        """Keep the first entries of an over-long list; assumptions that change behaviour are kept first."""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        assumptions = data.get("assumptions")
+        if isinstance(assumptions, list) and len(assumptions) > ANALYST_LIMITS["assumptions"]:
+            data["assumptions"] = sorted(assumptions, key=lambda item: isinstance(item, dict)
+                                         and item.get("affects_behavior", True) is False)
+        for key, limit in ANALYST_LIMITS.items():
+            if isinstance(data.get(key), list):
+                data[key] = data[key][:limit]
+        return data
 
 
 class PlanStep(StructuredOutput):

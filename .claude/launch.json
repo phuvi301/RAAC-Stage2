@@ -4,8 +4,56 @@
     {
       "name": "raac-webui",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "raac.webui", "--port", "8790", "--no-open"],
+      "runtimeArgs": [
+        "-m",
+        "raac.webui",
+        "--port",
+        "8790",
+        "--no-open"
+      ],
       "port": 8790
+    },
+    {
+      "name": "raac-webui-latex-v3",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "raac.webui",
+        "--port",
+        "8791",
+        "--no-open",
+        "--workspace",
+        "C:\\Users\\Tuan\\Desktop\\RAAC\\RAAC\\RAAC-Stage2\\currentProject\\latex-webapp-v3"
+      ],
+      "port": 8791
+    },
+    {
+      "name": "raac-webui-split-bill",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "raac.webui",
+        "--port",
+        "8792",
+        "--no-open",
+        "--workspace",
+        "C:\\Users\\Tuan\\Desktop\\RAAC\\RAAC\\RAAC-Stage2\\currentProject\\split-bill"
+      ],
+      "port": 8792
+    },
+    {
+      "name": "raac-webui-flash-card-v2",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "raac.webui",
+        "--port",
+        "8793",
+        "--no-open",
+        "--workspace",
+        "C:\\Users\\Tuan\\Desktop\\RAAC\\RAAC\\RAAC-Stage2\\currentProject\\flash-card-v2"
+      ],
+      "port": 8793
     }
   ]
 }

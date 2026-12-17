@@ -9,7 +9,7 @@ from rich.markup import escape
 
 FILE_TOOLS = frozenset({
     "read_file", "write_file", "edit_file",
-    "replace_text", "list_files", "search_repo",
+    "replace_text", "list_files", "search_repo", "outline", "read_symbol",
     "delete_file", "create_file",
 })
 SHELL_TOOLS = frozenset({

@@ -132,6 +132,17 @@ def hydrate_messages(role: LoadedRole, request: dict) -> list[dict]:
         )
     if "read_file" in allowed and isinstance(request.get("repository_files"), dict):
         tool_guidance += " repository_files.path is the current file listing (read_file it, or use list_files)."
+    if "outline" in allowed:
+        tool_guidance += (
+            " Every tool result stays in all later calls of this activation, so read narrowly: for a source file you"
+            " will not edit, call outline (symbols with line ranges, no bodies) and then read_symbol or read_file with"
+            " start_line/end_line for the part you need. Read a whole file only when you will edit most of it."
+        )
+    if "read_file" in allowed and isinstance((request.get("context_files") or {}).get("repo_map"), dict):
+        tool_guidance += (
+            " context_files.repo_map is a read-only map of the repository's source files ranked by relevance to this"
+            " task (signatures with line ranges); read it before exploring with list_files/search_repo."
+        )
     if "replace_text" in allowed:
         tool_guidance += " replace_text supports either one old_text/new_text pair or an edits list for multiple exact edits in the same file."
     sections.append(tool_guidance)
