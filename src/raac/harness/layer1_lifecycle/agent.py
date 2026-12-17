@@ -29,7 +29,13 @@ from raac.harness.layer2_core.context_summary import (
     summary_message,
     summary_policy,
 )
-from raac.harness.layer2_core.context_files import externalize_request
+from raac.harness.layer2_core.context_files import (
+    CONTEXT_FILE_ROLES,
+    externalize_request,
+    externalize_test_report,
+    refresh_repo_map,
+    role_context_dir,
+)
 from raac.harness.layer2_core.prompt_hydrator import hydrate_messages
 from raac.llm.client import CompletionFormatError, has_dsml_tool_call
 from raac.registry.output_formats import validate_unified_diff
@@ -315,6 +321,8 @@ class AgentRunner:
                 stack=frames,
             )
             raise
+        if not docker_mode and role.spec.id in ("coder", "tester"):
+            self._refresh_repo_map(request, context)
         self.client.trace_event(
             context,
             "agent_completed",
@@ -322,6 +330,24 @@ class AgentRunner:
             runtime=output.runtime if isinstance(output, RoleHandoff) else {},
         )
         return output
+
+    def _refresh_repo_map(self, request: dict, context: dict) -> None:
+        """Rebuild the task's repo map after a Coder/Tester turn, focused on the task targets and changed files."""
+        reference = (request.get("context_files") or {}).get("repo_map")
+        if not isinstance(reference, dict):
+            return
+        workspace = self.tools.workspace
+        task = (request.get("artifacts") or {}).get("task") or {}
+        targets = task.get("target_paths") or [
+            *(task.get("existing_target_files") or []), *(task.get("missing_target_paths") or [])]
+        changed = sorted({*getattr(workspace, "coder_paths", ()), *getattr(workspace, "tester_paths", ())})
+        focus = [str(item.get("path") if isinstance(item, dict) else item) for item in targets] + changed
+        rebuilt = refresh_repo_map(workspace.project, workspace.root, reference, focus)
+        if rebuilt is not None:
+            self.client.trace_event(context, "repo_map_refreshed", path=rebuilt["path"],
+                                    changed=rebuilt["sha256"] != reference.get("sha256"),
+                                    files_shown=rebuilt["files_shown"], files_total=rebuilt["files_total"],
+                                    focus_paths=len(focus))
 
     def _emit(self, state, **event):
         self.client.trace.emit(state["context"], **event)
@@ -1042,9 +1068,35 @@ class AgentRunner:
                 }
         state.update(observation=observation, phase="observe")
 
+    def _test_run_view(self, state, call, observation):
+        """Model-facing copy of a run_tests observation: failing tests and the output tail, with the full report in
+        a read-only `.raac/context/` file. `last_test_run`, the runtime report and the trace keep the full result."""
+        function = call.get("function") or {}
+        role = self.registry.get(state["context"]["role"])
+        if (
+            function.get("name") != "run_tests"
+            or not observation.get("ok")
+            or not isinstance(observation.get("result"), dict)
+            or role.spec.id not in CONTEXT_FILE_ROLES
+            or "read_file" not in role.spec.tools
+            or getattr(self.tools.workspace, "execution_mode", "local") == "docker"
+        ):
+            return observation
+        context = state["context"]
+        try:
+            view = externalize_test_report(
+                observation["result"],
+                self.tools.workspace.project,
+                role_context_dir(context.get("run_id"), context.get("work_id"), role.spec.id) + "/tests",
+                f"{call['id']}.json",
+            )
+        except OSError:
+            return observation
+        return observation if view is observation["result"] else {**observation, "result": view}
+
     async def _observe(self, state):
         call = state["calls"][state["tool_index"]]
-        observation = state.pop("observation")
+        observation = self._test_run_view(state, call, state.pop("observation"))
         state["messages"].append(
             {
                 "role": "tool",

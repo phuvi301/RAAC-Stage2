@@ -2,10 +2,12 @@ id: coder
 role: Coder
 group: core
 prompt: prompts/coder.md
-prompt_version: chain-v22
+prompt_version: chain-v23
 tools:
   - list_files
   - search_repo
+  - outline
+  - read_symbol
   - read_file
   - edit_file
   - replace_text

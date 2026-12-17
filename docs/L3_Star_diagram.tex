@@ -1,0 +1,114 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=16mm]{geometry}
+\usepackage{fontspec,tikz}
+\usetikzlibrary{arrows,calc}
+\setmainfont{Arial}
+\setmonofont{Consolas}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\definecolor{ink}{HTML}{18304B}
+\definecolor{teal}{HTML}{006A64}
+\definecolor{blue}{HTML}{285CA0}
+\definecolor{rust}{HTML}{A44323}
+\color{ink}
+\tikzset{b/.style={draw=ink!50,fill=ink!4,rounded corners=4pt,minimum height=10mm,text width=43mm,align=center,font=\small,inner sep=4pt},
+q/.style={b,draw=blue,fill=blue!6,text=blue,font=\small\bfseries},
+r/.style={b,draw=teal,fill=teal!7,text=teal,font=\small\bfseries},
+e/.style={b,draw=rust,fill=rust!6,text=rust},
+a/.style={->,>=stealth,thick,draw=ink!80},
+lab/.style={font=\footnotesize,fill=white,inner sep=1pt}}
+\newcommand{\head}[3]{{\small\bfseries\color{teal} RAAC \quad / \quad L3 STAR v5 \hfill #1 \ / \ 03}\par
+{\color{teal}\rule{\linewidth}{0.8pt}}\par\vspace{4mm}
+{\fontsize{21}{25}\selectfont\bfseries #2\par}\vspace{3mm}#3\par\vspace{4mm}}
+\newcommand{\sub}[1]{\par\vspace{3mm}{\large\bfseries\color{teal}#1}\par\vspace{1.5mm}}
+\newcommand{\itemrule}[2]{\par\smallskip\textbf{#1.} #2\par}
+\newcommand{\foot}[1]{\vfill{\color{ink!35}\rule{\linewidth}{0.5pt}}\par{\footnotesize #1\hfill \texttt{135d138}}}
+\begin{document}
+\raggedright
+\head{01}{Rules — Hub chọn theo luật}{Sau mỗi lượt, Hub đọc trạng thái chung và xác định tập hành động hợp lệ. Rules luôn chọn bước mặc định do Python tính. Các role nghiệp vụ vẫn có thể gọi mô hình.}
+\begin{center}
+\begin{tikzpicture}
+\node[q] (s) at (0,0) {Chưa có đặc tả?};
+\node[r] (an) at (7.7,0) {Analyst};
+\node[q] (p) at (0,-2.05) {Đặc tả vừa được\\làm lại?};
+\node[r] (pl) at (7.7,-2.05) {Bắt buộc Planner};
+\node[q] (c) at (0,-4.1) {Coder trả lại\\cùng bản sửa?};
+\node[e] (st) at (7.7,-4.1) {Chặn Coder, xét bằng chứng hiện có};
+\node[q] (m) at (0,-6.15) {Thiếu kế hoạch hoặc\\chưa có bản sửa?};
+\node[r] (co) at (7.7,-6.15) {Thiếu kế hoạch → Planner\\Có kế hoạch → Coder};
+\node[q] (t) at (0,-8.2) {Chưa có báo cáo test\\cho bản sửa?};
+\node[r] (te) at (7.7,-8.2) {Tester hoặc Coder nếu vừa lập lại kế hoạch};
+\node[b,text width=64mm] (f) at (0,-10.25) {Xét test, review và hạn mức\\theo các luật bên dưới};
+\foreach \x/\y in {s/an,p/pl,c/st,m/co,t/te}{\draw[a] (\x) -- node[lab]{Có} (\y);}
+\foreach \x/\y in {s/p,p/c,c/m,m/t,t/f}{\draw[a] (\x) -- node[lab]{Không} (\y);}
+\end{tikzpicture}
+\end{center}
+{\small Sơ đồ mô tả một lần chọn bước khi còn ngân sách. Sau khi role hoàn thành, quyền điều phối trở về Hub. Mỗi lần giao việc tiêu thụ một lượt.}
+\sub{Khi đã có báo cáo kiểm thử}
+\itemrule{Test chưa đạt}{Lỗi sản phẩm thông thường và còn lượt sửa thì chọn Coder. Nếu hết lượt hoặc lỗi thuộc bộ test, chọn Reviewer khi chưa review, sau đó kết thúc.}
+\itemrule{Test đạt}{Chuyển Reviewer. Nếu review yêu cầu sửa và còn cả hai hạn mức, chọn Planner khi còn tiêu chí nghiệm thu chưa được bao phủ, ngược lại chọn Coder.}
+\itemrule{Dừng}{Khi đã PASS, Reviewer yêu cầu dừng hẳn hoặc hết lượt phản hồi sau test đạt, chọn Finish. Nếu đã dùng hết 12 lượt giao việc mặc định, Hub không giao thêm.}
+\sub{Ví dụ}
+Khi Analyst sửa đặc tả, Hub buộc Planner cập nhật kế hoạch trước. Nếu đã có bản sửa cũ và vẫn còn lượt Coder, Rules chọn Coder triển khai theo kế hoạch mới rồi mới yêu cầu kiểm thử.
+\foot{Luật mặc định và nhánh ưu tiên \quad / \quad hub\_policy.py}
+\newpage
+\head{02}{LLM — Hub chọn trong tập hợp lệ}{Khi còn nhiều hướng xử lý, Hub hỏi mô hình. Framework xác định các lựa chọn hợp lệ trước khi gọi, kiểm tra câu trả lời và ghi lại quyết định sau khi gọi.}
+\begin{center}
+\begin{tikzpicture}
+\node[b,text width=59mm] (a) at (0,0) {Đọc trạng thái, tính danh sách hợp lệ\\và bước mặc định};
+\node[q] (b) at (0,-1.85) {Cần giao thêm việc\\nhưng hết lượt?};
+\node[e] (x) at (7.6,-1.85) {Buộc kết thúc\\\texttt{forced}};
+\node[q] (c) at (0,-3.7) {Có ít nhất hai\\lựa chọn hợp lệ?};
+\node[r] (y) at (7.6,-3.7) {Dùng lựa chọn duy nhất\\\texttt{rules}};
+\node[b] (d) at (0,-5.55) {Gửi danh sách và dữ liệu tóm tắt cho mô hình};
+\node[q] (g) at (0,-7.4) {Kết quả gọi\\mô hình?};
+\node[e] (z) at (7.6,-7.4) {Dừng lỗi nếu timeout hoặc hết ngân sách thực thi};
+\node[r] (ok) at (0,-9.45) {Dùng quyết định của LLM\\\texttt{llm}};
+\node[r] (fb) at (7.6,-9.45) {Dùng bước mặc định\\\texttt{fallback}};
+\draw[a] (a)--(b);
+\draw[a] (b)--node[lab]{Có}(x);
+\draw[a] (b)--node[lab]{Không}(c);
+\draw[a] (c)--node[lab]{Không}(y);
+\draw[a] (c)--node[lab]{Có}(d);
+\draw[a] (d)--(g);
+\draw[a] (g)--node[lab]{Lỗi dừng}(z);
+\draw[a] (g)--node[lab]{Hợp lệ}(ok);
+\draw[a] (g.south east)--node[lab,sloped,above]{Có thể phục hồi}(fb.north west);
+\end{tikzpicture}
+\end{center}
+\sub{Mô hình được thấy gì?}
+Hub nhận danh sách \texttt{allowed}, tối đa bốn quyết định gần nhất, tiến độ Coder, kết quả test, nhận xét review và số lượt đã dùng. Trong cấu hình thông thường, mô hình không được xem bước mặc định. Hub không có công cụ đọc kho mã nguồn.
+\sub{Cách kiểm tra quyết định}
+Mô hình trả về \texttt{next}, \texttt{reason} và có thể thêm \texttt{note} cho role kế tiếp. Nếu lựa chọn ngoài danh sách, sai định dạng hoặc gặp \texttt{agent\_error}, Hub dùng bước mặc định. Nhật ký \texttt{hub\_decision} lưu lựa chọn, nguồn, lý do và bước mặc định để đối chiếu.
+\sub{Ví dụ}
+Với hai lựa chọn Planner và Reviewer, mô hình chọn Planner thì Hub giao việc cho Planner. Nếu mô hình chọn Coder, Hub từ chối lựa chọn đó và dùng Reviewer theo luật của tình huống này.
+\foot{Kiểm tra quyết định và xử lý lỗi \quad / \quad chain\_nodes.py}
+\newpage
+\head{03}{Hybrid — Khi nào cần hỏi mô hình?}{Hybrid dùng cùng tập luật và giới hạn với hai chế độ trước. Sau khi loại trường hợp hết lượt, Hub chỉ hỏi mô hình nếu còn ít nhất hai lựa chọn và có một trong bốn tín hiệu dưới đây.}
+\begin{center}
+\begin{tikzpicture}
+\node[q] (a) at (0,0) {Có ít nhất hai\\lựa chọn hợp lệ?};
+\node[q] (b) at (0,-2.2) {1. Coder trả lại\\cùng bản sửa?};
+\node[q] (c) at (0,-4.4) {2. Đã có review và\\còn hướng xử lý?};
+\node[q] (d) at (0,-6.6) {3. Test chưa đạt, phạm vi lỗi khác \texttt{product}?};
+\node[q] (e) at (0,-8.8) {4. Test chưa đạt và báo cáo trước là failed hoặc error?};
+\node[r] (x) at (8,0) {Dùng luật};
+\node[b,draw=blue,fill=blue!5] (m) at (8,-5.5) {Hỏi mô hình và kiểm tra như chế độ LLM};
+\node[r] (f) at (0,-11) {Dùng bước mặc định};
+\draw[a] (a)--node[lab]{Không}(x);
+\draw[a] (a)--node[lab]{Có}(b);
+\foreach \x/\y in {b/c,c/d,d/e,e/f}{\draw[a] (\x)--node[lab]{Không}(\y);}
+\coordinate (axis) at (4,0);
+\foreach \x in {b,c,d,e}{\draw[thick] (\x.east)--node[lab]{Có}(axis |- \x.east);}
+\draw[thick] (4,-2.2)--(4,-8.8);
+\draw[a] (4,-5.5)--(m.west);
+\end{tikzpicture}
+\end{center}
+\sub{Luật ưu tiên khi Coder không tiến triển}
+\itemrule{Kiểm tra bằng chứng}{Đã có review của cùng bản sửa thì kết thúc. Chưa có báo cáo test thì chuyển Tester.}
+\itemrule{Đã có báo cáo test thông thường}{Khi còn lượt sửa, Hub có thể chọn Planner hoặc Reviewer, mặc định Reviewer. Nếu hết lượt sửa hoặc lỗi thuộc bộ test thì chỉ còn Reviewer.}
+\itemrule{Báo cáo cũ ghi lỗi thực thi do sản phẩm}{Còn lượt Coder thì bắt buộc lập lại kế hoạch. Hết lượt thì dừng. Nếu Tester vừa gặp lỗi thực thi mà không đủ điều kiện thử lại, Tester có thể dừng trước khi về Hub.}
+\sub{Cách đọc hạn mức}
+Star mặc định có 3 lượt Coder cho cả lần chạy, 2 lượt phản hồi sau test đạt nhưng review chưa chấp thuận và 12 lượt giao việc. Finish không tiêu thụ lượt. Chỉ kết luận PASS khi cả kiểm thử và đánh giá đáp ứng yêu cầu trên cùng bản sửa.
+\foot{Điều kiện hỏi mô hình \quad / \quad needs\_hub\_model và hub\_options}
+\end{document}

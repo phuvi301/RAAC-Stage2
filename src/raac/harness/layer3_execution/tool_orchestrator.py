@@ -178,18 +178,31 @@ class SearchRepo(Arguments):
     query: str = Field(min_length=1, max_length=256)
 
 
+class Outline(Arguments):
+    path: str
+
+
+class ReadSymbol(Arguments):
+    path: str
+    symbol: str = Field(min_length=1, max_length=256)
+
+
 SCHEMAS = {"read_file": ReadFile,
            "edit_file": EditFile, "search_repo": SearchRepo,
            "run_tests": RunTests, "list_files": ListFiles,
-           "delete_file": FilePath, "run_command": RunCommand, "replace_text": ReplaceText}
+           "delete_file": FilePath, "run_command": RunCommand, "replace_text": ReplaceText,
+           "outline": Outline, "read_symbol": ReadSymbol}
 DESCRIPTIONS = {
     "list_files": "List repo-relative paths (optional glob pattern); excludes VCS, credentials, and caches.",
     "read_file": "Read a repository text file with an optional 1-based line range.",
     "search_repo": "Search repository text files recursively for a literal substring.",
+    "outline": "Symbols of a TS/JS/Java/Python file (functions, classes/methods, types, tests) with line ranges, no bodies.",
+    "read_symbol": "Read one symbol's source, named as in outline (Class.method, function or test title).",
     "edit_file": "Create or replace one repository text file (path+content); parent directories are created.",
     "replace_text": "Replace exact text (old_text+new_text or atomic edits list) in an existing file.",
     "delete_file": "Delete one repository file within role write permissions.",
-    "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat.",
+    "run_tests": "Run tests using command argv, repository-relative cwd, and optional env; omit args to repeat. "
+                 "A long result shows counts, failing tests and the output tail; full_report.path holds the rest.",
     "run_command": "Run a command argv in a repository-relative cwd with optional env and timeout.",
 }
 
@@ -250,7 +263,7 @@ class ToolOrchestrator:
                    "tool_call_id": tool_call_id or uuid.uuid4().hex}
         details = {"tool_name": name, "origin": origin}
         started = time.perf_counter()
-        mutating = (name not in {"read_file", "list_files", "search_repo"}
+        mutating = (name not in {"read_file", "list_files", "search_repo", "outline", "read_symbol"}
                     and hasattr(self.workspace, "invalidate_runtime_snapshot"))
         if mutating:
             self.workspace.invalidate_runtime_snapshot()

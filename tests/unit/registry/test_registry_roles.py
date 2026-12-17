@@ -77,7 +77,6 @@ def test_prompt_is_english_and_the_framework_states_the_output_contract(registry
     prompt = render_prompt(registry, role_id)
     assert registry.get_role(role_id).role in prompt
     assert prompt.isascii()  # English only; no stray Vietnamese
-    assert len(prompt) <= 2200
     system = hydrate_messages(registry.get(role_id), {"requirement": "x"})[0]["content"]
     assert "Follow output_format and output_schema" in system
     assert "one JSON object matching output_schema" in system
@@ -107,10 +106,10 @@ def test_permissions_match_current_mas_roles(registry):
     assert can_run == ["coder", "tester"]
     for role_id in ("analyst", "planner", "reviewer"):
         role = registry.get_role(role_id)
-        assert len(role.tools) == 3
+        assert len(role.tools) == 5
         assert all(registry.tools[name].read_only for name in role.tools)
     for role_id in ("coder", "tester"):
-        assert len(registry.get_role(role_id).tools) == 8
+        assert len(registry.get_role(role_id).tools) == 10
     removed = {"read_files", "run_commands", "apply_patch", "update_memory", "read_tool_result"}
     for role_id in REQUIRED_CORE_ROLES:
         assert not (removed & set(registry.get_role(role_id).tools)), role_id

@@ -173,7 +173,7 @@ Phát lại 150 log cũ cho thấy tổng `msg[1]` giảm từ 42,3k xuống 21,
 
 #### Trạng thái
 
-**Chưa triển khai.** Mặc định giữ nguyên lịch sử tool, không thay các observation đã gửi. Lý do trì hoãn là masking sửa một message cũ trong `messages[]`; từ token đầu tiên bị đổi trở đi, provider có thể không dùng lại KV-cache của phần suffix. Chỉ bật khi đã đo được lợi ích token/chi phí ròng cao hơn chi phí tạo lại cache. Append-only vẫn là hành vi mặc định.
+**Chưa triển khai** (đã thử rồi gỡ ngày 2026-12-15, xem "Thử nghiệm 2026-12-15" cuối mục). Mặc định giữ nguyên lịch sử tool, không thay các observation đã gửi. Lý do trì hoãn là masking sửa một message cũ trong `messages[]`; từ token đầu tiên bị đổi trở đi, provider có thể không dùng lại KV-cache của phần suffix. Chỉ bật khi đã đo được lợi ích token/chi phí ròng cao hơn chi phí tạo lại cache. Append-only vẫn là hành vi mặc định.
 
 #### Mục tiêu và cách hoạt động
 
@@ -208,6 +208,16 @@ Luôn giữ nguyên system prompt, task message, `[Harness note]`, các lượt 
 Đếm token ước tính của tool observations. Khi vượt `high_watermark_tokens`, xét ứng viên từ cũ nhất và thay dần tới khi xuống dưới `low_watermark_tokens`, đồng thời không vượt qua các quy tắc bảo vệ ở trên. `keep_recent_turns` giữ nguyên N lượt mới nhất. Mốc 40k/20k token và 3 lượt gần nhất chỉ là giá trị khởi đầu trong thiết kế, không phải giới hạn phổ quát; phải hiệu chỉnh theo model và log thật. Tập observation đã mask chỉ tăng trong một phiên compaction, không liên tục thay placeholder qua từng lượt.
 
 Masking theo đợt giảm số lần sửa lịch sử, nhưng **không bảo toàn cache từ vị trí bị thay đổi trở đi**. Trước khi bật, cần ghi `context_transform` (ref, lý do, token trước/sau) và so A/B tổng prompt/cached tokens, chi phí cache miss, độ trễ và tỷ lệ pass. Chỉ chấp nhận nếu chất lượng không giảm, chi phí ròng tốt hơn và tỉ lệ agent phải truy xuất lại observation đã mask thấp (mục tiêu ban đầu dưới 5%). Nếu cache usage không đo được hoặc A/B không chứng minh lợi ích, để masking tắt.
+
+#### Thử nghiệm 2026-12-15 (đã gỡ)
+
+Đã cài sổ observation theo `tool_call_id`, F1 (đọc lại không đổi trả tham chiếu `same_as`) và T3 che theo đợt (5 quy tắc: đọc lại sau, chạy test mới hơn, list/search mới hơn, file sửa sau khi đọc, lệnh cũ). Chạy thật trên latex-webapp-new, ngưỡng 40k, 33 run:
+
+- T3 chạy 2 lần, đều ở Coder với lý do `file_changed_after_read`. Request giảm 78,4k → 53,4k và 79,3k → 62,6k, lời ròng ước tính 110–126k token mỗi run.
+- Coder đọc lại 5/6 và 3/4 file vừa bị che, phần lớn ngay lượt sau, tức khoảng 50% so với mục tiêu dưới 5%. Nguyên nhân: Coder sửa từng đoạn bằng `replace_text` nên phần còn lại của lần đọc cũ vẫn cần. Chỉ nên coi lần đọc là lỗi thời khi file bị ghi đè toàn bộ bằng `edit_file`.
+- Ở run Coder viết file mới (không đọc lại), các ứng viên chỉ khoảng 4,6k token, dưới `min_gain_tokens` 15k, nên đợt che bị huỷ mà không có trace nào.
+- F1 chỉ chạy 1 lần, và tham chiếu còn dài hơn nội dung 149 ký tự. Nếu làm lại, F1 phải chỉ áp khi tiết kiệm đáng kể. Phần lớn lần đọc lại nằm ở lượt role khác, nơi F1 không áp dụng.
+- Claude qua 9router báo 0 `cached_tokens`, nên trong lần thử này không đo được chi phí vỡ cache.
 
 ### 4. Summary fallback (tóm tắt bằng LLM, hiếm khi chạy)
 

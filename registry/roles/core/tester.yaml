@@ -2,10 +2,12 @@ id: tester
 role: Tester
 group: core
 prompt: prompts/tester.md
-prompt_version: chain-v20
+prompt_version: chain-v21
 tools:
   - list_files
   - search_repo
+  - outline
+  - read_symbol
   - read_file
   - edit_file
   - replace_text

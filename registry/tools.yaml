@@ -8,6 +8,12 @@ tools:
 - name: search_repo
   description: Search repository text.
   read_only: true
+- name: outline
+  description: List a source file's symbols with line ranges and signatures.
+  read_only: true
+- name: read_symbol
+  description: Read one symbol's source by name.
+  read_only: true
 - name: edit_file
   description: Create or update a permitted repository file.
   read_only: false
