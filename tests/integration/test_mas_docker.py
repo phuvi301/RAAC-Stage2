@@ -228,6 +228,8 @@ async def test_environment_verification_cannot_mutate_source(workspace):
     )
 
     executor = DockerExecutor(workspace, DockerExecutionPolicy())
+    # Creating new files while preparing a runtime is allowed (f76338a); editing a base source file is not.
+    await executor.run_command("/workspace", command=["python", "-c", "open('value.py','w').write('VALUE=0')"])
     tools = DockerWorkspaceTools("fixture", executor)
     with pytest.raises(PermissionError, match="Environment"):
         await tools.environment.configure(python_executable="python", cwd=".",
@@ -270,8 +272,8 @@ async def test_complete_chain_with_http_mock_uses_real_container_tools(workspace
         harness=yaml.safe_load((root / "configs/harness.yaml").read_text()),
         level_config=yaml.safe_load((root / "configs/levels/l3_collaboration.yaml").read_text()), output_dir=tmp_path)
     assert result["verdict"] == "PASS", result
-    assert set(counts) == {"Environment", "Analyst", "Planner", "Coder", "Tester", "Reviewer"}
-    assert result["usage"]["total_tokens"] == sum(counts.values()) * 11
+    assert set(counts) == {"Analyst", "Planner", "Coder", "Tester", "Reviewer"}
+    assert result["usage"]["total_tokens"] == result["usage"]["calls"] * 11
     artifact = tools.export_candidate(tmp_path / "candidate.patch")
     assert artifact["changed_paths"] == ["solution.py"]
 
@@ -395,53 +397,53 @@ async def test_batch_uses_fresh_containers_and_independent_evaluation(image, tmp
             assert not client.volumes.list(filters={"label": "raac=" + record.run_id})
         await runner.run_benchmark_batch(**args, resume=True)
         assert len(containers) == 4
-        assert not client.containers.list(all=True, filters={"label": "raac.mas.run_id"})
+        # Only this batch's containers: unrelated RAAC runs on the same Docker host are not this test's concern.
+        assert not [c for c in client.containers.list(all=True, filters={"label": "raac.mas.run_id"}) if c.id in containers]
     finally:
         client.images.remove(seeded.id, noprune=True)
         client.close()
 
 
 def fixture_handler(counts):
+    """Scripted Chain roles using the current wire contracts (no Environment role since 4d2f514)."""
     import json
 
     import httpx
 
-    patch = "--- a/solution.py\n+++ b/solution.py\n@@ -1 +1 @@\n-VALUE = 0\n+VALUE = 1\n"
     def handler(request):
         payload = json.loads(request.content)
         messages = payload["messages"]
         system = messages[0]["content"].replace("**", "")
-        role = next(name for name in ("Environment", "Analyst", "Planner", "Coder", "Tester", "Reviewer") if system.startswith("You are the " + name))
-        counts[role] = counts.get(role, 0) + 1
+        role = next(name for name in ("Analyst", "Planner", "Coder", "Tester", "Reviewer") if system.startswith("You are the " + name))
         work = json.loads(messages[1]["content"])
         assert work["execution_environment"]["mode"] == "docker"
         assert work["execution_environment"]["benchmark_contract"].startswith("implementation-only-v1")
         assert not work["execution_environment"]["python_executable"].startswith("C:")
-        calls = None
-        if role == "Environment" and counts[role] == 1:
-            calls = [{"id": "env", "type": "function", "function": {"name": "configure_environment", "arguments": json.dumps({
-                "python_executable": "python", "cwd": ".", "test_command": ["python", "-m", "unittest", "discover"],
-                "check_command": ["python", "-c", "import unittest"]})}}]
-            output = None
-        elif role == "Environment":
-            output = {"status": "ready", "summary": "Verified container", "blocking_issues": []}
-        elif role == "Analyst":
-            output = {"summary": "Fix value", "requirements": [{"id": "R1", "description": "Set value to one"}], "acceptance_criteria": ["Value equals one"]}
+        # A role's first call in an activation has no tool result yet; count activations, not calls.
+        used_tools = any(message.get("role") == "tool" for message in messages[2:])
+        if not used_tools:
+            counts[role] = counts.get(role, 0) + 1
+        calls = output = None
+        if role == "Analyst":
+            output = {"acceptance_criteria": ["Value equals one"]}
         elif role == "Planner":
-            output = {"steps": [{"id": 1, "description": "Change value", "files": ["solution.py"], "depends_on": [], "ac_ids": ["AC1"]}], "covered_ac_ids": ["AC1"]}
-        elif role == "Coder" and counts[role] == 1:
+            output = {"steps": [{"id": 1, "description": "Change value", "files": ["solution.py"], "ac_ids": ["AC1"]}]}
+        elif role == "Coder" and not used_tools:
             calls = [{"id": "write", "type": "function", "function": {"name": "edit_file", "arguments": json.dumps({"path": "solution.py", "content": "VALUE = 1\n"})}}]
-            output = None
         elif role == "Coder":
-            output = patch
+            output = {"summary": "Set VALUE to 1 in solution.py"}
+        elif role == "Tester" and not used_tools:
+            calls = [{"id": "suite", "type": "function", "function": {"name": "run_tests", "arguments": json.dumps({
+                "command": ["python", "-m", "unittest", "discover"], "cwd": "."})}}]
         elif role == "Tester":
-            output = {"tests_to_run": ["test_value.TestValue.test_value"], "results": [{"test": "test_value.TestValue.test_value", "status": "passed", "details": "Observed container test"}], "verdict": "pass", "covered_ac_ids": ["AC1"]}
+            output = {"covered_ac_ids": ["AC1"], "failure_scope": "none", "notes": [],
+                      "stdout_counts": {"tests_run": 1, "failed": 0, "skipped": 0}}
         else:
             output = {"decision": "approve", "summary": "Correct value", "comments": [], "covered_ac_ids": ["AC1"]}
-        message = {"role": "assistant", "content": output if isinstance(output, str) else json.dumps(output) if output else None}
+        message = {"role": "assistant", "content": json.dumps(output) if output is not None else None}
         if calls:
             message["tool_calls"] = calls
-        return httpx.Response(200, json={"model": "mock", "choices": [{"message": message, "finish_reason": "stop"}],
+        return httpx.Response(200, json={"model": "mock", "choices": [{"message": message, "finish_reason": "tool_calls" if calls else "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 0}}})
     return handler
 
@@ -484,13 +486,15 @@ async def test_lifecycle_resume_on_same_container_preserves_baseline_and_attribu
         with pytest.raises(AgentPaused) as second:
             await runner.resume(first.value.invocation_id,approval=decision(runner,first.value))
     finally: await client.aclose()
-    restored,client=compose();replies.append({"content":""})
+    restored,client=compose();replies.append({"content":json.dumps({"summary":"Set VALUE to 2"})})
     try:
         result=await restored.resume(second.value.invocation_id,approval=decision(restored,second.value))
-        assert "-VALUE = 1" in result.output and "+VALUE = 2" in result.output
+        # The Coder hands over a summary; the harness keeps the observed patch in the runtime handoff.
+        patch = result.runtime["patch"]
+        assert "-VALUE = 1" in patch and "+VALUE = 2" in patch
         assert restored.tools.workspace.coder_paths=={"value.py"}
         assert restored.tools.workspace.code_edit_count==1
         assert client.usage.snapshot(run_id="docker-resume")["calls"]==2
         restored.tools.workspace.export_candidate(tmp_path/"candidate.patch")
-        assert (tmp_path/"candidate.patch").read_text()==result.output
+        assert (tmp_path/"candidate.patch").read_text()==patch
     finally:await client.aclose()

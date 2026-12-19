@@ -277,14 +277,6 @@ class DockerWorkspaceTools(WorkspaceTools):
         execution_started = time.perf_counter()
         try:
             result = await call()
-        except ValueError:
-            # Validation can fail before spawn; verify instead of poisoning a clean workspace.
-            prior_error = getattr(self, "integrity_error", None)
-            self.integrity_error = "Command failed before mutation verification"
-            after = self._snapshot()
-            if before == after and before_modes == self.current_modes:
-                self.integrity_error = prior_error
-            raise
         except BaseException:
             # A call refused before it ran (a bad argument, say) changes nothing and must not taint the run: the
             # candidate could never be exported afterwards. One that failed midway may have left files behind

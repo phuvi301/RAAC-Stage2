@@ -14,6 +14,7 @@ from raac.collaboration.levels.l3_collaboration import (
 )
 from raac.collaboration.levels.l3_collaboration.chain_state import RoleHandoff, role_output_model
 from raac.collaboration.topologies import get_topology
+from raac.collaboration.handoff import project_spec
 
 
 class FakeAgents:
@@ -179,9 +180,12 @@ class ChainNodeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("requirement", request)
                 if role in {"Coder", "Tester", "Reviewer"}:
                     spec = request["artifacts"]["spec"]
-                    self.assertEqual(spec["code_context"], output["spec"]["code_context"])
+                    # After the Planner, file anchors and resolved conflicts are Planner input only (d1a8675).
+                    self.assertNotIn("code_context", spec)
+                    self.assertNotIn("conflicts", spec)
+                    self.assertEqual(spec, project_spec(output["spec"], role, has_plan=True))
                     if role == "Reviewer":
-                        self.assertEqual(spec, output["spec"])
+                        self.assertEqual(spec["assumptions"], output["spec"]["assumptions"])
                     self.assertEqual(request["artifacts"]["ac_catalog"], output["ac_catalog"])
                 if role == "Tester":
                     self.assertEqual(request["artifacts"]["plan"], {

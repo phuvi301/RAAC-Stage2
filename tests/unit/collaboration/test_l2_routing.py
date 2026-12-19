@@ -306,13 +306,14 @@ async def test_router_cannot_skip_floor_roles():
 @pytest.mark.asyncio
 async def test_router_request_carries_profile_and_role_costs():
     runner = _ScriptRunner(["Coder", "Tester"])
-    await Engine(registry=load_registry(ROOT / "registry"), runner=runner).run(
+    registry = load_registry(ROOT / "registry")
+    await Engine(registry=registry, runner=runner).run(
         run_id="l2-costs", level=L2Routing(), config=_yaml_config(),
         task={"task_id": "t", "requirement": "fix",
               "requirement_profile": {"testability": {"score": 4, "confidence": 0.9, "evidence": "x"}}},
     )
     artifacts = runner.calls("Router")[0]["artifacts"]
-    assert artifacts["role_costs"]["Coder"] == 24
+    assert artifacts["role_costs"]["Coder"] == registry.get("Coder").spec.max_llm_calls
     assert artifacts["requirement_profile"] == {"testability": {"score": 4, "confidence": 0.9}}
     assert artifacts["required_by_profile"] == ["Analyst", "Reviewer"]
 

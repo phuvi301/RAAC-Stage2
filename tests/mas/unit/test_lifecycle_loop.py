@@ -141,8 +141,9 @@ async def test_bad_arguments_are_observations_and_bad_output_is_failure(tmp_path
 async def test_more_than_four_tools_and_final_call_tool_are_rejected(tmp_path):
     from raac.common.errors import AgentExecutionError
 
+    # A batch above max_tool_calls_per_turn gets a soft overflow observation; only more than 64 calls is fatal.
     runner, client, _ = make_runner(
-        tmp_path, [{"tool_calls": [tool(identifier=str(i)) for i in range(9)]}]
+        tmp_path, [{"tool_calls": [tool(identifier=str(i)) for i in range(65)]}]
     )
     try:
         with pytest.raises(AgentExecutionError, match="too_many_tool_calls"):
@@ -159,8 +160,8 @@ async def test_more_than_four_tools_and_final_call_tool_are_rejected(tmp_path):
         with pytest.raises(AgentExecutionError, match="agent_call_limit"):
             await final_runner("Analyst", request())
         assert len(final_seen) == 2
-        assert final_seen[0]["tools"]
-        assert not final_seen[1].get("tools")
+        assert final_seen[0]["tools"] and final_seen[0]["tool_choice"] == "auto"
+        assert final_seen[1]["tools"] == final_seen[0]["tools"] and final_seen[1]["tool_choice"] == "none"
     finally:
         await final_client.aclose()
 

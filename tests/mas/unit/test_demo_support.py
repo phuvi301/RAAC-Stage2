@@ -178,7 +178,7 @@ max_llm_calls: 6
     def test_core_roles_permissions_and_prompt_provenance(self):
         from raac.registry import RoleGroup
         registry = load_registry(PROJECT / "registry")
-        self.assertEqual(len(registry.roles_in_group(RoleGroup.CORE)), 9)  # five core roles, Security Reviewer, Environment, Hub and Router
+        self.assertEqual(len(registry.roles_in_group(RoleGroup.CORE)), 8)  # five core roles, Security Reviewer, Hub and Router (Environment removed in 4d2f514)
         self.assertEqual(registry.get("Coder").spec.id, "coder")
         self.assertEqual(registry.get("Router").spec.id, "router")
         self.assertNotIn("edit_file", registry.get("Reviewer").spec.tools)
@@ -611,7 +611,9 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
 
         client = LLMClient(LLMConfig(model="test-model"), log_path=Path(self.temp.name) / "final-call.jsonl",
                            transport=httpx.MockTransport(handler))
-        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True})
+        # No L3 Coder extension: the saved edit would otherwise grant extra calls and turn 2 would not be the last.
+        runner = AgentRunner(self.registry, client, self.tools, provenance={"test": True},
+                             l3_coder_max_extra_calls=0)
         try:
             output = await runner("Coder", {"run_id": "final-run", "task_id": "task", "work_id": "task",
                 "scope": "task", "requirement": "Implement the operation", "output_schema": {}})
@@ -619,9 +621,12 @@ class DemoRunnerTests(WorkspaceFixture, unittest.IsolatedAsyncioTestCase):
             await client.aclose()
         self.assertEqual(len(payloads), 2)
         self.assertIn("tools", payloads[0])
-        self.assertNotIn("tools", payloads[1])
+        self.assertEqual(payloads[0]["tool_choice"], "auto")
+        # The handoff call keeps the same tool declarations (prefix/KV-cache) and disables them via tool_choice=none.
+        self.assertEqual(payloads[1]["tools"], payloads[0]["tools"])
+        self.assertEqual(payloads[1]["tool_choice"], "none")
         self.assertEqual(payloads[1]["messages"][0], payloads[0]["messages"][0])
-        self.assertIn("Tools are unavailable on this handoff turn", payloads[1]["messages"][-1]["content"])
+        self.assertIn("has no tools (tool_choice=none)", payloads[1]["messages"][-1]["content"])
         self.assertEqual(apply_solution_patch(BASELINE, output.runtime["patch"]), IMPLEMENTED)
         self.assertIn("saved the implementation", output.runtime["summary"])
 

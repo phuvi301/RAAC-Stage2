@@ -113,8 +113,9 @@ async def test_penultimate_analyst_call_reserves_last_call_for_repair(tmp_path):
     try:
         assert (await runner("Analyst", request()))["acceptance_criteria"] == FINAL["acceptance_criteria"]
         assert len(seen) == 6
-        assert all(call.get("tools") for call in seen[:4])
-        assert not seen[4].get("tools") and not seen[5].get("tools")
+        assert all(call.get("tools") and call["tool_choice"] == "auto" for call in seen[:4])
+        # Handoff and repair calls keep the declarations (prefix cache) but disable them with tool_choice=none.
+        assert all(call["tool_choice"] == "none" and call["tools"] == seen[0]["tools"] for call in seen[4:])
         assert client.usage.snapshot(run_id="run-one")["calls"] == 6
     finally:
         await client.aclose()

@@ -56,7 +56,8 @@ def test_hydrate_messages_uses_concise_json_for_coder_and_omits_absent_sections(
     assert "previous_attempt" not in suffix
     assert "read_tool_result" not in suffix
     assert "edit_file" in suffix
-    assert len(suffix) <= 1000
+    # Budget grew with the deliberate batching rule (157a725) and outline/read_symbol guidance (d1a8675).
+    assert len(suffix) <= 1600, len(suffix)
 
     analyst = registry.get("Analyst")
     analyst_suffix = hydrate_messages(analyst, base_request)[0]["content"][len(analyst.system_prompt):]

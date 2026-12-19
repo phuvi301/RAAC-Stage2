@@ -12,7 +12,7 @@ const topology = {topology_id:"linear-routed", version:"1", entry_node:"router",
 
 test("selects level during setup, preserves history across pages and supports legacy traces",()=>{
   assert.equal(topologyForRun([]),null);
-  for(const [level,name] of [["L1","linear"],["L2","linear-routed"],["L3","chain"]]) {
+  for(const [level,name] of [["L1","fixed-workflow"],["L2","linear-routed"],["L3","chain"]]) {
     assert.equal(topologyForRun([{event:"benchmark_phase_started",level}]),name);
     assert.equal(topologyForRun([],level),name);
   }
@@ -79,10 +79,12 @@ test("SVG render includes Router, skipped accessible labels and finish without r
 });
 
 test("review-loop labels and separate star directions survive the viewer merge",()=>{
-  const reviewLoop = {topology_id:"chain_review_loop", version:"1", entry_node:"coder", exit_node:"result",
-    steps:[{node_id:"coder",role:"Coder"},{node_id:"tester",role:"Tester"},
+  // Reviewer feedback goes back to Coder (local fix) or Planner (replan); the round budget is labelled once.
+  const reviewLoop = {topology_id:"chain_review_loop", version:"6", entry_node:"planner", exit_node:"result",
+    steps:[{node_id:"planner",role:"Planner"},{node_id:"coder",role:"Coder"},{node_id:"tester",role:"Tester"},
       {node_id:"reviewer",role:"Reviewer"},{node_id:"result",role:null}],
-    edges:[["coder","tester"],["tester","reviewer"],["reviewer","coder"],["reviewer","result"]]};
+    edges:[["planner","coder"],["coder","tester"],["tester","reviewer"],["reviewer","coder"],["reviewer","planner"],
+      ["reviewer","result"]]};
   const star = {topology_id:"star", version:"1", layout:"star", entry_node:"environment", exit_node:"result",
     steps:[{node_id:"environment",role:"Environment"},{node_id:"hub",role:"Hub"},
       {node_id:"coder",role:"Coder"},{node_id:"result",role:null}],
@@ -97,7 +99,7 @@ test("review-loop labels and separate star directions survive the viewer merge",
     vm.runInContext(source.slice(source.indexOf("function clip("),source.indexOf("async function loadTopology("))+
       "\nrenderFlowDetail=()=>{};renderFlow();",context);
     if(topology===reviewLoop) {
-      assert.ok(svgNodes.some(node=>node.text==="Reviewer từ chối · tối đa 2 vòng"));
+      assert.equal(svgNodes.filter(node=>node.text==="Reviewer từ chối · tối đa 2 vòng").length,1);
     } else {
       const paths=svgNodes.filter(node=>node.tag==="path"&&node.attrs.class?.startsWith("flow-edge"));
       const coordinates=path=>path.match(/-?\d+(?:\.\d+)?/g).map(Number);

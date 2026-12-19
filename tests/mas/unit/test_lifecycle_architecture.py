@@ -12,7 +12,7 @@ def test_harness_contracts_keep_collaboration_import_compatibility():
 def test_layer1_has_no_collaboration_dependency():
     root = Path(__file__).resolve().parents[3] / "src/raac/harness/layer1_lifecycle"
     for file in root.glob("*.py"):
-        for node in ast.walk(ast.parse(file.read_text())):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):
                 assert "collaboration" not in (node.module or ""), str(file)
             if isinstance(node, ast.Import):

@@ -235,7 +235,15 @@ class ChainNodes:
                 kept = output.get("constraints", output.get("non_functional_requirements", []))
                 if not set(inherited_constraints).issubset(kept):
                     return self._abort(state, "analyst", "changed_constraints", events=events)
-        catalog = derive_ac_catalog(output, inherited, task_art)
+        if not task_art and inherited and all(item["id"].startswith("AC-SETUP-") for item in inherited):
+            # Setup checks alone do not describe the feature: keep the Analyst's functional criteria in the catalog
+            # (AC1, AC2, ...) next to the inherited AC-SETUP-* items, so the Planner must cover both.
+            setup = {item["description"] for item in inherited}
+            functional = [text for text in dict.fromkeys(output["acceptance_criteria"]) if text not in setup]
+            catalog = {f"AC{index}": text for index, text in enumerate(functional, 1)}
+            catalog.update({item["id"]: item["description"] for item in inherited})
+        else:
+            catalog = derive_ac_catalog(output, inherited, task_art)
         update = {"spec": output, "ac_catalog": catalog, "next_node": self._next(state, "planner"), "events": events}
         if rework:
             # A new spec makes the plan, patch verdicts and tests stale; the Hub must re-plan before anything else.

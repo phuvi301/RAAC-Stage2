@@ -77,7 +77,7 @@ def test_cd_steps_report_dir_windows_wrapper_and_target_filtering(tmp_path, monk
     assert "mvn test" in t2_spec["command"][2] and "npm test" in t2_spec["command"][2]
 
 
-def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path):
+def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path, monkeypatch):
     from raac.harness.layer3_execution.local_test_runner import default_junit_report_dir
 
     assert default_junit_report_dir(["mvn", "test"]) == "target/surefire-reports"
@@ -119,6 +119,9 @@ def test_local_test_runner_auto_detects_maven_and_gradle_junit_dirs(tmp_path):
         )
         cmd = [str(wrapper), "test"]
         wrapped_cmd = ["cmd", "/c", "mvnw.cmd", "-B", "test"]
+        # Some hosts (e.g. sandboxed agent shells) set this so cmd.exe skips the current directory when resolving a
+        # bare program name; a developer shell does not, and the bare `mvnw.cmd` form is what this case is about.
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
     else:
         wrapper = backend / "mvnw"
         wrapper.write_text(
