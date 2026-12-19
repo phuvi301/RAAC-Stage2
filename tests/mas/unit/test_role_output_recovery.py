@@ -6,46 +6,49 @@ import pytest
 
 from raac.collaboration.levels.l3_collaboration.chain_state import OutputFormatError, parse_role_output
 
-READY = {"status": "ready", "summary": "Runtime verified", "blocking_issues": []}
+# The Environment role these tests first used was removed (4d2f514); Reviewer has the same kind of
+# cross-field rule (approve cannot carry a blocker), so it exercises the same recovery paths.
+APPROVE = {"decision": "approve", "summary": "Change verified", "comments": [], "covered_ac_ids": ["AC1"]}
 
 
 def test_plain_json_is_unchanged():
-    assert parse_role_output("Environment", json.dumps(READY)).model_dump() == READY
+    assert parse_role_output("Reviewer", json.dumps(APPROVE)).model_dump() == APPROVE
 
 
 def test_report_after_prose_and_markdown_is_accepted():
-    text = ("I've set up the environment.\n\n**What's set up:**\n- Python 3.8 in `.venv`\n"
-            "- A dict like {\"not\": \"a report\"} appears in the notes.\n\n" + json.dumps(READY))
-    assert parse_role_output("Environment", text).model_dump() == READY
+    text = ("I've reviewed the change.\n\n**What I checked:**\n- Tests pass in `.venv`\n"
+            "- A dict like {\"not\": \"a report\"} appears in the notes.\n\n" + json.dumps(APPROVE))
+    assert parse_role_output("Reviewer", text).model_dump() == APPROVE
 
 
 def test_fenced_json_after_prose_is_accepted():
-    text = "Done.\n```json\n" + json.dumps(READY, indent=2) + "\n```\nThat is all."
-    assert parse_role_output("Environment", text).model_dump() == READY
+    text = "Done.\n```json\n" + json.dumps(APPROVE, indent=2) + "\n```\nThat is all."
+    assert parse_role_output("Reviewer", text).model_dump() == APPROVE
 
 
 def test_last_object_that_satisfies_the_schema_wins():
-    older = {**READY, "summary": "first attempt"}
-    text = json.dumps(older) + "\nCorrection:\n" + json.dumps(READY)
-    assert parse_role_output("Environment", text).summary == "Runtime verified"
+    older = {**APPROVE, "summary": "first attempt"}
+    text = json.dumps(older) + "\nCorrection:\n" + json.dumps(APPROVE)
+    assert parse_role_output("Reviewer", text).summary == "Change verified"
 
 
 def test_prose_without_a_report_is_still_an_error():
     with pytest.raises(OutputFormatError):
-        parse_role_output("Environment", "Everything is ready, trust me.")
+        parse_role_output("Reviewer", "Everything is fine, trust me.")
 
 
 def test_object_that_breaks_the_schema_is_still_an_error():
-    broken = {"status": "ready", "summary": "x", "blocking_issues": ["but a blocker"]}  # ready cannot have blockers
+    blocker = {"file": "a.py", "severity": "blocker", "message": "but a blocker"}
+    broken = {**APPROVE, "comments": [blocker]}  # approve cannot have blockers
     with pytest.raises(OutputFormatError):
-        parse_role_output("Environment", "Notes first.\n" + json.dumps(broken))
+        parse_role_output("Reviewer", "Notes first.\n" + json.dumps(broken))
 
 
 def test_other_roles_recover_too_and_extra_fields_stay_forbidden():
-    review = {"decision": "approve", "summary": "ok", "comments": [], "covered_ac_ids": ["AC1"]}
-    assert parse_role_output("Reviewer", "Looks fine.\n" + json.dumps(review)).decision == "approve"
+    advice = {"summary": "ok", "advice": [{"point": "Cache it", "evidence": "a.py:3"}]}
+    assert parse_role_output("Advisor", "Here is my advice.\n" + json.dumps(advice)).summary == "ok"
     with pytest.raises(OutputFormatError):
-        parse_role_output("Reviewer", "Looks fine.\n" + json.dumps({**review, "unexpected": 1}))
+        parse_role_output("Reviewer", "Looks fine.\n" + json.dumps({**APPROVE, "unexpected": 1}))
 
 
 def test_coder_diff_path_is_not_affected():

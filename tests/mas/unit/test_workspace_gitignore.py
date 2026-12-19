@@ -91,9 +91,12 @@ def test_without_git_metadata_or_git_the_snapshot_is_unchanged(tmp_path):
     install_output(checkout)
     shutil.rmtree(checkout / ".git")
     plain = names(WorkspaceTools(project, None))
-    assert "app/ext.pyd" in plain and "app/generated.c" in plain
+    # Without .gitignore rules, gitignored install output stays. ext.pyd is absent either way: compiled binaries
+    # are skipped by suffix (paths.EXCLUDED_ARTIFACT_SUFFIXES, 8752b82), not by .gitignore.
+    assert {"app/generated.c", "app/build/lib/mod.bin", "app/app.egg-info/PKG-INFO"} <= set(plain)
+    assert "app/ext.pyd" not in plain
     (tmp_path / "second").mkdir()
     project2, checkout2 = make_project(tmp_path / "second")
     install_output(checkout2)
     with patch("raac.harness.layer3_execution.tools.workspace.subprocess.run", side_effect=OSError("no git")):
-        assert "app/ext.pyd" in names(WorkspaceTools(project2, None))
+        assert "app/generated.c" in names(WorkspaceTools(project2, None))

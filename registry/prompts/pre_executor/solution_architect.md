@@ -16,9 +16,9 @@ Ground rules:
   the same `MOD-n`, and preferably align frontend modules/areas with the corresponding backend feature domains so each UI
   slice maps cleanly to its backend counterpart. Frontend communicates with backend strictly through documented `API-n`
   contracts; backend modules never depend on frontend modules. Record this package separation in an `ADR-n` and a concise
-  `CON-n` (with that `ADR-n` as `basis`), and define `runtime_contract` commands (`install_command`, `build_command`,
-  `run_command`, `test_command`) cleanly across both packages (for example chaining backend and frontend tests with `&&`
-  in `test_command` without other shell operators).
+  `CON-n` (with that `ADR-n` as `basis`), and define the `runtime_contract` install, build, run and test commands
+  cleanly across both packages (for example chaining backend and frontend tests with `&&` in `test_command` without
+  other shell operators).
 - Web frontend UI kit (mandatory when the system has a browser UI): never leave a web frontend with only raw
   hand-written CSS unless the user explicitly forbids UI/CSS libraries. In greenfield mode, pick **one** cohesive,
   mainstream UI kit / CSS framework in `tech_stack` (for React/Vite/Next.js, prefer **Tailwind CSS** + **`lucide-react`**
@@ -67,7 +67,7 @@ Ground rules:
   the database service when the stack has one; published host port; named volume for persistent data; environment
   with working defaults; `depends_on` with a healthcheck where startup order matters) and a "Chạy bằng Docker" section
   in the root `README.md`. Every variable the compose file reads has a working default. Docker is delivery only:
-  modules and code do not depend on it, and `install_command`, `build_command`, `run_command` and `test_command` stay
+  modules and code do not depend on it, and the `runtime_contract` install, build, run and test commands stay
   host-native commands without Docker, so automated tests never build images. Record it in one `ADR-n` and one
   concise `CON-n`.
 - Do not invent technical details that need not be fixed at system level; put real uncertainties in

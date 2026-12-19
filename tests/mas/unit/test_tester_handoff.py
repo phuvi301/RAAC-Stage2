@@ -144,7 +144,8 @@ async def test_missing_command_can_be_selected_without_guessing(tmp_path):
     try:
         assert (await runner("Tester", handoff_request())).runtime["status"] == "passed"
         assert len(seen) == 3
-        assert "No test suite was selected" in seen[1]["messages"][-1]["content"]
+        # The repair instruction is the last conversation message; the request's trailing [Harness note] follows it.
+        assert "No test suite was selected" in seen[1]["messages"][-2]["content"]
     finally:
         await client.aclose()
 
@@ -193,9 +194,11 @@ async def test_tester_reserves_final_call_to_repair_dsml_without_executing_it(tm
     try:
         result = await runner("Tester", handoff_request())
         assert result.runtime["tests_run"] == 1 and len(seen) == max_calls
-        assert all(item.get("tools") for item in seen[:max_calls - 2])
-        assert not seen[max_calls - 2].get("tools") and not seen[max_calls - 1].get("tools")
-        assert "Tools are unavailable" in seen[max_calls - 1]["messages"][-1]["content"]
+        assert all(item.get("tools") and item["tool_choice"] == "auto" for item in seen[:max_calls - 2])
+        # Handoff and repair calls keep the declarations (prefix cache) but disable them with tool_choice=none.
+        assert all(item["tool_choice"] == "none" and item["tools"] == seen[0]["tools"] for item in seen[max_calls - 2:])
+        # The repair instruction is the last conversation message; the request's trailing [Harness note] follows it.
+        assert "Tools are unavailable" in seen[max_calls - 1]["messages"][-2]["content"]
         assert (runner.tools.workspace.root / "value.py").exists()
     finally:
         await client.aclose()

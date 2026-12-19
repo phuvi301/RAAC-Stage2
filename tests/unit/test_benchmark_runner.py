@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from raac.benchmark.dataset import load_tasks
 from raac.benchmark.run_record import RunRecord
@@ -66,9 +67,11 @@ async def test_runner_grades_candidate_even_if_agent_rejected(tmp_path, monkeypa
 
     monkeypatch.setattr(module, "prepare_workspace", lambda *args, **kwargs: (Session(), Workspace(), {"image_id": "fixture"}))
 
+    default_max_tokens = yaml.safe_load((ROOT / "configs/llm.yaml").read_text(encoding="utf-8-sig"))["max_tokens"]
+
     async def agent(*args, **kwargs):
-        assert kwargs["llm_config"].max_tokens == (8192 if trial else 4096)
-        assert kwargs["llm_path"].name == ("llm-output-8192.yaml" if trial else "llm.yaml")
+        assert kwargs["llm_config"].max_tokens == (16384 if trial else default_max_tokens)
+        assert kwargs["llm_path"].name == ("llm-output-16384.yaml" if trial else "llm.yaml")
         return {"upstream_error": {"status": 524, "role": "Tester", "turn": 9} if agent_status == "aborted" else None, "status": agent_status, "verdict": "REJECT", "stop_reason": "agent_error" if agent_status == "aborted" else "max_rounds_reached", "usage": {
             "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "calls": 1,
             "usage_complete": True, "cached_tokens": None, "cache_usage_complete": False}, "events": []}
@@ -80,7 +83,7 @@ async def test_runner_grades_candidate_even_if_agent_rejected(tmp_path, monkeypa
     monkeypatch.setattr(module, "run_chain", agent)
     monkeypatch.setattr(module, "evaluate_candidate", evaluate)
     output = tmp_path / "benchmark-fixture"
-    config_path = ROOT / ("configs/experiments/benchmark-output-8192.yaml" if trial else "configs/benchmark.yaml")
+    config_path = ROOT / ("configs/experiments/benchmark-no-budget-output-16384.yaml" if trial else "configs/benchmark.yaml")
     result = await run_task(task, level="L3", repetition=1, output_dir=output, config_path=config_path)
     expected_error = agent_status == "aborted" or evaluation_status not in {"resolved", "unresolved"}
     assert result.status == ("error" if expected_error else "completed") and result.agent_status == agent_status
@@ -125,7 +128,7 @@ async def test_l1_uses_shared_lifecycle_with_its_own_agent_and_config(tmp_path, 
     output = tmp_path / "benchmark-l1"
     result = await run_task(task, level="L1", repetition=1, output_dir=output, config_path=ROOT / "configs/benchmark.yaml")
     assert result.level == "L1" and result.status == "completed" and result.evaluation_status == "resolved"
-    assert levels == ["l1-fixed-v1"] and len(evaluated) == 1 and removed == [True]
+    assert levels == ["l1-fixed-v4"] and len(evaluated) == 1 and removed == [True]
     assert "configs/levels/l1_fixed.yaml" in result.provenance["configs"]
     assert "configs/levels/l3_collaboration.yaml" not in result.provenance["configs"]
     assert result.agent_activations == {"analyst": 1} and result.rounds == 1

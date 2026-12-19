@@ -78,7 +78,9 @@ async def test_disabling_budget_preserves_call_cap(tmp_path):
         with pytest.raises(AgentExecutionError, match="agent_call_limit"):
             await runner("Analyst", request())
         assert len(seen) == 5
-        assert not seen[-1].get("tools")
+        # The last call keeps the tool declarations (prefix cache) but disables them with tool_choice=none.
+        assert all(call["tool_choice"] == "auto" for call in seen[:-1])
+        assert seen[-1]["tool_choice"] == "none" and seen[-1]["tools"] == seen[0]["tools"]
     finally:
         await client.aclose()
 
