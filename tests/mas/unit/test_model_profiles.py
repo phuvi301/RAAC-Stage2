@@ -14,7 +14,7 @@ from pydantic import SecretStr, ValidationError
 
 from raac.common.errors import RunGuardError
 from raac.llm.client import LLMClient, LLMError
-from raac.llm.config import DECISION_ROLES, LLMConfig, load_dotenv, load_llm_config
+from raac.llm.config import DECISION_ROLES, LLMConfig, ModelProfile, load_dotenv, load_llm_config
 from raac.registry.loader import load_registry
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -84,10 +84,11 @@ def test_deployed_roles_use_default_model_from_dotenv(tmp_path, model):
         models = config.resolve_role_models({role.id: role.model.ref for role in registry.roles.values()})
     raw = yaml.safe_load((ROOT / "configs/llm.yaml").read_text())
     expected = model or raw["model"]
+    named = {role_id: profile["model"] for role_id, profile in (raw.get("profiles") or {}).items()}
     assert set(models) == set(registry.roles)
     # Without NACE_API_KEY / DECISION_LLM_API_KEY, decision roles fall back to reasoning.
-    for settings in models.values():
-        assert settings.model == expected
+    for role_id, settings in models.items():
+        assert settings.model == named.get(role_id, expected)
 
     with patch.dict(os.environ, {"NACE_API_KEY": "nace-test-key"}, clear=True):
         load_dotenv(dotenv)
@@ -95,7 +96,17 @@ def test_deployed_roles_use_default_model_from_dotenv(tmp_path, model):
         models_with_key = config_with_key.resolve_role_models({role.id: role.model.ref for role in registry.roles.values()})
     decision_model = (raw.get("decision") or {}).get("model") or expected
     for role_id, settings in models_with_key.items():
-        assert settings.model == (decision_model if role_id in DECISION_ROLES else expected)
+        assert settings.model == (decision_model if role_id in DECISION_ROLES else named.get(role_id, expected))
+
+
+def test_profile_named_after_a_role_applies_when_its_ref_is_default():
+    config = LLMConfig(model="shared", profiles={"coder": ModelProfile(model="coder-model")})
+    assert config.role_ref("coder", "default") == "coder"
+    assert config.resolve_model(config.role_ref("coder", "default")).model == "coder-model"
+    assert config.role_ref("tester", "default") == "default"  # no profile: shared model, as before
+    assert config.role_ref("coder", "override_coder") == "override_coder"  # explicit refs still win
+    overridden, refs = config.with_role_overrides({"coder": "picked-in-ui"})
+    assert overridden.resolve_model(refs["coder"]).model == "picked-in-ui"
 
 
 def test_loader_keeps_named_refs_for_runtime_resolution(tmp_path):
@@ -195,3 +206,25 @@ def test_with_role_overrides_creates_per_role_profiles_without_mutating_base():
     assert resolved["coder"].temperature == 0.1 and resolved["coder"].max_tokens == 4096
     with pytest.raises(ValueError, match="Invalid role id"):
         base.with_role_overrides({"../bad": "m"})
+
+
+def test_agent_runner_sends_role_named_profile_unless_overridden(tmp_path):
+    from raac.harness.layer1_lifecycle import AgentRunner
+    from raac.harness.layer3_execution.local_executor import LocalExecutionPolicy, LocalExecutor
+    from raac.harness.layer3_execution.tool_orchestrator import ToolOrchestrator
+    from raac.harness.layer3_execution.tools.workspace import WorkspaceTools
+
+    config = LLMConfig(model="shared", profiles={"coder": ModelProfile(model="coder-model")})
+    client = LLMClient(config, log_path=tmp_path / "llm.jsonl")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "requirement").mkdir()
+    (tmp_path / "requirement/user_chat.txt").write_text("x", encoding="utf-8")
+    tools = ToolOrchestrator(WorkspaceTools(tmp_path, LocalExecutor(LocalExecutionPolicy())))
+    registry = load_registry(ROOT / "registry")
+    runner = AgentRunner(registry, client, tools, provenance={})
+    assert runner._model_ref(registry.get_role("coder")) == "coder"
+    assert runner._model_ref(registry.get_role("tester")) == "default"
+    overridden, refs = config.with_role_overrides({"coder": "picked-in-ui"})
+    runner = AgentRunner(registry, LLMClient(overridden, log_path=tmp_path / "llm2.jsonl"), tools,
+                         provenance={}, role_model_refs=refs)
+    assert runner._model_ref(registry.get_role("coder")) == refs["coder"]

@@ -305,13 +305,17 @@ class LLMConfig(BaseModel):
         target_kind = infer_model_kind(role_id, model_kind=kind)
         return self.effective_for(target_kind).resolve_model(ref)
 
+    def role_ref(self, role_id: str, ref: str) -> str:
+        """Role còn `ref: default` mà llm.yaml có profile trùng id role thì dùng profile đó."""
+        return role_id if ref == "default" and role_id in self.profiles else ref
+
     def resolve_role_models(self, refs: dict[str, str]) -> dict[str, ResolvedModel]:
         """Preflight every declared role before workspace access or model calls."""
         resolved = {}
         errors = []
         for role_id, ref in refs.items():
             try:
-                resolved[role_id] = self.resolve_model(ref, role_id=role_id)
+                resolved[role_id] = self.resolve_model(self.role_ref(role_id, ref), role_id=role_id)
             except ValueError as exc:
                 errors.append(f"{role_id}: {exc}")
         if errors:

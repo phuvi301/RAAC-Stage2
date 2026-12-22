@@ -883,3 +883,13 @@ async def test_mas_runner_forwards_the_context_summary_option(tmp_path, monkeypa
     await WebState(tmp_path)._mas_runner(job, "all", context_summary=option)(tmp_path, "Build it")
     assert captured["context_summary"] == option
 
+
+
+def test_model_defaults_show_role_named_profiles(tmp_path):
+    from raac.webui.server import _read_model_defaults
+
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/llm.yaml").write_text(
+        'model: "shared"\nprofiles:\n  coder:\n    model: "coder-model"\n', encoding="utf-8")
+    defaults, _, _ = _read_model_defaults(tmp_path)
+    assert defaults["coder"] == "coder-model" and defaults["tester"] == ""
