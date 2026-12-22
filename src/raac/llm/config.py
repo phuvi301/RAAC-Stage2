@@ -74,6 +74,11 @@ def _default_url_for_provider(provider: str) -> str:
     return NACE_DEFAULT_BASE_URL if provider == "naceai" else DEFAULT_BASE_URL
 
 
+# Omitted from dumps when unset, so requests, provenance and batch fingerprints stay as they were without it.
+ReasoningEffort = Annotated[
+    Literal["low", "medium", "high"] | None, Field(exclude_if=lambda value: value is None)]
+
+
 class ModelProfile(BaseModel):
     """Per-role request overrides; endpoint/auth/retry stay on the tier client."""
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
@@ -81,6 +86,7 @@ class ModelProfile(BaseModel):
     model: ModelID
     temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
     max_tokens: int | None = Field(default=None, ge=1)
+    reasoning_effort: ReasoningEffort = None
 
 
 class ResolvedModel(BaseModel):
@@ -89,6 +95,7 @@ class ResolvedModel(BaseModel):
     model: ModelID
     temperature: float = Field(ge=0, le=2, allow_inf_nan=False)
     max_tokens: int = Field(ge=1)
+    reasoning_effort: ReasoningEffort = None
 
 
 class ModelTierConfig(BaseModel):

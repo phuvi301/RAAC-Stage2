@@ -504,6 +504,8 @@ class BaseModelClient:
             except (ValueError, KeyError, IndexError, TypeError):
                 response_error = "invalid_response"
             usage = data.get("usage") if isinstance(data, dict) else None
+            if observed_usage := getattr(self.provider, "observed_usage", None):
+                usage = await observed_usage(usage, settings.model, stream=self._runtime.stream)
             supports_usage = getattr(self.provider, "supports_token_usage", True)
             if usage is not None or supports_usage:
                 self._runtime.usage.add(context, usage, count_call=False)

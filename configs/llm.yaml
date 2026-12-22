@@ -1,4 +1,4 @@
-version: llm-v4
+version: llm-v5
 provider: 9router
 base_url: http://127.0.0.1:20128/v1
 # Shared model for reasoning (and default override for decision when decision.model is empty); CLI/LLM_MODEL can override it.
@@ -32,8 +32,10 @@ profiles:
     model: "cc/claude-opus-5-5"
   coder:
     model: "cc/claude-sonnet-5-5"
+    reasoning_effort: medium
   tester:
     model: "cc/claude-sonnet-5-5"
+    reasoning_effort: medium
   reviewer:
     model: "cc/claude-sonnet-5-5"
 #cx/gpt-6-astra

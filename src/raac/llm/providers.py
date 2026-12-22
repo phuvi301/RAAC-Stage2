@@ -14,6 +14,7 @@ from .naceai import (
     answers_to_completion_payload,
     build_systemone_request,
 )
+from .router_log import DEFAULT_DB, with_router_usage
 from .streaming import PublicText, assemble
 
 DEFAULT_DELTA_INTERVAL_SECONDS = 0.04
@@ -65,9 +66,15 @@ class NineRouterProvider:
             trust_env=False,
         )
         self._delta_interval = delta_interval
+        # The router log is readable only next to the router itself.
+        self._log_db = (DEFAULT_DB if transport is None and DEFAULT_DB.is_file()
+                        and self._http.base_url.host in {"localhost", "127.0.0.1", "::1"} else None)
 
     def _interval(self) -> float:
         return float(self._delta_interval() if callable(self._delta_interval) else self._delta_interval)
+
+    async def observed_usage(self, usage, model: str, *, stream: bool):
+        return await with_router_usage(usage, model, self._log_db, stream=stream) if self._log_db else usage
 
     async def aclose(self) -> None:
         await self._http.aclose()
