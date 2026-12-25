@@ -45,6 +45,10 @@ class TaskGateConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     run_test_command: bool = True
+    # smart: tái sử dụng kết quả Tester khi workspace không đổi, lọc gói bị chạm và chỉ chạy full suite ở các mốc rủi ro.
+    mode: Literal["smart", "always_full"] = "smart"
+    # Trong mode=smart: chạy full regression định kỳ mỗi N task (0 = chỉ chạy khi sửa file cũ / integration / hardening / task cuối).
+    full_regression_every: int = Field(default=3, ge=0, le=100)
     # Bounded by LocalExecutionPolicy.timeout_seconds (<= 300.0).
     test_timeout_seconds: float = Field(default=120.0, gt=0, le=300.0)
     max_output_tail_chars: int = Field(default=4000, ge=200, le=50000)

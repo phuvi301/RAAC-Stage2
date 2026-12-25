@@ -1,7 +1,11 @@
 """Repository-relative paths shared by file tools, patches and local commands."""
 
-from pathlib import PurePosixPath, PureWindowsPath
+import hashlib
+import json
+import os
 import re
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 # Read-only task context the harness writes for roles (e.g. the full global contract); read_file may read it,
@@ -113,3 +117,36 @@ def test_path(name: str) -> bool:
         or (len(stem) > 4 and stem.endswith(("Test", "Spec")))
         or (len(stem) > 5 and stem.endswith("Tests"))
     )
+
+
+def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> dict[str, str]:
+    """Tính SHA-256 cho các file thông thường trong workspace (loại .raac/, secret và thư mục build/cache)."""
+    root = Path(workspace).resolve()
+    digests: dict[str, str] = {}
+    if not root.is_dir():
+        return digests
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != ".raac" and not excluded_directory(d))
+        rel_dir = Path(dirpath).relative_to(root)
+        for name in sorted(filenames):
+            if is_secret_file(name):
+                continue
+            full = Path(dirpath) / name
+            if full.is_symlink() or not full.is_file():
+                continue
+            try:
+                if full.stat().st_size > max_file_bytes:
+                    continue
+                digest = hashlib.sha256(full.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            rel = (rel_dir / name).as_posix() if rel_dir != Path(".") else name
+            digests[rel] = digest
+    return digests
+
+
+def workspace_digest_hash(digests: Mapping[str, str]) -> str:
+    """Rút gọn bảng digest workspace thành một SHA-256 duy nhất để đối chiếu trạng thái file giữa Tester và Gate."""
+    return hashlib.sha256(
+        json.dumps(sorted(digests.items()), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()

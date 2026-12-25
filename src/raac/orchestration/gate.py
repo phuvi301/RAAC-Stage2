@@ -1,5 +1,6 @@
 """Task Gate: chạy global_runtime_contract.test_command sau mỗi task Micro."""
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -387,6 +388,178 @@ def _supports_cwd(runner: Any) -> bool:
     return "cwd" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def _steps_independent(steps: list[tuple[int, str, list[str], str | None]]) -> bool:
+    """True khi mọi bước chạy trong các thư mục con riêng biệt, không trùng/lồng nhau (an toàn chạy song song)."""
+    if len(steps) < 2:
+        return False
+    subs: list[str] = []
+    for _, _, _, sub in steps:
+        if sub is None:
+            return False
+        norm = sub.replace("\\", "/").strip("/")
+        if any(norm == other or norm.startswith(other + "/") or other.startswith(norm + "/") for other in subs):
+            return False
+        subs.append(norm)
+    return True
+
+
+def _partition_gate_steps(
+    planned: list[tuple[str, list[str]]],
+    root: Path,
+    *,
+    target_paths: Sequence[str] | None,
+    changed_files: Sequence[str] | None,
+    full_regression: bool,
+    mode: str,
+) -> tuple[
+    list[tuple[int, str, list[str], str | None]],
+    list[tuple[int, str]],
+    list[tuple[int, str]],
+    tuple[int, str, list[str], str] | None,
+]:
+    """Tách các bước gate thành runnable / bỏ qua do chưa tồn tại / bỏ qua do gói không đổi / lỗi thiếu thư mục."""
+    all_with_sub = [(idx, cwd, step, _step_subdir(cwd, step)) for idx, (cwd, step) in enumerate(planned, start=1)]
+    existing: list[tuple[int, str, list[str], str | None]] = []
+    skipped_missing: list[tuple[int, str]] = []
+    for idx, cwd, step, sub in all_with_sub:
+        if sub is not None and not (root / sub).is_dir():
+            if len(planned) > 1 and not _path_matches_target(sub, target_paths):
+                skipped_missing.append((idx, sub))
+                continue
+            return existing, skipped_missing, [], (idx, cwd, step, sub)
+        existing.append((idx, cwd, step, sub))
+
+    skipped_unchanged: list[tuple[int, str]] = []
+    if len(planned) > 1 and mode == "smart" and not full_regression and changed_files is not None and len(existing) > 1:
+        all_subs = [sub for _, _, _, sub in all_with_sub if sub is not None]
+        norm_changed = [str(p).replace("\\", "/").strip().removeprefix("./").strip("/") for p in changed_files if p]
+        touches_shared = any(not any(_path_matches_target(sub, [p]) for sub in all_subs) for p in norm_changed)
+        if not touches_shared:
+            scope = norm_changed or list(target_paths or ())
+            if scope:
+                kept = [item for item in existing if item[3] is None or _path_matches_target(item[3], scope)]
+                if kept:
+                    kept_ids = {item[0] for item in kept}
+                    skipped_unchanged = [(item[0], item[3]) for item in existing if item[0] not in kept_ids and item[3] is not None]
+                    existing = kept
+    return existing, skipped_missing, skipped_unchanged, None
+
+
+def should_run_full_regression(
+    config: TaskGateConfig,
+    *,
+    task_kind: str,
+    task_index: int,
+    total_tasks: int,
+    changed_files: Sequence[str],
+    prior_files: set[str],
+) -> tuple[bool, bool, str]:
+    """Quyết định (full_suite_required, all_packages, reason) hoàn toàn theo path & vị trí task, không theo ngôn ngữ."""
+    if config.mode == "always_full":
+        return True, True, "always_full"
+    if task_kind in {"integration", "hardening"}:
+        return True, True, f"task_kind={task_kind}"
+    if total_tasks > 0 and task_index == total_tasks - 1:
+        return True, True, "final_task"
+    if config.full_regression_every > 0 and (task_index + 1) % config.full_regression_every == 0:
+        # Mốc định kỳ: chạy full suite cho các gói có thay đổi kể từ lần full gate gần nhất, không ép chạy lại gói sạch.
+        return True, False, f"periodic_every_{config.full_regression_every}"
+    if set(changed_files) & prior_files:
+        # Chạm file từ task trước: cần chạy full suite trong gói bị chạm, nhưng không ép chạy gói không đổi.
+        return True, False, "modified_prior_task_files"
+    return False, False, "scoped_only"
+
+
+def active_step_subdirs(
+    runtime_contract: dict[str, Any] | None,
+    workspace: Path,
+    *,
+    target_paths: Sequence[str] | None = None,
+) -> set[str | None] | None:
+    """Tập thư mục con mà `mas_test_spec` đã phủ trước khi chạy MAS (dùng đối chiếu khi kiểm tra reuse full suite)."""
+    raw = str((runtime_contract or {}).get("test_command") or "").strip()
+    if not raw:
+        return None
+    root = Path(workspace).resolve()
+    try:
+        planned = plan_test_steps(raw, root)
+    except GateCommandError:
+        return None
+    if len(planned) > 1 and target_paths:
+        filtered = [
+            item for item in planned
+            if (sub := _step_subdir(item[0], item[1])) is None
+            or (root / sub).is_dir()
+            or _path_matches_target(sub, target_paths)
+        ]
+        if filtered:
+            planned = filtered
+    return {_step_subdir(cwd, step) for cwd, step in planned}
+
+
+def try_reuse_tester_gate(
+    workspace: Path,
+    runtime_contract: dict[str, Any],
+    mas_record: dict[str, Any],
+    *,
+    workspace_sha256: str,
+    config: TaskGateConfig,
+    full_suite_required: bool,
+    all_packages: bool,
+    target_paths: Sequence[str] | None = None,
+    changed_files: Sequence[str] | None = None,
+    initial_mas_subs: set[str | None] | None = None,
+) -> TaskGateResult | None:
+    """Tái sử dụng kết quả test pass của Tester khi workspace không đổi sau lượt chạy đó (tránh chạy lặp ở Gate)."""
+    if not config.run_test_command or config.mode != "smart":
+        return None
+    last_test = mas_record.get("last_passed_test") if isinstance(mas_record, dict) else None
+    if not isinstance(last_test, dict):
+        return None
+    if last_test.get("workspace_sha256") != workspace_sha256 or int(last_test.get("tests_run") or 0) <= 0:
+        return None
+    root = Path(workspace).resolve()
+    raw_command = str((runtime_contract or {}).get("test_command") or "")
+    try:
+        planned = plan_test_steps(raw_command, root)
+    except GateCommandError:
+        return None
+    runnable, _, _, missing_error = _partition_gate_steps(
+        planned, root,
+        target_paths=target_paths,
+        changed_files=changed_files,
+        full_regression=all_packages,
+        mode=config.mode,
+    )
+    if missing_error is not None or not runnable:
+        return None
+    cmd = [str(tok) for tok in (last_test.get("command") or [])]
+    tests_run = int(last_test.get("tests_run") or 0)
+    if not full_suite_required:
+        return TaskGateResult(
+            passed=True,
+            skipped=False,
+            command=cmd,
+            exit_code=0,
+            status="reused_from_tester",
+            summary=f"Task Gate reused passed Tester run ({tests_run} test(s), workspace unchanged): {' '.join(cmd)}",
+        )
+    if not last_test.get("extends_contract"):
+        return None
+    if initial_mas_subs is not None:
+        needed_subs = {sub for _, _, _, sub in runnable}
+        if not needed_subs.issubset(initial_mas_subs):
+            return None
+    return TaskGateResult(
+        passed=True,
+        skipped=False,
+        command=cmd,
+        exit_code=0,
+        status="reused_from_tester",
+        summary=f"Task Gate reused passed full-suite Tester run ({tests_run} test(s), workspace unchanged): {' '.join(cmd)}",
+    )
+
+
 async def run_task_gate(
     workspace: Path,
     runtime_contract: dict[str, Any],
@@ -397,6 +570,8 @@ async def run_task_gate(
     task_id: str = "",
     env: dict[str, str] | None = None,
     target_paths: Sequence[str] | None = None,
+    changed_files: Sequence[str] | None = None,
+    full_regression: bool = False,
 ) -> TaskGateResult:
     """Kiểm tra global_runtime_contract.test_command trong workspace; không auto-escalate."""
     if not config.run_test_command:
@@ -440,48 +615,95 @@ async def run_task_gate(
 
     runner = executor or LocalExecutor(LocalExecutionPolicy(timeout_seconds=config.test_timeout_seconds))
     can_cwd = _supports_cwd(runner)
-    stdout_parts, stderr_parts = [], []
-    skipped_dirs: list[str] = []
-    executed = 0
-    status, exit_code, outcome = "completed", 0, {}
-    failed_index = 0
-    for index, (cwd, step) in enumerate(planned, start=1):  # như `&&`: dừng ở bước đầu tiên không thành công
-        sub = _step_subdir(cwd, step)
-        if sub is not None and not (root / sub).is_dir():
-            if len(planned) > 1 and not _path_matches_target(sub, target_paths):
-                skipped_dirs.append(sub)
-                stdout_parts.append(
-                    f"[bước {index}/{len(planned)}] (bỏ qua: thư mục '{sub}' chưa tồn tại trong workspace)"
-                )
-                continue
-            status, exit_code = "error", None
-            outcome = {"summary": f"Thư mục kiểm thử không tồn tại trong workspace: {sub}"}
-            failed_index = index
-            stdout_parts.append(f"[bước {index}/{len(planned)}] (cwd={cwd}) {' '.join(step)}")
-            break
+    runnable, skipped_missing, skipped_unchanged, missing_error = _partition_gate_steps(
+        planned,
+        root,
+        target_paths=target_paths,
+        changed_files=changed_files,
+        full_regression=full_regression,
+        mode=config.mode,
+    )
+    skipped_dirs = [sub for _, sub in skipped_missing]
+    unchanged_dirs = [sub for _, sub in skipped_unchanged]
 
+    step_stdout: dict[int, str] = {}
+    step_stderr: dict[int, str] = {}
+    for idx, sub in skipped_missing:
+        step_stdout[idx] = f"[bước {idx}/{len(planned)}] (bỏ qua: thư mục '{sub}' chưa tồn tại trong workspace)"
+    for idx, sub in skipped_unchanged:
+        step_stdout[idx] = f"[bước {idx}/{len(planned)}] (bỏ qua: gói '{sub}' không thay đổi trong task này)"
+
+    async def _run_one(index: int, cwd: str, step: list[str]) -> tuple[int, str, list[str], dict[str, Any]]:
         run_kwargs: dict[str, Any] = {"command": step, "env": env or None}
         if executor is None:
             run_kwargs["capture_gate_output"] = True
         if can_cwd and cwd != ".":
             run_kwargs["cwd"] = cwd
+            result = await runner.run_command(root, **run_kwargs)
         elif cwd != ".":
             # Executor mock cũ không nhận `cwd`: truyền thư mục đích trực tiếp.
-            outcome = await runner.run_command(root / cwd, **run_kwargs)
-            run_kwargs = {}
-        if run_kwargs:
-            outcome = await runner.run_command(root, **run_kwargs)
-        executed += 1
-        cwd_note = f" (cwd={cwd})" if cwd != "." else ""
-        label = f"[bước {index}/{len(planned)}]{cwd_note} {' '.join(step)}"
-        stdout_parts.append(f"{label}\n{outcome.get('stdout') or ''}")
-        if outcome.get("stderr"):
-            stderr_parts.append(f"{label}\n{outcome.get('stderr')}")
-        status = str(outcome.get("status") or "error")
-        exit_code = outcome.get("exit_code")
-        if status != "completed" or exit_code != 0:
-            failed_index = index
-            break
+            result = await runner.run_command(root / cwd, **run_kwargs)
+        else:
+            result = await runner.run_command(root, **run_kwargs)
+        return index, cwd, step, result
+
+    executed = 0
+    status, exit_code, outcome = "completed", 0, {}
+    failed_index = 0
+    ran_parallel = False
+
+    if missing_error is not None:
+        m_idx, m_cwd, m_step, m_sub = missing_error
+        # Nếu còn bước trước đó đã pass tuần tự trước bước thiếu thư mục, giữ hành vi fail ngay ở bước thiếu thư mục.
+        for index, cwd, step, _ in runnable:
+            _, _, _, step_outcome = await _run_one(index, cwd, step)
+            executed += 1
+            cwd_note = f" (cwd={cwd})" if cwd != "." else ""
+            label = f"[bước {index}/{len(planned)}]{cwd_note} {' '.join(step)}"
+            step_stdout[index] = f"{label}\n{step_outcome.get('stdout') or ''}"
+            if step_outcome.get("stderr"):
+                step_stderr[index] = f"{label}\n{step_outcome.get('stderr')}"
+            st = str(step_outcome.get("status") or "error")
+            ec = step_outcome.get("exit_code")
+            if st != "completed" or ec != 0:
+                status, exit_code, outcome, failed_index = st, ec, step_outcome, index
+                break
+        if failed_index == 0:
+            status, exit_code = "error", None
+            outcome = {"summary": f"Thư mục kiểm thử không tồn tại trong workspace: {m_sub}"}
+            failed_index = m_idx
+            step_stdout[m_idx] = f"[bước {m_idx}/{len(planned)}] (cwd={m_cwd}) {' '.join(m_step)}"
+    elif _steps_independent(runnable):
+        ran_parallel = True
+        results = await asyncio.gather(*(_run_one(i, c, s) for i, c, s, _ in runnable))
+        executed = len(results)
+        for index, cwd, step, step_outcome in sorted(results, key=lambda item: item[0]):
+            cwd_note = f" (cwd={cwd})" if cwd != "." else ""
+            label = f"[bước {index}/{len(planned)}]{cwd_note} {' '.join(step)}"
+            step_stdout[index] = f"{label}\n{step_outcome.get('stdout') or ''}"
+            if step_outcome.get("stderr"):
+                step_stderr[index] = f"{label}\n{step_outcome.get('stderr')}"
+            st = str(step_outcome.get("status") or "error")
+            ec = step_outcome.get("exit_code")
+            if failed_index == 0 and (st != "completed" or ec != 0):
+                status, exit_code, outcome, failed_index = st, ec, step_outcome, index
+    else:
+        for index, cwd, step, _ in runnable:  # như `&&`: dừng ở bước đầu tiên không thành công
+            _, _, _, step_outcome = await _run_one(index, cwd, step)
+            executed += 1
+            cwd_note = f" (cwd={cwd})" if cwd != "." else ""
+            label = f"[bước {index}/{len(planned)}]{cwd_note} {' '.join(step)}"
+            step_stdout[index] = f"{label}\n{step_outcome.get('stdout') or ''}"
+            if step_outcome.get("stderr"):
+                step_stderr[index] = f"{label}\n{step_outcome.get('stderr')}"
+            st = str(step_outcome.get("status") or "error")
+            ec = step_outcome.get("exit_code")
+            if st != "completed" or ec != 0:
+                status, exit_code, outcome, failed_index = st, ec, step_outcome, index
+                break
+
+    stdout_parts = [step_stdout[i] for i in sorted(step_stdout)]
+    stderr_parts = [step_stderr[i] for i in sorted(step_stderr)]
 
     limit = config.max_output_tail_chars
     secrets = sorted({v for k, v in (env or {}).items() if v and is_secret(k)}, key=len, reverse=True)
@@ -504,10 +726,16 @@ async def run_task_gate(
         summary = f"Task Gate failed: không có thư mục kiểm thử nào tồn tại ({', '.join(skipped_dirs)})"
     else:
         passed = status == "completed" and exit_code == 0
-        if passed and skipped_dirs:
-            summary = f"Task Gate passed (exit 0; bỏ qua thư mục chưa tạo: {', '.join(skipped_dirs)}): {' '.join(argv)}"
-        elif passed:
-            summary = f"Task Gate passed (exit 0): {' '.join(argv)}"
+        notes: list[str] = []
+        if skipped_dirs:
+            notes.append(f"bỏ qua thư mục chưa tạo: {', '.join(skipped_dirs)}")
+        if unchanged_dirs:
+            notes.append(f"bỏ qua gói không đổi: {', '.join(unchanged_dirs)}")
+        if ran_parallel:
+            notes.append("chạy song song")
+        note_text = f"; {'; '.join(notes)}" if notes else ""
+        if passed:
+            summary = f"Task Gate passed (exit 0{note_text}): {' '.join(argv)}"
         else:
             step_number = failed_index or len(planned)
             command_text = excerpt(" ".join(planned[step_number - 1][1]))

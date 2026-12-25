@@ -219,3 +219,55 @@ def test_toolchains_data_driven_multi_language_aliases_and_companions():
 
 def test_gate_recognizes_cargo_manifest_subdir():
     assert gate_mod._step_subdir(".", ["cargo", "test", "--manifest-path", "backend/Cargo.toml"]) == "backend"
+
+
+def test_workspace_records_last_passed_test_and_matches_same_runner(tmp_path: Path):
+    from raac.harness.layer3_execution.tools.paths import workspace_digest_hash, workspace_digests
+    from raac.harness.layer3_execution.tools.workspace import same_test_runner
+
+    (tmp_path / "run_one.py").write_text("print('scoped green')\n", encoding="utf-8")
+    executor = LocalExecutor(LocalExecutionPolicy(timeout_seconds=30.0))
+    ws = WorkspaceTools(tmp_path, executor, requirement="Scoped test tracking")
+    ws.contract_test_spec = {"command": [sys.executable, "-m", "pytest"], "cwd": ".", "env": {}, "report_path": None}
+    scoped_spec = {"command": [sys.executable, "run_one.py"], "cwd": ".", "env": {}, "report_path": None}
+    assert same_test_runner(scoped_spec, ws.contract_test_spec) is True
+
+    res = asyncio.run(ws.run_tests(command=[sys.executable, "run_one.py"], cwd="."))
+    assert res["status"] == "passed"
+    assert ws.last_passed_test is not None
+    assert ws.last_passed_test["matches_contract"] is False
+    assert ws.last_passed_test["extends_contract"] is False
+    assert ws.last_passed_test["workspace_sha256"] == workspace_digest_hash(workspace_digests(tmp_path))
+
+
+def test_extends_test_spec_allows_default_report_omission_and_quiet_flags_but_blocks_filters():
+    from raac.harness.layer3_execution.tools.workspace import extends_test_spec
+
+    mvn_base = {"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": "target/surefire-reports"}
+    assert extends_test_spec({"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    assert extends_test_spec({"command": ["mvn", "-B", "-q", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    assert extends_test_spec({"command": ["mvn", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    # Cờ lọc test hoặc report_path khác thư mục hợp đồng phải trả False.
+    assert not extends_test_spec(
+        {"command": ["mvn", "-B", "-q", "test", "-Dtest=OrderTest"], "cwd": "backend", "env": {}, "report_path": None},
+        mvn_base,
+    )
+    assert not extends_test_spec(
+        {"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": "other/reports"},
+        mvn_base,
+    )
+
+    npm_base = {"command": ["npm", "test"], "cwd": "frontend", "env": {}, "report_path": None}
+    assert extends_test_spec(
+        {"command": ["npm", "test", "--silent", "--", "--reporter=junit", "--outputFile=r.xml"], "cwd": "frontend", "env": {}, "report_path": None},
+        npm_base,
+    )
+    assert not extends_test_spec(
+        {"command": ["npm", "test", "--", "Login.test.tsx"], "cwd": "frontend", "env": {}, "report_path": None},
+        npm_base,
+    )
+
+    pytest_base = {"command": ["pytest", "-q"], "cwd": ".", "env": {}, "report_path": None}
+    assert extends_test_spec({"command": ["pytest", "-v"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)
+    assert not extends_test_spec({"command": ["pytest", "-q", "-k", "login"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)
+    assert not extends_test_spec({"command": ["pytest", "-q", "tests/test_a.py"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)

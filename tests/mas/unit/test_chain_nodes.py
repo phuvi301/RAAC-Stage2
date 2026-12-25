@@ -506,6 +506,13 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         second_coder = [request for role, request in agents.calls if role == "Coder"][1]
         self.assertEqual(second_coder["incoming_message"]["from"], "Reviewer")
         self.assertEqual(second_coder["artifacts"]["review_report"]["verdict"], "REJECT")
+        second_tester = [request for role, request in agents.calls if role == "Tester"][1]
+        self.assertEqual(second_tester["artifacts"]["review_reports"][0]["decision"], "request_changes")
+        self.assertIn("Check ADMIN role", second_tester["artifacts"]["review_reports"][0]["comments"][0]["message"])
+        self.assertIn("coder_report", second_tester["artifacts"])
+        self.assertIn("previous_test_round", second_tester["artifacts"])
+        first_reviewer = [request for role, request in agents.calls if role == "Reviewer"][0]
+        self.assertIn("coder_report", first_reviewer["artifacts"])
         self.assertEqual(output["verdict"], "PASS")
         self.assertEqual(output["rounds_completed"], 2)
         self.assertEqual(output["result"]["topology"], "chain_review_loop")
@@ -529,6 +536,9 @@ class ReviewLoopNodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second_planner["artifacts"]["review_report"]["verdict"], "REJECT")
         second_coder = [request for role, request in agents.calls if role == "Coder"][1]
         self.assertEqual(second_coder["incoming_message"]["from"], "Planner")
+        second_tester = [request for role, request in agents.calls if role == "Tester"][1]
+        self.assertEqual(second_tester["artifacts"]["review_reports"][0]["decision"], "request_changes")
+        self.assertIn("replan file layout", second_tester["artifacts"]["review_reports"][0]["comments"][0]["message"])
         self.assertEqual(output["verdict"], "PASS")
         self.assertEqual(output["rounds_completed"], 2)
         sent = [event for event in output["events"] if event["event"] == "review_feedback_sent"]

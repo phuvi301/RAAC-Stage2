@@ -1,6 +1,5 @@
 """Snapshot workspace (repo_{i-1}), ghép prompt cho tầng Micro và trích handoff giữa các task."""
 
-import hashlib
 import json
 import os
 import re
@@ -9,7 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from raac.harness.layer2_core.context_files import segment, write_context_file
-from raac.harness.layer3_execution.tools.paths import CONTEXT_DIR, excluded_directory, is_secret_file
+from raac.harness.layer3_execution.tools.paths import (
+    CONTEXT_DIR,
+    excluded_directory,
+    is_secret_file,
+    workspace_digest_hash,  # noqa: F401 -- re-exported for orchestration callers/tests
+    workspace_digests,  # noqa: F401 -- re-exported for orchestration callers/tests
+)
 
 from .controller import LevelDecision
 from .gate import describe_task_test_command
@@ -109,32 +114,6 @@ def snapshot_repo(
     return snapshot
 
 
-def workspace_digests(workspace: Path, *, max_file_bytes: int = 4 * 1024 * 1024) -> dict[str, str]:
-    """Tính SHA-256 cho các file thông thường trong workspace (loại .raac/, secret và thư mục build/cache)."""
-    root = Path(workspace).resolve()
-    digests: dict[str, str] = {}
-    if not root.is_dir():
-        return digests
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != ".raac" and not excluded_directory(d))
-        rel_dir = Path(dirpath).relative_to(root)
-        for name in sorted(filenames):
-            if _is_secret_file(name):
-                continue
-            full = Path(dirpath) / name
-            if full.is_symlink() or not full.is_file():
-                continue
-            try:
-                if full.stat().st_size > max_file_bytes:
-                    continue
-                digest = hashlib.sha256(full.read_bytes()).hexdigest()
-            except OSError:
-                continue
-            rel = (rel_dir / name).as_posix() if rel_dir != Path(".") else name
-            digests[rel] = digest
-    return digests
-
-
 def _sort_nested(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _sort_nested(v) for k, v in sorted(value.items())}
@@ -222,8 +201,13 @@ def machine_environment_section(
                 "gói chưa tạo kia chưa tồn tại và không tạo gói giả ngoài phạm vi task.",
             ]
         else:
-            lines += ["", f"Lệnh test theo hợp đồng: `{command}`. Dùng đúng lệnh này làm `test_command` (dạng tương đương "
-                          "trên hệ điều hành hiện tại), không thay bằng lệnh chỉ chạy một phần dự án."]
+            lines += [
+                "",
+                (
+                    f"Lệnh test theo hợp đồng: `{command}`. Khi viết/sửa test của task này, Tester có thể chạy "
+                    "lệnh test nhắm riêng vào file/module của task để lặp nhanh; Task Gate tự kiểm hồi quy theo chính sách."
+                ),
+            ]
     return lines
 
 

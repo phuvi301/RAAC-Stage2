@@ -55,6 +55,14 @@ def _tests_pass(state: ChainState) -> bool:
     )
 
 
+def _tester_review_reports(review: Any) -> list[dict[str, Any]]:
+    """Định dạng `review_reports` cho Tester giống `retest_artifacts` của L1/L2/L4 (chỉ giữ review đang từ chối)."""
+    if not isinstance(review, dict) or review.get("verdict") == "PASS":
+        return []
+    entry = {"reviewer": "reviewer", **{key: review[key] for key in ("decision", "summary", "comments") if key in review}}
+    return [entry] if len(entry) > 1 else []
+
+
 _PLANNER_REPLAN_PHRASES = (
     "replan", "re-plan", "architecture", "module boundary", "module boundaries",
     "wrong file layout", "file layout", "scope decision", "plan step", "missing module",
@@ -272,9 +280,9 @@ class ChainNodes:
             return self._abort(state, "planner", "incomplete_plan", events=events)
         update = {"plan": output, "next_node": self._next(state, "coder"), "events": events, "spec_changed": False}
         if rework:
-            # A new plan makes the earlier tests/review stale; the patch stays as the Coder's baseline.
+            # A new plan makes the earlier tests/review stale; keep review_feedback until the next review settles it.
             update.update(plan_changed=True, test_report=None, review_report=None, tests_passed=False,
-                          review_feedback=None, coder_stalled=False, verdict=None, stop_reason=None)
+                          coder_stalled=False, verdict=None, stop_reason=None)
         return update
 
     async def coder(self, state: ChainState) -> dict:
@@ -283,10 +291,16 @@ class ChainNodes:
             return self._abort(state, "coder", "max_rounds_reached")
         feedback = state["test_report"]
         review = state.get("review_feedback")
+        incoming_from = (
+            "Planner" if state.get("plan_changed")
+            else "Reviewer" if review
+            else "Tester" if feedback
+            else "Planner"
+        )
+        incoming_content = state["plan"] if state.get("plan_changed") else (review or feedback or state["plan"])
         output, failure, events = await self._call(
             state, "coder", "Coder",
-            {"from": "Reviewer" if review else "Tester" if feedback else "Planner",
-             "content": review or feedback or state["plan"]},
+            {"from": incoming_from, "content": incoming_content},
             {"spec": state["spec"], "plan": state["plan"],
              "previous_patch": state["patch"], "test_report": feedback, "review_report": review,
              "previous_coder_report": state.get("coder_report"),
@@ -328,7 +342,7 @@ class ChainNodes:
             "review_cycle_rounds": review_cycle_rounds + 1,
             "previous_test_report": feedback or state.get("previous_test_report"), "coder_stalled": unchanged,
             "test_report": None, "review_report": None,
-            "review_feedback": (review or state.get("review_report")) if unchanged else None,
+            "review_feedback": review or state.get("review_report"),
             "tests_passed": False,
             "plan_changed": False, "hub_note": "",
             "verdict": None, "stop_reason": None,
@@ -336,18 +350,17 @@ class ChainNodes:
         }
 
     async def tester(self, state: ChainState) -> dict:
-        unchanged = state.get("coder_stalled", False)
-        previous = previous_test_summary(
-            (state.get("test_report") if unchanged else None) or state.get("previous_test_report")
-        )
-        review = state.get("review_report") or (state.get("review_feedback") if unchanged else None)
+        previous = previous_test_summary(state.get("test_report") or state.get("previous_test_report"))
+        review_reports = _tester_review_reports(state.get("review_report") or state.get("review_feedback"))
         output, failure, events = await self._call(
             state, "tester", "Tester",
             {"from": "Hub" if state.get("review_report") is not None else "Coder",
              "patch_hash": state["patch_hash"], "patch": state["patch"]},
             {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "coder_evidence", "coder_summary")},
-             # A re-test can address review feedback without changing the patch.
-             **({"review_report": review} if review is not None else {}),
+             **({"coder_report": state["coder_report"]} if state.get("coder_report") else {}),
+             # Pass standing review rejections on every re-test (even after Coder edits or Planner rework),
+             # matching L1/L2/L4 `retest_artifacts`.
+             **({"review_reports": review_reports} if review_reports else {}),
              **({"previous_test_round": previous} if previous else {}),
              **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
@@ -380,8 +393,8 @@ class ChainNodes:
             # The earlier review judged the earlier test report. Keep it as feedback, but the new
             # results need a fresh verdict, so the run is not finished on (or stuck behind) the old one.
             update.update(review_report=None, review_feedback=state["review_report"], verdict=None, stop_reason=None)
-        elif unchanged:
-            update.update(review_feedback=None, stop_reason=None)
+        elif state.get("coder_stalled"):
+            update.update(stop_reason=None)
         return update
 
     async def hub(self, state: ChainState) -> dict:
@@ -463,6 +476,7 @@ class ChainNodes:
             state, "reviewer", "Reviewer",
             {"from": "Tester", "content": state["test_report"]},
             {**{key: state[key] for key in ("spec", "plan", "patch", "patch_hash", "test_report", "coder_evidence", "coder_summary")},
+             **({"coder_report": state["coder_report"]} if state.get("coder_report") else {}),
              **({"hub_note": state["hub_note"]} if state.get("hub_note") else {})},
         )
         if failure:
@@ -513,7 +527,7 @@ class ChainNodes:
         else:
             reason = state["stop_reason"] or "reviewer_rejected"
         return {
-            "review_report": output, "verdict": verdict, "stop_reason": reason,
+            "review_report": output, "review_feedback": None, "verdict": verdict, "stop_reason": reason,
             "next_node": self._next(state, "result"), "events": [*events, self._event(
                 state, "reviewer", "review_evaluated", verdict=verdict,
                 reported_verdict=output["verdict"], reason=reason,

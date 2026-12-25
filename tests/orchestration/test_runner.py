@@ -363,3 +363,90 @@ def test_pipeline_supports_run_mas_callable_without_task_artifact_kwarg(tmp_path
 
     res = asyncio.run(run_pipeline(tmp_path, run_ra=fake_ra, run_mas=strict_fake_mas, run_gate=fake_gate))
     assert res["status"] == "completed"
+
+
+def test_pipeline_reuses_passed_tester_and_forces_gate_on_final_task(tmp_path: Path):
+    from raac.orchestration.context import workspace_digest_hash, workspace_digests
+
+    _seed_approved_macro(tmp_path)
+    gate_calls: list[dict] = []
+
+    async def fake_ra(workspace, task_id, **kwargs):
+        store = RaArtifacts(workspace)
+        data = store.read_json("requirement_profile.json") or {"profiles": {}}
+        data["profiles"][task_id] = {"task_id": task_id, "profile": [1, 1, 1, 1], "summary": "Simple", "inputs": {}}
+        store.write_json("requirement_profile.json", data)
+        return {"status": "done", "profile": [1, 1, 1, 1]}
+
+    step = {"count": 0}
+
+    async def fake_mas(workspace, requirement, topology="chain", approval_handler=None, *, level="L3", **kwargs):
+        step["count"] += 1
+        (workspace / f"mod_{step['count']}.py").write_text("ok = True\n", encoding="utf-8")
+        digest = workspace_digest_hash(workspace_digests(workspace))
+        # Cả T1 và T2 Tester đều chỉ chạy scoped test (extends_contract=False):
+        # T1 (không phải task cuối, không sửa file cũ) -> Gate tái sử dụng kết quả Tester.
+        # T2 (task cuối pipeline) -> bắt buộc chạy full gate thật.
+        return {
+            "run_id": f"chain-{step['count']}",
+            "status": "completed",
+            "verdict": "PASS",
+            "diff": "",
+            "usage": {},
+            "last_passed_test": {
+                "command": ["pytest", f"tests/test_{step['count']}.py"],
+                "cwd": ".",
+                "matches_contract": False,
+                "extends_contract": False,
+                "tests_run": 3,
+                "workspace_sha256": digest,
+            },
+        }
+
+    async def fake_gate(workspace, runtime_contract, **kwargs):
+        gate_calls.append({"task_id": kwargs.get("task_id"), "full_regression": kwargs.get("full_regression")})
+        return TaskGateResult(passed=True, command=["pytest", "-q"], exit_code=0, status="completed", summary="ok")
+
+    res = asyncio.run(run_pipeline(tmp_path, run_ra=fake_ra, run_mas=fake_mas, run_gate=fake_gate))
+    assert res["status"] == "completed"
+    assert gate_calls == [{"task_id": "T2", "full_regression": True}]
+    state = OrchestrationArtifacts(tmp_path).load_state()
+    assert state.tasks["T1"].gate_result["status"] == "reused_from_tester"
+    assert state.tasks["T2"].gate_result["status"] == "completed"
+
+
+def test_dirty_files_since_last_full_gate_stops_at_full_gate_and_collects_scoped_tasks(tmp_path: Path):
+    from raac.orchestration.runner import _dirty_files_since_last_full_gate
+    from raac.orchestration.store import HandoffNote
+
+    store = OrchestrationArtifacts(tmp_path)
+    tasks_data = {
+        "execution_order": ["T1", "T2", "T3"],
+        "tasks": [
+            {"id": "T1", "title": "BE", "kind": "feature", "depends_on": []},
+            {"id": "T2", "title": "FE1", "kind": "feature", "depends_on": ["T1"]},
+            {"id": "T3", "title": "FE2", "kind": "feature", "depends_on": ["T2"]},
+        ],
+    }
+    state = store.init_or_load(tasks_data, "sha", {"registry_version": "0.28.2"})
+    state.tasks["T1"].status = "passed"
+    state.tasks["T2"].status = "passed"
+    store.save_handoff(HandoffNote(
+        task_id="T1", title="BE", level="L1", changed_files=["backend/A.java"], created_at="now",
+    ))
+    store.save_handoff(HandoffNote(
+        task_id="T2", title="FE1", level="L1", changed_files=["frontend/App.tsx"], created_at="now",
+    ))
+
+    # T1 đã chạy full gate không bỏ qua gói nào, T2 chỉ chạy frontend -> sang T3 chỉ còn frontend dirty.
+    state.tasks["T1"].gate_result = {"passed": True, "status": "completed", "summary": "Task Gate passed (exit 0): ..."}
+    state.tasks["T2"].gate_result = {"passed": True, "status": "completed", "summary": "Task Gate passed (exit 0; bỏ qua gói không đổi: backend): ..."}
+    assert _dirty_files_since_last_full_gate(store, state, "T3", ["frontend/Page.tsx"]) == [
+        "frontend/App.tsx", "frontend/Page.tsx",
+    ]
+
+    # Nếu T1 chỉ reuse scoped test (chưa chạy full gate) -> T3 gom cả backend/A.java để chạy đủ.
+    state.tasks["T1"].gate_result = {"passed": True, "status": "reused_from_tester", "summary": "Task Gate reused passed Tester run (5 test(s), workspace unchanged)"}
+    assert _dirty_files_since_last_full_gate(store, state, "T3", ["frontend/Page.tsx"]) == [
+        "backend/A.java", "frontend/App.tsx", "frontend/Page.tsx",
+    ]
