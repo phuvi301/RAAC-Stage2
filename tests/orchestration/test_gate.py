@@ -161,3 +161,128 @@ def test_run_task_gate_skips_uncreated_subpackage_only_when_out_of_scope(tmp_pat
     ))
     assert both_missing.passed is False
     assert both_missing.status == "error"
+
+
+def test_run_task_gate_filters_unchanged_packages_and_falls_back_on_shared_file(tmp_path: Path):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend").mkdir()
+    py = f'"{sys.executable}"'
+    cmd = (
+        f"cd backend && {py} -c \"print('be-ran')\" "
+        f"&& cd ../frontend && {py} -c \"print('fe-ran')\""
+    )
+
+    # Chỉ sửa file frontend -> bỏ qua backend trong mode smart.
+    fe_only = asyncio.run(run_task_gate(
+        tmp_path, {"test_command": cmd},
+        config=TaskGateConfig(mode="smart", test_timeout_seconds=15.0),
+        changed_files=["frontend/src/App.tsx"],
+    ))
+    assert fe_only.passed is True
+    assert "fe-ran" in fe_only.stdout_tail and "be-ran" not in fe_only.stdout_tail
+    assert "backend" in fe_only.summary
+
+    # Sửa file root dùng chung -> chạy đủ cả hai gói.
+    shared = asyncio.run(run_task_gate(
+        tmp_path, {"test_command": cmd},
+        config=TaskGateConfig(mode="smart", test_timeout_seconds=15.0),
+        changed_files=["docker-compose.yml", "frontend/src/App.tsx"],
+    ))
+    assert shared.passed is True
+    assert "be-ran" in shared.stdout_tail and "fe-ran" in shared.stdout_tail
+
+    # mode=always_full hoặc full_regression=True -> chạy đủ dù chỉ sửa 1 gói.
+    forced = asyncio.run(run_task_gate(
+        tmp_path, {"test_command": cmd},
+        config=TaskGateConfig(mode="always_full", test_timeout_seconds=15.0),
+        changed_files=["frontend/src/App.tsx"],
+    ))
+    assert forced.passed is True
+    assert "be-ran" in forced.stdout_tail and "fe-ran" in forced.stdout_tail
+
+
+def test_run_task_gate_runs_independent_package_steps_in_parallel(tmp_path: Path):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "frontend").mkdir()
+    entered: list[str] = []
+    both_started = asyncio.Event()
+
+    class BarrierExecutor:
+        async def run_command(self, root, *, command, cwd=".", env=None):
+            entered.append(cwd)
+            if len(entered) == 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=2.0)
+            return {"status": "completed", "exit_code": 0, "stdout": f"ok:{cwd}", "stderr": "", "summary": "ok"}
+
+    res = asyncio.run(run_task_gate(
+        tmp_path,
+        {"test_command": "cd backend && pytest && cd ../frontend && npm test"},
+        config=TaskGateConfig(mode="smart"),
+        executor=BarrierExecutor(),
+    ))
+    assert res.passed is True
+    assert set(entered) == {"backend", "frontend"}
+    assert "chạy song song" in res.summary
+    assert res.stdout_tail.index("ok:backend") < res.stdout_tail.index("ok:frontend")
+
+
+def test_should_run_full_regression_and_reuse_tester_gate(tmp_path: Path):
+    from raac.orchestration.gate import should_run_full_regression, try_reuse_tester_gate
+
+    cfg = TaskGateConfig(mode="smart", full_regression_every=3)
+    assert should_run_full_regression(
+        cfg, task_kind="feature", task_index=0, total_tasks=5, changed_files=["a.py"], prior_files=set()
+    ) == (False, False, "scoped_only")
+    assert should_run_full_regression(
+        cfg, task_kind="feature", task_index=1, total_tasks=5, changed_files=["a.py"], prior_files={"a.py"}
+    ) == (True, False, "modified_prior_task_files")
+    assert should_run_full_regression(
+        cfg, task_kind="feature", task_index=2, total_tasks=5, changed_files=["c.py"], prior_files={"a.py"}
+    ) == (True, True, "periodic_every_3")
+    assert should_run_full_regression(
+        cfg, task_kind="feature", task_index=4, total_tasks=5, changed_files=["e.py"], prior_files=set()
+    ) == (True, True, "final_task")
+    assert should_run_full_regression(
+        cfg, task_kind="integration", task_index=1, total_tasks=5, changed_files=["b.py"], prior_files=set()
+    ) == (True, True, "task_kind=integration")
+
+    scoped_record = {
+        "last_passed_test": {
+            "command": ["pytest", "tests/test_a.py"],
+            "cwd": ".",
+            "matches_contract": False,
+            "extends_contract": False,
+            "tests_run": 4,
+            "workspace_sha256": "hash-1",
+        }
+    }
+    reused = try_reuse_tester_gate(
+        tmp_path, {"test_command": "pytest -q"}, scoped_record,
+        workspace_sha256="hash-1", config=cfg, full_suite_required=False, all_packages=False,
+    )
+    assert reused is not None and reused.passed is True and reused.status == "reused_from_tester"
+    # Hash đổi -> không reuse.
+    assert try_reuse_tester_gate(
+        tmp_path, {"test_command": "pytest -q"}, scoped_record,
+        workspace_sha256="hash-2", config=cfg, full_suite_required=False, all_packages=False,
+    ) is None
+    # Yêu cầu full suite nhưng Tester chỉ chạy scoped -> không reuse.
+    assert try_reuse_tester_gate(
+        tmp_path, {"test_command": "pytest -q"}, scoped_record,
+        workspace_sha256="hash-1", config=cfg, full_suite_required=True, all_packages=True,
+    ) is None
+    # Tester chạy full suite khớp hash -> reuse cả khi full_suite_required=True.
+    full_record = {"last_passed_test": {**scoped_record["last_passed_test"], "extends_contract": True}}
+    reused_full = try_reuse_tester_gate(
+        tmp_path, {"test_command": "pytest -q"}, full_record,
+        workspace_sha256="hash-1", config=cfg, full_suite_required=True, all_packages=True,
+        initial_mas_subs={None},
+    )
+    assert reused_full is not None and reused_full.status == "reused_from_tester"
+    # mode=always_full -> không bao giờ reuse.
+    assert try_reuse_tester_gate(
+        tmp_path, {"test_command": "pytest -q"}, full_record,
+        workspace_sha256="hash-1", config=TaskGateConfig(mode="always_full"),
+        full_suite_required=True, all_packages=True,
+    ) is None

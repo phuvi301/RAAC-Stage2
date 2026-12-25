@@ -24,10 +24,18 @@ from .context import (
     extract_handoff,
     macro_acceptance_criteria,
     snapshot_repo,
+    workspace_digest_hash,
     workspace_digests,
 )
 from .controller import decide
-from .gate import TaskGateResult, mas_test_spec, run_task_gate
+from .gate import (
+    TaskGateResult,
+    active_step_subdirs,
+    mas_test_spec,
+    run_task_gate,
+    should_run_full_regression,
+    try_reuse_tester_gate,
+)
 from .store import (
     OrchestrationArtifacts,
     OrchestrationState,
@@ -59,6 +67,86 @@ def _accepted_kwargs(fn, extra: dict[str, Any]) -> dict[str, Any]:
     if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
         return extra
     return {k: v for k, v in extra.items() if k in params}
+
+
+def _prior_task_files(store: OrchestrationArtifacts, state: OrchestrationState, current_task_id: str) -> set[str]:
+    """Tập file đã được các task trước đó tạo/sửa/xóa để nhận diện thay đổi có rủi ro hồi quy."""
+    prior_ids = [
+        tid for tid in state.execution_order
+        if tid != current_task_id and state.tasks[tid].status == "passed"
+    ]
+    files: set[str] = set()
+    for note in store.load_handoffs(prior_ids):
+        files.update(note.changed_files)
+        files.update(note.deleted_files)
+    return files
+
+
+def _changed_files_between(before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    changed = {p for p, h in after.items() if before.get(p) != h}
+    changed.update(p for p in before if p not in after)
+    return sorted(changed)
+
+
+async def _evaluate_task_gate(
+    workspace: Path,
+    task: dict[str, Any],
+    runtime_contract: dict[str, Any],
+    mas_record: dict[str, Any],
+    store: OrchestrationArtifacts,
+    state: OrchestrationState,
+    cfg: OrchestrationConfig,
+    *,
+    before_digests: Mapping[str, str],
+    initial_mas_subs: set[str | None] | None,
+    gate_fn,
+    gate_environment: dict[str, str],
+    approval_handler,
+) -> tuple[TaskGateResult, dict[str, str]]:
+    """Tái sử dụng kết quả Tester nếu đủ điều kiện, ngược lại chạy Task Gate với lọc gói & chính sách hồi quy."""
+    tid = str(task["id"])
+    after_digests = workspace_digests(workspace)
+    changed_files = _changed_files_between(before_digests, after_digests)
+    prior_files = _prior_task_files(store, state, tid)
+    task_index = state.execution_order.index(tid) if tid in state.execution_order else 0
+    full_suite_required, all_packages, _ = should_run_full_regression(
+        cfg.task_gate,
+        task_kind=str(task.get("kind") or "feature"),
+        task_index=task_index,
+        total_tasks=len(state.execution_order),
+        changed_files=changed_files,
+        prior_files=prior_files,
+    )
+    reused = try_reuse_tester_gate(
+        workspace,
+        runtime_contract,
+        mas_record,
+        workspace_sha256=workspace_digest_hash(after_digests),
+        config=cfg.task_gate,
+        full_suite_required=full_suite_required,
+        all_packages=all_packages,
+        target_paths=task.get("target_paths"),
+        changed_files=changed_files,
+        initial_mas_subs=initial_mas_subs,
+    )
+    if reused is not None:
+        return reused, after_digests
+
+    gate_extra = _accepted_kwargs(gate_fn, {
+        "env": gate_environment,
+        "target_paths": task.get("target_paths"),
+        "changed_files": changed_files,
+        "full_regression": all_packages,
+    })
+    gate_res = await gate_fn(
+        workspace,
+        runtime_contract,
+        config=cfg.task_gate,
+        approval_handler=approval_handler,
+        task_id=tid,
+        **gate_extra,
+    )
+    return gate_res, workspace_digests(workspace)
 
 
 async def auto_approve_handler(request: dict[str, Any]) -> ApprovalDecision:
@@ -288,9 +376,11 @@ async def _execute_task(
             started_run_id.append(str(rid))
 
     before_digests = workspace_digests(workspace)
+    runtime_contract = tasks_data.get("global_runtime_contract") or {}
+    initial_mas_subs = active_step_subdirs(runtime_contract, workspace, target_paths=task.get("target_paths"))
     mas_extra = _accepted_kwargs(mas_fn, {
         "test_spec": mas_test_spec(
-            tasks_data.get("global_runtime_contract"), workspace, target_paths=task.get("target_paths"),
+            runtime_contract, workspace, target_paths=task.get("target_paths"),
         ),
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
@@ -332,17 +422,19 @@ async def _execute_task(
             return {"task_id": tid, "status": "failed", "error": err, "decision": decision.model_dump()}
 
         _emit(on_task_event, "task_gate_started", task_id=tid)
-        gate_extra = _accepted_kwargs(gate_fn, {
-            "env": gate_environment,
-            "target_paths": task.get("target_paths"),
-        })
-        gate_res = await gate_fn(
+        gate_res, after_digests = await _evaluate_task_gate(
             workspace,
-            tasks_data.get("global_runtime_contract") or {},
-            config=cfg.task_gate,
+            task,
+            runtime_contract,
+            mas_record,
+            store,
+            state,
+            cfg,
+            before_digests=before_digests,
+            initial_mas_subs=initial_mas_subs,
+            gate_fn=gate_fn,
+            gate_environment=gate_environment,
             approval_handler=approval_handler,
-            task_id=tid,
-            **gate_extra,
         )
         gate_dict = gate_res.model_dump()
         rec.mas_run_id = mas_record.get("run_id")
@@ -363,7 +455,6 @@ async def _execute_task(
             _emit(on_task_event, "task_failed", task_id=tid, error=err, mas_run_id=rec.mas_run_id)
             return {"task_id": tid, "status": "failed", "error": err, "decision": decision.model_dump()}
 
-        after_digests = workspace_digests(workspace)
         note = extract_handoff(
             task, mas_record, decision, gate_dict,
             before_digests=before_digests, after_digests=after_digests,
@@ -994,9 +1085,11 @@ async def resume_task_from_role(
             started_run_id.append(str(rid))
 
     before_digests = workspace_digests(root)
+    runtime_contract = tasks_data.get("global_runtime_contract") or {}
+    initial_mas_subs = active_step_subdirs(runtime_contract, root, target_paths=task.get("target_paths"))
     mas_extra = _accepted_kwargs(mas_fn, {
         "test_spec": mas_test_spec(
-            tasks_data.get("global_runtime_contract"), root, target_paths=task.get("target_paths"),
+            runtime_contract, root, target_paths=task.get("target_paths"),
         ),
         "role_models": dict(role_models) if role_models else None,
         "acceptance_criteria": macro_acceptance_criteria(task, tasks_data),
@@ -1032,13 +1125,19 @@ async def resume_task_from_role(
                     "mas_run_id": rec.mas_run_id}
 
         _emit(on_task_event, "task_gate_started", task_id=task_id)
-        gate_extra = _accepted_kwargs(gate_fn, {
-            "env": gate_environment,
-            "target_paths": task.get("target_paths"),
-        })
-        gate_res = await gate_fn(
-            root, tasks_data.get("global_runtime_contract") or {}, config=cfg.task_gate,
-            approval_handler=effective_approval, task_id=task_id, **gate_extra,
+        gate_res, after_digests = await _evaluate_task_gate(
+            root,
+            task,
+            runtime_contract,
+            mas_record,
+            store,
+            state,
+            cfg,
+            before_digests=before_digests,
+            initial_mas_subs=initial_mas_subs,
+            gate_fn=gate_fn,
+            gate_environment=gate_environment,
+            approval_handler=effective_approval,
         )
         gate_dict = gate_res.model_dump()
         rec.mas_run_id = mas_record.get("run_id")
@@ -1060,7 +1159,6 @@ async def resume_task_from_role(
             return {"task_id": task_id, "status": "failed", "error": err, "decision": decision_dict,
                     "mas_run_id": rec.mas_run_id}
 
-        after_digests = workspace_digests(root)
         note_obj = extract_handoff(
             task, mas_record, LevelDecision.model_validate(decision_dict), gate_dict,
             before_digests=before_digests, after_digests=after_digests,

@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert {r.id for r in registry.roles_in_group(RoleGroup.EXTENDED)} == {"team_lead", "advisor", "specialist_reviewer"}
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.28.1"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.28.2"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -195,7 +195,7 @@ def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
         "analyst": "chain-v14",
         "planner": "chain-v14",
         "coder": "chain-v23",
-        "tester": "chain-v22",
+        "tester": "chain-v23",
         "reviewer": "chain-v15",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}

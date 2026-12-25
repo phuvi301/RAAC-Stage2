@@ -219,3 +219,22 @@ def test_toolchains_data_driven_multi_language_aliases_and_companions():
 
 def test_gate_recognizes_cargo_manifest_subdir():
     assert gate_mod._step_subdir(".", ["cargo", "test", "--manifest-path", "backend/Cargo.toml"]) == "backend"
+
+
+def test_workspace_records_last_passed_test_and_matches_same_runner(tmp_path: Path):
+    from raac.harness.layer3_execution.tools.paths import workspace_digest_hash, workspace_digests
+    from raac.harness.layer3_execution.tools.workspace import same_test_runner
+
+    (tmp_path / "run_one.py").write_text("print('scoped green')\n", encoding="utf-8")
+    executor = LocalExecutor(LocalExecutionPolicy(timeout_seconds=30.0))
+    ws = WorkspaceTools(tmp_path, executor, requirement="Scoped test tracking")
+    ws.contract_test_spec = {"command": [sys.executable, "-m", "pytest"], "cwd": ".", "env": {}, "report_path": None}
+    scoped_spec = {"command": [sys.executable, "run_one.py"], "cwd": ".", "env": {}, "report_path": None}
+    assert same_test_runner(scoped_spec, ws.contract_test_spec) is True
+
+    res = asyncio.run(ws.run_tests(command=[sys.executable, "run_one.py"], cwd="."))
+    assert res["status"] == "passed"
+    assert ws.last_passed_test is not None
+    assert ws.last_passed_test["matches_contract"] is False
+    assert ws.last_passed_test["extends_contract"] is False
+    assert ws.last_passed_test["workspace_sha256"] == workspace_digest_hash(workspace_digests(tmp_path))

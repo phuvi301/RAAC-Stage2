@@ -16,5 +16,7 @@ snapshot:
   max_target_files: 30
 task_gate:
   run_test_command: true
-  test_timeout_seconds: 120.0
+  mode: smart
+  full_regression_every: 3
+  test_timeout_seconds: 300.0
   max_output_tail_chars: 4000

@@ -20,7 +20,17 @@ from pathlib import Path  # Biểu diễn đường dẫn, ghép path và đọc
 from .patching import apply_repo_patch, apply_tool_patch, rebase_repo_patch  # Áp patch vào dữ liệu trong RAM, chưa ghi ổ đĩa.
 # excluded_directory: thư mục bỏ qua; repo_path: kiểm tra tên; test_path: đoán file test theo tên.
 from . import code_outline  # outline/read_symbol: symbol theo tree-sitter (TS/JS) hoặc ast (Python).
-from .paths import CONTEXT_DIR, excluded_artifact_file, excluded_directory, excluded_runtime_name, repo_path, safe_report_path, test_path
+from .paths import (
+    CONTEXT_DIR,
+    excluded_artifact_file,
+    excluded_directory,
+    excluded_runtime_name,
+    repo_path,
+    safe_report_path,
+    test_path,
+    workspace_digest_hash,
+    workspace_digests,
+)
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
@@ -47,6 +57,21 @@ def extends_test_spec(spec, base):
     if any(env.get(key) != value for key, value in base_env.items()):
         return False
     return base.get("report_path") in (None, spec.get("report_path"))
+
+
+def same_test_runner(spec, base):
+    """True khi SPEC dùng cùng cwd và cùng executable stem với BASE (kể cả lệnh scoped vào 1 file/module test)."""
+    from ..local_test_runner import _command_executable_stem
+
+    if not isinstance(spec, dict) or not isinstance(base, dict):
+        return False
+    command, base_command = spec.get("command"), base.get("command")
+    if not isinstance(command, list) or not isinstance(base_command, list) or not command or not base_command:
+        return False
+    norm = lambda value: (value or ".").replace("\\", "/").rstrip("/") or "."
+    return norm(spec.get("cwd")) == norm(base.get("cwd")) and (
+        _command_executable_stem(command) == _command_executable_stem(base_command)
+    )
 
 
 def _compile_glob(pattern: str) -> tuple[re.Pattern[str], bool]:
@@ -236,6 +261,7 @@ class WorkspaceTools:
         self.test_edit_count = 0
         self.test_spec = None
         self.contract_test_spec = None
+        self.last_passed_test = None
         from ..environment import EnvironmentManager
         self.environment = EnvironmentManager(self)
 
@@ -877,7 +903,8 @@ class WorkspaceTools:
         extra = {"unlimited": True} if unlimited else {}
         matches_contract = contract is not None and all(spec.get(key) == contract.get(key)
                                                         for key in ("command", "cwd", "env", "report_path"))
-        if matches_contract:
+        same_runner = contract is not None and (matches_contract or same_test_runner(spec, contract))
+        if same_runner:
             import inspect
             sig = inspect.signature(self.executor.run_tests)
             if "allow_exit_code_fallback" in sig.parameters or any(
@@ -887,6 +914,22 @@ class WorkspaceTools:
         result = await self.executor.run_tests(self.root, **spec, **extra)
         if contract is not None:
             result = {**result, "matches_contract": matches_contract}
+        if (
+            isinstance(result, dict)
+            and result.get("status") == "passed"
+            and getattr(self, "execution_mode", "local") == "local"
+            and isinstance(self.root, Path)
+            and self.root.is_dir()
+        ):
+            self.last_passed_test = {
+                "command": list(spec["command"]),
+                "cwd": spec["cwd"],
+                "matches_contract": bool(matches_contract),
+                "extends_contract": bool(matches_contract or (contract is not None and extends_test_spec(spec, contract))),
+                "tests_run": int(result.get("tests_run") or 0),
+                "summary": str(result.get("summary") or "")[:400],
+                "workspace_sha256": workspace_digest_hash(workspace_digests(self.root)),
+            }
         return result
 
 

@@ -285,6 +285,8 @@ async def execute(args, *, approval_handler=None, return_record=False, event_han
             current_diff = workspace.current_patch()
             prior_diff = (getattr(args, "resume_from", None) or {}).get("prior_diff") or ""
             record["diff"] = current_diff or prior_diff
+            if getattr(workspace, "last_passed_test", None):
+                record["last_passed_test"] = deepcopy(workspace.last_passed_test)
         record["trace"] = {"content_enabled": client.trace_content, "file": "llm.jsonl",
                            "event_count": client.trace.sequence, "version": "1"}
         (output_dir / "result.json").write_text(
