@@ -482,7 +482,10 @@ class ReTestAfterReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(roles, ["Analyst", "Planner", "Coder", "Tester", "Reviewer", "Tester", "Reviewer"])
         retest = [request for role, request in agents.calls if role == "Tester"][1]
         self.assertEqual(retest["incoming_message"]["from"], "Hub")
-        self.assertEqual(retest["artifacts"]["review_report"]["verdict"], "REJECT")
+        self.assertEqual(retest["artifacts"]["review_reports"][0]["decision"], "request_changes")
+        self.assertIn("full regression suite", retest["artifacts"]["review_reports"][0]["comments"][0]["message"])
+        self.assertIn("previous_test_round", retest["artifacts"])
+        self.assertIn("coder_report", retest["artifacts"])
         self.assertEqual(retest["artifacts"]["hub_note"], "run the full suite")
         # After the re-test the old verdict no longer stands: the rule default is a fresh review.
         after_retest = [request for role, request in agents.calls if role == "Hub"][-1]
