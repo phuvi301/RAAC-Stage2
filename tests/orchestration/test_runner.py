@@ -413,3 +413,40 @@ def test_pipeline_reuses_passed_tester_and_forces_gate_on_final_task(tmp_path: P
     state = OrchestrationArtifacts(tmp_path).load_state()
     assert state.tasks["T1"].gate_result["status"] == "reused_from_tester"
     assert state.tasks["T2"].gate_result["status"] == "completed"
+
+
+def test_dirty_files_since_last_full_gate_stops_at_full_gate_and_collects_scoped_tasks(tmp_path: Path):
+    from raac.orchestration.runner import _dirty_files_since_last_full_gate
+    from raac.orchestration.store import HandoffNote
+
+    store = OrchestrationArtifacts(tmp_path)
+    tasks_data = {
+        "execution_order": ["T1", "T2", "T3"],
+        "tasks": [
+            {"id": "T1", "title": "BE", "kind": "feature", "depends_on": []},
+            {"id": "T2", "title": "FE1", "kind": "feature", "depends_on": ["T1"]},
+            {"id": "T3", "title": "FE2", "kind": "feature", "depends_on": ["T2"]},
+        ],
+    }
+    state = store.init_or_load(tasks_data, "sha", {"registry_version": "0.28.2"})
+    state.tasks["T1"].status = "passed"
+    state.tasks["T2"].status = "passed"
+    store.save_handoff(HandoffNote(
+        task_id="T1", title="BE", level="L1", changed_files=["backend/A.java"], created_at="now",
+    ))
+    store.save_handoff(HandoffNote(
+        task_id="T2", title="FE1", level="L1", changed_files=["frontend/App.tsx"], created_at="now",
+    ))
+
+    # T1 đã chạy full gate không bỏ qua gói nào, T2 chỉ chạy frontend -> sang T3 chỉ còn frontend dirty.
+    state.tasks["T1"].gate_result = {"passed": True, "status": "completed", "summary": "Task Gate passed (exit 0): ..."}
+    state.tasks["T2"].gate_result = {"passed": True, "status": "completed", "summary": "Task Gate passed (exit 0; bỏ qua gói không đổi: backend): ..."}
+    assert _dirty_files_since_last_full_gate(store, state, "T3", ["frontend/Page.tsx"]) == [
+        "frontend/App.tsx", "frontend/Page.tsx",
+    ]
+
+    # Nếu T1 chỉ reuse scoped test (chưa chạy full gate) -> T3 gom cả backend/A.java để chạy đủ.
+    state.tasks["T1"].gate_result = {"passed": True, "status": "reused_from_tester", "summary": "Task Gate reused passed Tester run (5 test(s), workspace unchanged)"}
+    assert _dirty_files_since_last_full_gate(store, state, "T3", ["frontend/Page.tsx"]) == [
+        "backend/A.java", "frontend/App.tsx", "frontend/Page.tsx",
+    ]

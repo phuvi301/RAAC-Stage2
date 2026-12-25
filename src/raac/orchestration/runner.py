@@ -88,6 +88,39 @@ def _changed_files_between(before: Mapping[str, str], after: Mapping[str, str]) 
     return sorted(changed)
 
 
+def _dirty_files_since_last_full_gate(
+    store: OrchestrationArtifacts,
+    state: OrchestrationState,
+    current_task_id: str,
+    current_changed: Sequence[str],
+) -> list[str]:
+    """Hợp các file đã đổi từ sau lần full-gate toàn bộ gói gần nhất (dùng cho mốc `periodic_every_N`)."""
+    dirty: set[str] = set(current_changed)
+    order = state.execution_order
+    pos = order.index(current_task_id) if current_task_id in order else len(order)
+    for prev_id in reversed(order[:pos]):
+        rec = state.tasks.get(prev_id)
+        if rec is None or rec.status != "passed":
+            continue
+        gr = rec.gate_result or {}
+        summary = str(gr.get("summary") or "")
+        ran_all_existing = (
+            gr.get("passed") is True
+            and "bỏ qua gói không đổi" not in summary
+            and (
+                gr.get("status") == "completed"
+                or (gr.get("status") == "reused_from_tester" and "full-suite" in summary)
+            )
+        )
+        if ran_all_existing:
+            break
+        note = store.load_handoff(prev_id)
+        if note is not None:
+            dirty.update(note.changed_files)
+            dirty.update(note.deleted_files)
+    return sorted(dirty)
+
+
 async def _evaluate_task_gate(
     workspace: Path,
     task: dict[str, Any],
@@ -109,13 +142,18 @@ async def _evaluate_task_gate(
     changed_files = _changed_files_between(before_digests, after_digests)
     prior_files = _prior_task_files(store, state, tid)
     task_index = state.execution_order.index(tid) if tid in state.execution_order else 0
-    full_suite_required, all_packages, _ = should_run_full_regression(
+    full_suite_required, all_packages, gate_reason = should_run_full_regression(
         cfg.task_gate,
         task_kind=str(task.get("kind") or "feature"),
         task_index=task_index,
         total_tasks=len(state.execution_order),
         changed_files=changed_files,
         prior_files=prior_files,
+    )
+    gate_changed_files = (
+        _dirty_files_since_last_full_gate(store, state, tid, changed_files)
+        if gate_reason.startswith("periodic_every_")
+        else changed_files
     )
     reused = try_reuse_tester_gate(
         workspace,
@@ -126,7 +164,7 @@ async def _evaluate_task_gate(
         full_suite_required=full_suite_required,
         all_packages=all_packages,
         target_paths=task.get("target_paths"),
-        changed_files=changed_files,
+        changed_files=gate_changed_files,
         initial_mas_subs=initial_mas_subs,
     )
     if reused is not None:
@@ -135,7 +173,7 @@ async def _evaluate_task_gate(
     gate_extra = _accepted_kwargs(gate_fn, {
         "env": gate_environment,
         "target_paths": task.get("target_paths"),
-        "changed_files": changed_files,
+        "changed_files": gate_changed_files,
         "full_regression": all_packages,
     })
     gate_res = await gate_fn(

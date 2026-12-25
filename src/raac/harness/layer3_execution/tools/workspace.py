@@ -34,8 +34,60 @@ from .paths import (
 from raac.common.errors import PatchFormatError, WorkspaceSnapshotError, RejectedEditError
 
 
+SAFE_EXTRA_TEST_FLAGS = frozenset({
+    "-q", "--quiet", "--silent", "-s", "-v", "--verbose", "-B", "--batch-mode",
+    "--no-color", "--color", "--",
+})
+SAFE_EXTRA_TEST_VALUE_FLAGS = frozenset({
+    "--reporter", "--reporters", "--outputFile", "--output-file",
+    "--junitxml", "--junit-xml", "--test-reporter", "--color",
+})
+_SHELL_WRAPPERS = frozenset({"cmd", "sh", "bash", "zsh", "powershell", "pwsh"})
+
+
+def _command_extends_base(command: list[str], base_command: list[str]) -> bool:
+    """True khi COMMAND chạy cùng suite với BASE_COMMAND, chỉ thêm/bớt cờ output/reporter vô hại (không thu hẹp suite)."""
+    from ..local_test_runner import _command_executable_stem
+
+    if command[1:] == base_command[1:]:
+        return True
+    if _command_executable_stem(command) in _SHELL_WRAPPERS:
+        return False
+    cmd_args, base_args = command[1:], base_command[1:]
+    bi, i = 0, 0
+    while i < len(cmd_args):
+        arg = cmd_args[i]
+        if not isinstance(arg, str):
+            return False
+        while (
+            bi < len(base_args)
+            and base_args[bi] != arg
+            and base_args[bi] in SAFE_EXTRA_TEST_FLAGS
+            and base_args[bi] != "--"
+            and base_args[bi] not in cmd_args[i:]
+        ):
+            bi += 1
+        if bi < len(base_args) and arg == base_args[bi]:
+            bi += 1
+            i += 1
+            continue
+        if arg in SAFE_EXTRA_TEST_FLAGS:
+            i += 1
+            continue
+        if arg.startswith("--") and "=" in arg and arg.split("=", 1)[0] in SAFE_EXTRA_TEST_VALUE_FLAGS:
+            i += 1
+            continue
+        if arg in SAFE_EXTRA_TEST_VALUE_FLAGS and i + 1 < len(cmd_args):
+            i += 2
+            continue
+        return False
+    while bi < len(base_args) and base_args[bi] in SAFE_EXTRA_TEST_FLAGS and base_args[bi] != "--":
+        bi += 1
+    return bi == len(base_args)
+
+
 def extends_test_spec(spec, base):
-    """True khi SPEC là lệnh test BASE (cùng cwd, cùng chương trình, cùng đối số đầu) chỉ thêm cờ/env/report_path."""
+    """True khi SPEC là lệnh test BASE (cùng cwd, cùng chương trình) chỉ thêm/bớt cờ output/reporter vô hại hoặc env."""
     from ..local_test_runner import _command_executable_stem
 
     if not isinstance(spec, dict) or not isinstance(base, dict):
@@ -48,15 +100,12 @@ def extends_test_spec(spec, base):
         return False
     if _command_executable_stem(command) != _command_executable_stem(base_command):
         return False
-    if command[1:len(base_command)] != base_command[1:]:
-        return False
-    # Chỉ nhận cờ thêm vào (`--`, `--reporter=...`); đối số vị trí như một file test cụ thể sẽ thu hẹp suite.
-    if any(not arg.startswith("-") for arg in command[len(base_command):] if isinstance(arg, str)):
+    if not _command_extends_base(command, base_command):
         return False
     env, base_env = spec.get("env") or {}, base.get("env") or {}
     if any(env.get(key) != value for key, value in base_env.items()):
         return False
-    return base.get("report_path") in (None, spec.get("report_path"))
+    return base.get("report_path") is None or spec.get("report_path") in (None, base.get("report_path"))
 
 
 def same_test_runner(spec, base):

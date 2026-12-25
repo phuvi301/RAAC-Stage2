@@ -462,7 +462,8 @@ def should_run_full_regression(
     if total_tasks > 0 and task_index == total_tasks - 1:
         return True, True, "final_task"
     if config.full_regression_every > 0 and (task_index + 1) % config.full_regression_every == 0:
-        return True, True, f"periodic_every_{config.full_regression_every}"
+        # Mốc định kỳ: chạy full suite cho các gói có thay đổi kể từ lần full gate gần nhất, không ép chạy lại gói sạch.
+        return True, False, f"periodic_every_{config.full_regression_every}"
     if set(changed_files) & prior_files:
         # Chạm file từ task trước: cần chạy full suite trong gói bị chạm, nhưng không ép chạy gói không đổi.
         return True, False, "modified_prior_task_files"

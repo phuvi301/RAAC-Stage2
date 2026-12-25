@@ -238,3 +238,36 @@ def test_workspace_records_last_passed_test_and_matches_same_runner(tmp_path: Pa
     assert ws.last_passed_test["matches_contract"] is False
     assert ws.last_passed_test["extends_contract"] is False
     assert ws.last_passed_test["workspace_sha256"] == workspace_digest_hash(workspace_digests(tmp_path))
+
+
+def test_extends_test_spec_allows_default_report_omission_and_quiet_flags_but_blocks_filters():
+    from raac.harness.layer3_execution.tools.workspace import extends_test_spec
+
+    mvn_base = {"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": "target/surefire-reports"}
+    assert extends_test_spec({"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    assert extends_test_spec({"command": ["mvn", "-B", "-q", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    assert extends_test_spec({"command": ["mvn", "test"], "cwd": "backend", "env": {}, "report_path": None}, mvn_base)
+    # Cờ lọc test hoặc report_path khác thư mục hợp đồng phải trả False.
+    assert not extends_test_spec(
+        {"command": ["mvn", "-B", "-q", "test", "-Dtest=OrderTest"], "cwd": "backend", "env": {}, "report_path": None},
+        mvn_base,
+    )
+    assert not extends_test_spec(
+        {"command": ["mvn", "-B", "test"], "cwd": "backend", "env": {}, "report_path": "other/reports"},
+        mvn_base,
+    )
+
+    npm_base = {"command": ["npm", "test"], "cwd": "frontend", "env": {}, "report_path": None}
+    assert extends_test_spec(
+        {"command": ["npm", "test", "--silent", "--", "--reporter=junit", "--outputFile=r.xml"], "cwd": "frontend", "env": {}, "report_path": None},
+        npm_base,
+    )
+    assert not extends_test_spec(
+        {"command": ["npm", "test", "--", "Login.test.tsx"], "cwd": "frontend", "env": {}, "report_path": None},
+        npm_base,
+    )
+
+    pytest_base = {"command": ["pytest", "-q"], "cwd": ".", "env": {}, "report_path": None}
+    assert extends_test_spec({"command": ["pytest", "-v"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)
+    assert not extends_test_spec({"command": ["pytest", "-q", "-k", "login"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)
+    assert not extends_test_spec({"command": ["pytest", "-q", "tests/test_a.py"], "cwd": ".", "env": {}, "report_path": None}, pytest_base)

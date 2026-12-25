@@ -239,7 +239,7 @@ def test_should_run_full_regression_and_reuse_tester_gate(tmp_path: Path):
     ) == (True, False, "modified_prior_task_files")
     assert should_run_full_regression(
         cfg, task_kind="feature", task_index=2, total_tasks=5, changed_files=["c.py"], prior_files={"a.py"}
-    ) == (True, True, "periodic_every_3")
+    ) == (True, False, "periodic_every_3")
     assert should_run_full_regression(
         cfg, task_kind="feature", task_index=4, total_tasks=5, changed_files=["e.py"], prior_files=set()
     ) == (True, True, "final_task")
