@@ -14,7 +14,7 @@ Cách dùng file này
 - Chữ trong ngoặc cuối dòng là người phụ trách, Vũ, Vinh hoặc Tuấn, đổi lại nếu hoán đổi việc.
 - Ghi ngày cập nhật cuối mỗi khi sửa file, và ghi vấn đề phát sinh vào mục nhật ký cuối file.
 
-Cập nhật gần nhất ngày 2026-12-22
+Cập nhật gần nhất ngày 2026-12-25
 
 ---
 
@@ -1145,3 +1145,4 @@ Ghi mỗi dòng theo dạng ngày, vấn đề hoặc quyết định, người 
 - 2026-12-22 | Thêm `reasoning_effort` (low/medium/high) tùy chọn cho profile trong `llm.yaml`; mặc định không đặt, bản chụp cấu hình không đổi. Thử T1 với Coder và Tester ở `medium`: $0,75 so với $1,05; thời gian model 158 giây so với 326–345; 45 test so với 68 và 73. Mới 1 lượt chạy; `sweepBullet` trả `steel` thay vì `bounds` (API-5) và Reviewer vẫn duyệt. Chưa bật trong `configs/llm.yaml`. | Agent hỗ trợ người dùng; Vinh cần review | `test_reasoning_effort_is_sent_only_for_profiles_that_set_it`.
 - 2026-12-22 | Đính chính mục nối log 9router: mức dư 2.000 chỉ đúng khi streaming (TUI). Khi không streaming (CLI, benchmark), 9router chỉ trả phần token chưa cache cộng 2.000, nên thấp hơn thực tế nhiều. RAAC giờ ghi `prompt_tokens` thật cho cả hai chế độ khi khớp được log; lượt không khớp giữ nguyên số 9router trả. Số token của các run trước đó chưa được sửa. | Agent hỗ trợ người dùng | Hai chế độ cùng ghi 9.149 token cho cùng một prompt. Toàn bộ test: 52 test lỗi, gồm 51 test đã lỗi từ trước và 1 test profile đã sửa; không commit/push.
 - 2026-12-22 | Người dùng quyết định bật `reasoning_effort: medium` cho Coder và Tester trong `configs/llm.yaml` (llm-v4 → llm-v5) để giảm thời gian và chi phí. Run từ llm-v5 không so sánh trực tiếp với số liệu llm-v4. Tắt: xóa hai dòng `reasoning_effort`. | Người dùng quyết định; Agent hỗ trợ sửa | Cấu hình nạp được, Coder/Tester phân giải ra `medium`; mới có 1 run T1 thật ở mức này.
+- 2026-12-25 | Lỗi: khi Reviewer từ chối vì thiếu test, ở L1/L2/L4 chỉ Coder nhận review, mà Coder không được sửa test; Tester vòng 2 không biết yêu cầu. Đã thêm `retest_artifacts` (`src/raac/collaboration/levels/l1_fixed.py`, dùng chung cho L2 và L4): từ vòng 2 Tester nhận `previous_test_round`, `review_reports` (chỉ review còn từ chối) và `coder_report`; yêu cầu vòng 1 không đổi. Prompt Tester cho phép thêm test mà blocker trong `review_reports` yêu cầu (`chain-v22`, registry `0.28.1`). Test: `pytest tests/unit/collaboration tests/unit/registry` → 274 passed. Bộ đầy đủ: 51 test fail có sẵn vẫn fail; thêm 2 test (`test_star_hub.py`, `test_tui.py`) fail khi máy tải nặng, chạy riêng đạt 3/3 lần. | Agent hỗ trợ người dùng | Mới chứng minh bằng runner giả, chưa chạy model thật. L3 còn thiếu review cho Tester khi Coder có đổi patch hoặc đi qua Planner; người dùng quyết định chưa sửa.

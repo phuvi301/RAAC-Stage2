@@ -13,6 +13,7 @@ from raac.collaboration.levels.base import BaseLevel, LevelGraph
 from raac.collaboration.levels.l1_fixed import (
     _patch_ref,
     _require_engine,
+    retest_artifacts,
     retry_artifacts,
 )
 from raac.collaboration.levels.l2_routing import (
@@ -335,7 +336,8 @@ class L4TeamFormation(BaseLevel):
             member = _current_member(state)
             patch = state.get("patch") or ""
             update = await call(member, state, incoming_message={"from": "Coder", "patch": patch},
-                                artifacts={**context(state), "patch": patch}, output_key="test_results")
+                                artifacts={**context(state), "patch": patch, **retest_artifacts(state)},
+                                output_key="test_results")
             report = update.get("test_results")
             if is_stale_report(report, state.get("patch_hash")):
                 return {**update, "status": "failed", "error": {"agent_id": "tester", "kind": "stale_test_report"}}

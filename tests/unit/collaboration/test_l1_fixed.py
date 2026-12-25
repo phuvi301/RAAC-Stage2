@@ -248,6 +248,32 @@ async def test_review_changes_loop_back_and_round_two_approval_ends_early():
     assert [(e["source"], e["reason"]) for e in loops] == [("Code Reviewer", "review_changes_requested")]
 
 
+def _tester_artifacts(runner):
+    return [request["artifacts"] for role, request in runner.requests if role == "Tester"]
+
+
+@pytest.mark.asyncio
+async def test_retest_after_review_gets_the_review_the_last_tests_and_the_coder_report():
+    runner = ScriptedRunner(reviews=(False, True))
+    await _run(runner)
+    first, second = _tester_artifacts(runner)
+    assert not {"previous_test_round", "review_reports", "coder_report"} & set(first)
+    review = second["review_reports"][0]
+    assert set(review) == {"reviewer", "decision", "summary", "comments"}
+    assert review["comments"][0]["message"] == "Handle the edge case required by AC1."
+    assert second["previous_test_round"]["verdict"] == "pass"
+    assert second["coder_report"]["summary"] == "Updated app.py VALUE to 1"
+
+
+@pytest.mark.asyncio
+async def test_retest_after_failed_tests_has_no_review():
+    runner = ScriptedRunner(tests=(False, True))
+    await _run(runner)
+    second = _tester_artifacts(runner)[1]
+    assert second["previous_test_round"]["verdict"] == "fail"
+    assert "review_reports" not in second
+
+
 @pytest.mark.asyncio
 async def test_final_round_with_failing_tests_is_reviewed_and_ends_without_pass():
     runner = ScriptedRunner(tests=(False,), reviews=(True,))

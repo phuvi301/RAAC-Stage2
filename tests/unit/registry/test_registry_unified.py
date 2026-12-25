@@ -94,9 +94,9 @@ def test_real_registry_v026_snapshot_and_tool_allowlists():
     from raac.registry import OutputFormat, REQUIRED_CORE_ROLES
 
     registry = load_registry(ROOT / "registry")
-    assert registry.version == "0.28.0"
+    assert registry.version == "0.28.1"
     snapshot = registry.snapshot()
-    assert snapshot["version"] == "0.28.0"
+    assert snapshot["version"] == "0.28.1"
     expected_caps = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}
     expected_counts = {"analyst": 5, "planner": 5, "coder": 10, "tester": 10, "reviewer": 5}
     for role_id in REQUIRED_CORE_ROLES:

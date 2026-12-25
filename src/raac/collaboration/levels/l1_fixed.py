@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from raac.collaboration.handoff import previous_test_summary
 from raac.collaboration.levels.base import BaseLevel, LevelGraph
 from raac.collaboration.role_verdicts import (
     is_product_test_error,
@@ -138,6 +139,21 @@ def retry_artifacts(state: CollaborationState) -> dict[str, Any]:
     if earlier:
         artifacts["earlier_rounds"] = earlier
     return artifacts
+
+
+def retest_artifacts(state: CollaborationState) -> dict[str, Any]:
+    """Feedback a Tester re-test receives: its last report, the reviews still rejecting and the Coder's report."""
+    earlier = [entry for entry in state.get("iterations") or [] if entry.get("round", 0) < state.get("rounds", 0)]
+    if not earlier:
+        return {}
+    reports = [entry["test_report"] for entry in earlier if entry.get("stage") == "tester"]
+    # A rejection stands until the same reviewer approves, even across a round that never reached review.
+    latest = {entry.get("member_id") or entry["stage"]: entry for entry in earlier if "review" in entry}
+    reviews = [{"reviewer": entry["stage"], **{key: entry["review"][key] for key in ("decision", "summary", "comments")}}
+               for entry in latest.values() if entry["review_verdict"] != "PASS"]
+    artifacts = {"previous_test_round": previous_test_summary(reports[-1]) if reports else None,
+                 "review_reports": reviews, "coder_report": state.get("coder_report")}
+    return {key: value for key, value in artifacts.items() if value}
 
 
 def _base_result(state: CollaborationState, settings: L1Config) -> dict[str, Any]:
@@ -303,7 +319,8 @@ class L1Fixed(BaseLevel):
                 "Tester", state,
                 incoming_message={"from": "Developer", "patch": patch},
                 artifacts={"spec": state.get("analysis"),
-                           "plan": state.get("plan"), "patch": patch},
+                           "plan": state.get("plan"), "patch": patch,
+                           **retest_artifacts(state)},
                 output_key="test_results",
             ))
             report = update.get("test_results")

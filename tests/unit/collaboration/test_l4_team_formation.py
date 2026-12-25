@@ -183,6 +183,19 @@ async def test_blocker_survives_a_round_with_failing_tests():
 
 
 @pytest.mark.asyncio
+async def test_open_blocker_reaches_the_tester_even_after_a_round_without_review():
+    _, runner, _ = await _run([run(INTEGRITY, *CORE)], Tester=["pass", "product", "pass"],
+                              Specialist_Reviewer=[False, True])
+    first, second, third = [request["artifacts"] for request in runner.calls("Tester")]
+    assert "review_reports" not in first
+    for artifacts in (second, third):
+        assert [item["comments"][0]["file"] for item in artifacts["review_reports"]] == ["integrity.sql"]
+        assert "member_id" not in json.dumps(artifacts["review_reports"])
+        assert artifacts["coder_report"]["summary"] == "done"
+    assert third["previous_test_round"]["verdict"] == "fail"
+
+
+@pytest.mark.asyncio
 async def test_bad_first_decision_uses_default_team():
     profile = {"security": {"score": 4, "confidence": 0.9}}
     result, _, engine = await _run([AgentExecutionError("invalid_output")], profile=profile)
