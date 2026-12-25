@@ -49,6 +49,7 @@ from . import runner
 from .store import OrchestrationArtifacts, _sum_usage, macro_only_usage
 from .tui_view import (
     TuiTelemetry,
+    format_cache,
     format_elapsed,
     format_log_line,
     format_tokens,
@@ -760,7 +761,7 @@ class OrchestrationApp(App):
         screen.query_one("#hdr-elapsed", Static).update(format_elapsed(self.telemetry.elapsed_seconds()))
         screen.query_one("#hdr-tokens", Static).update(
             f"in {format_tokens(input_tokens)} · out {format_tokens(output_tokens)} "
-            f"· cache {format_tokens(cached_tokens)} · total {format_tokens(total_tokens)}/{format_tokens(self._token_limit)}"
+            f"· cache {format_cache(cached_tokens)} · total {format_tokens(total_tokens)}/{format_tokens(self._token_limit)}"
         )
 
         lvl_sel = self._selected_force_level() or "auto"
@@ -795,7 +796,7 @@ class OrchestrationApp(App):
                 + (f" [{p['warning']}](skip {skipped})[/{p['warning']}]" if skipped else ""),
                 f"[dim]Elapsed :[/dim] {format_elapsed(self.telemetry.elapsed_seconds())}",
                 (f"[dim]Tokens  :[/dim] in {format_tokens(input_tokens)} · out {format_tokens(output_tokens)} "
-                 f"· cache {format_tokens(cached_tokens)} · total [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}] "
+                 f"· cache {format_cache(cached_tokens)} · total [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}] "
                  f"(Macro {format_tokens(macro_tokens)} · RA {format_tokens(ra_tokens)} · Micro {format_tokens(micro_tokens)} / {micro_calls} calls)"),
                 f"[dim]Cost    :[/dim] [{p['success']}]n/a[/{p['success']}]",
                 (f"[dim]Tools   :[/dim] allowed={self.telemetry.perm_allowed}, denied={self.telemetry.perm_denied} "

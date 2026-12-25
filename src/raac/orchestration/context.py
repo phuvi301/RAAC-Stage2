@@ -589,6 +589,7 @@ def build_micro_task_artifact(
         "integration_notes": task.get("integration_notes"),
         "non_functional_requirements": non_functional_requirements,
         "external_integrations": external_integrations,
+        "constraints": ctx.get("constraints"),
         "assumptions": ctx.get("relevant_assumptions"),
         # Open questions are the pre-executor's to settle; roles cannot answer them.
         "dependency_handoffs": [_compact_handoff(note) for note in dependency_handoffs],

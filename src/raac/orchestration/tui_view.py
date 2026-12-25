@@ -56,6 +56,11 @@ def format_tokens(count: int) -> str:
     return str(n)
 
 
+def format_cache(count: int) -> str:
+    # shortcut: totals merge "not reported" and a real 0, show 0 once the usage stores keep them apart.
+    return format_tokens(count) if count else "—"
+
+
 def format_elapsed(seconds: float) -> str:
     total = max(0, int(seconds))
     mins, secs = divmod(total, 60)
@@ -309,7 +314,7 @@ class TuiTelemetry:
             f"[dim]ttft   [/dim] {ttft}",
             f"[dim]input  [/dim] {format_tokens(input_tokens)}",
             f"[dim]output [/dim] {format_tokens(output_tokens)}",
-            f"[dim]cache  [/dim] {format_tokens(cached_tokens)}{cache_pct}",
+            f"[dim]cache  [/dim] {format_cache(cached_tokens)}{cache_pct}",
             f"[dim]total  [/dim] [{p['primary']}]{format_tokens(total_tokens)}[/{p['primary']}]/{format_tokens(token_limit)}",
         ])
 

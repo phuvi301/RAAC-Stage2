@@ -12,6 +12,7 @@ from raac.collaboration.levels.base import BaseLevel, LevelGraph
 from raac.collaboration.levels.l1_fixed import (
     _patch_ref,
     _require_engine,
+    retest_artifacts,
     retry_artifacts,
 )
 from raac.collaboration.role_verdicts import (
@@ -554,7 +555,7 @@ class L2Routing(BaseLevel):
             analysis = state.get("analysis")
             plan = state.get("plan")
             patch = state.get("patch") if isinstance(state.get("patch"), str) else ""
-            artifacts: dict[str, Any] = {"patch": patch}
+            artifacts: dict[str, Any] = {"patch": patch, **retest_artifacts(state)}
             if analysis is not None:
                 artifacts["spec"] = analysis
             if plan is not None:

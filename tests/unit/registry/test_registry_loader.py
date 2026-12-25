@@ -34,7 +34,7 @@ def test_real_registry_loads():
         set(REQUIRED_CORE_ROLES) | {"hub", "router", "security_reviewer"}
     )
     assert {r.id for r in registry.roles_in_group(RoleGroup.EXTENDED)} == {"team_lead", "advisor", "specialist_reviewer"}
-    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.28.0"
+    assert registry.version == read_registry_version(REAL_REGISTRY) == "0.28.1"
 
 
 def test_every_role_uses_only_catalog_tools_and_has_prompt():
@@ -183,13 +183,19 @@ FORBIDDEN_PROMPT_TOKENS = (
 FORBIDDEN_WORD_TOKENS = ("stop", "category")
 
 
+def test_tester_prompt_covers_review_feedback_on_retest():
+    prompt = load_registry(REAL_REGISTRY).get("Tester").system_prompt
+    assert "`review_reports`" in prompt and "`coder_report`" in prompt
+    assert "the Coder cannot edit tests" in prompt
+
+
 def test_core_roles_match_v026_caps_allowlists_and_concise_prompts():
     registry = load_registry(REAL_REGISTRY)
     expected_versions = {
         "analyst": "chain-v14",
         "planner": "chain-v14",
         "coder": "chain-v23",
-        "tester": "chain-v21",
+        "tester": "chain-v22",
         "reviewer": "chain-v15",
     }
     expected_calls = {"analyst": 6, "planner": 6, "coder": 25, "tester": 15, "reviewer": 8}

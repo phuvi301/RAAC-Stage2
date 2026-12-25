@@ -60,6 +60,7 @@ def test_telemetry_tracks_agents_tools_permissions_and_ttft():
     assert "✓" in tel.render_agents() and "Coder" in tel.render_agents()
     assert "Allowed:[/dim] 1" in tel.render_gate() and "Denied : 1" in tel.render_gate()
     assert "effort" in tel.render_metrics(mode="auto/manual", effort_level=3, total_tokens=1000, token_limit=10000)
+    assert "cache  [/dim] —" in tel.render_metrics(mode="auto", effort_level=1, total_tokens=1000, token_limit=10000)
 
     tel.record_trace({
         "event": "llm_call",

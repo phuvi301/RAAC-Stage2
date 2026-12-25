@@ -132,8 +132,10 @@ def _read_model_defaults(project: Path = PROJECT) -> tuple[dict[str, str], str, 
     for key in ("clarifier", "business_analyst", "solution_architect", "project_manager"):
         defaults[key] = str(pe_models.get(key) or "").strip()
     defaults["requirement_analyzer"] = str(ra_data.get("model") or "").strip() or decision_default
+    profiles = llm_data.get("profiles") if isinstance(llm_data.get("profiles"), dict) else {}
     for role in MAS_ROLE_KEYS:
-        defaults[role] = decision_default if role in {"hub", "router"} else ""
+        named = profiles.get(role) if isinstance(profiles.get(role), dict) else {}
+        defaults[role] = decision_default if role in {"hub", "router"} else str(named.get("model") or "").strip()
 
     suggestions: list[str] = []
 

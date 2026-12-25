@@ -18,6 +18,7 @@ from raac.llm import (
     LLMClient,
     LLMConfig,
     LLMError,
+    ModelProfile,
     ModelTierConfig,
     NaceAIProvider,
     NineRouterProvider,
@@ -574,3 +575,22 @@ def test_naceai_router_derives_roles_dynamically_from_schema():
     assert out["selected_roles"] == ["Coder", "Tester", "Performance Reviewer", "Reviewer"]
     assert [s["role"] for s in out["skipped"]] == ["Analyst"]
 
+
+
+@pytest.mark.asyncio
+async def test_reasoning_effort_is_sent_only_for_profiles_that_set_it(tmp_path):
+    sent = []
+
+    def reply(request):
+        sent.append(json.loads(request.content))
+        return _ok_response("m")
+
+    config = LLMConfig(model="m", profiles={
+        "coder": ModelProfile(model="m", reasoning_effort="medium"), "planner": ModelProfile(model="m")})
+    client = LLMClient(config, log_path=tmp_path / "llm.jsonl", transport=httpx.MockTransport(reply))
+    for ref in ("coder", "planner"):
+        await client.complete([{"role": "user", "content": "hi"}], context=_ctx(), model_ref=ref)
+    await client.aclose()
+
+    assert sent[0]["reasoning_effort"] == "medium"
+    assert "reasoning_effort" not in sent[1]

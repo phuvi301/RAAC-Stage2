@@ -1,4 +1,4 @@
-version: llm-v4
+version: llm-v5
 provider: 9router
 base_url: http://127.0.0.1:20128/v1
 # Shared model for reasoning (and default override for decision when decision.model is empty); CLI/LLM_MODEL can override it.
@@ -27,15 +27,17 @@ decision:
 # The reserved ref "default" uses top-level/tier model/temperature/max_tokens.
 profiles:
   analyst:
-    model: "cd/gpt-6.2-astra"
+    model: "cc/claude-opus-5-5"
   planner:
-    model: "cd/gpt-6.2-astra"
+    model: "cc/claude-opus-5-5"
   coder:
-    model: "cd/gpt-6.2-sol"
+    model: "cc/claude-sonnet-5-5"
+    reasoning_effort: medium
   tester:
-    model: "cd/gpt-6.2-sol"
+    model: "cc/claude-sonnet-5-5"
+    reasoning_effort: medium
   reviewer:
-    model: "cd/gpt-6.2-sol"
+    model: "cc/claude-sonnet-5-5"
 #cx/gpt-6-astra
 #cc/claude-opus-5-5
 #ds/deepseek-v4.1-flash

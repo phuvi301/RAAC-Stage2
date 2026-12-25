@@ -213,6 +213,22 @@ async def test_l2_reviewer_rejects_every_round_ends_rejected_at_max_rounds():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("security, expected", [
+    ((False, True), ["security_reviewer", "reviewer"]),
+    ((True,), ["reviewer"]),
+])
+async def test_l2_retest_gets_only_the_reviews_still_rejecting(security, expected):
+    runner = _ScriptRunner(["Coder", "Tester", "Security Reviewer", "Reviewer"],
+                           security=security, reviews=(False, True))
+    await _run_scripted(runner)
+    first, second = [request["artifacts"] for request in runner.calls("Tester")]
+    assert "review_reports" not in first
+    assert [item["reviewer"] for item in second["review_reports"]] == expected
+    assert second["previous_test_round"]["verdict"] == "pass"
+    assert second["coder_report"]["summary"] == "Set VALUE = 1"
+
+
+@pytest.mark.asyncio
 async def test_l2_failing_tests_without_reviewer_end_completed_with_failures():
     runner = _ScriptRunner(["Coder", "Tester"], tests=(False,))
     result = await _run_scripted(runner)

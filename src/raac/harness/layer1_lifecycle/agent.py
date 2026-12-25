@@ -75,10 +75,10 @@ class AgentRunner:
         self.l3_tester_max_extra_calls = max(0, int(l3_tester_max_extra_calls))
         self.l3_tester_extension_step = max(1, int(l3_tester_extension_step))
         self.max_tool_calls_per_turn = max(1, int(max_tool_calls_per_turn))
+        self.registry, self.client, self.tools = registry, client, tools  # _model_ref đọc self.client
         client.config.resolve_role_models(
             {role.id: self._model_ref(role) for role in registry.roles.values()}
         )
-        self.registry, self.client, self.tools = registry, client, tools
         self.provenance = provenance
         self.token_limit = token_limit
         self.auto_approve = auto_approve
@@ -92,7 +92,9 @@ class AgentRunner:
         self._last_requests = {}
 
     def _model_ref(self, role_spec) -> str:
-        return self.role_model_refs.get(role_spec.id, role_spec.model.ref)
+        ref = self.role_model_refs.get(role_spec.id, role_spec.model.ref)
+        role_ref = getattr(getattr(self.client, "config", None), "role_ref", None)
+        return role_ref(role_spec.id, ref) if callable(role_ref) else ref
 
     def _excluded_tools(self, role) -> set[str]:
         return set()

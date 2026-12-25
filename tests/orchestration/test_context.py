@@ -577,3 +577,13 @@ def test_task_artifact_keeps_prose_only_for_frs_without_acceptance_criteria():
     ]}}
     artifact = build_micro_task_artifact(task, {}, repo_snapshot={}, dependency_handoffs=[])
     assert artifact["functional_requirements"] == [{"id": "FR-2", "description": "uncovered", "priority": "low"}]
+
+
+def test_spec_constraints_reach_every_role():
+    from raac.collaboration.handoff import prepare_role_request
+
+    rule = "Row 1 of the fixed map: .B.B.B.B.B.B."
+    task = {"id": "T1", "title": "t", "context_slice": {"constraints": [rule]}}
+    artifact = build_micro_task_artifact(task, {}, repo_snapshot={}, dependency_handoffs=[])
+    for role in ("Analyst", "Planner", "Coder", "Tester", "Reviewer"):
+        assert rule in str(prepare_role_request({"artifacts": {"task": artifact}}, role=role)), role
