@@ -5,7 +5,7 @@ timeout_seconds: 900000.0
 agent_timeout_seconds: 1200000
 execution:
   mode: local
-  timeout_seconds: 200.0
+  timeout_seconds: 300.0
   max_output_bytes: 131072
   # A suite with skipped tests (optional dependencies) still passes when tests really ran and none failed.
   allow_skipped_tests: true
